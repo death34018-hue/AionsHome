@@ -85,6 +85,7 @@ public final class AppSupervisionRuntime {
     private RecoveryState lastLoggedRecoveryState;
     private SyncListener syncListener;
     private String activeLockGuardKey = "";
+    private long lockGuardGeneration;
     private boolean aionsHomeActivityResumed;
     private boolean aionsHomeForeground;
     private long foregroundGeneration;
@@ -103,6 +104,7 @@ public final class AppSupervisionRuntime {
         this.detector = detector;
         this.recovery = recovery;
         this.overlay = overlay;
+        this.overlay.setOnReturnHomeListener(this::onOverlayReturnToAionsHome);
         this.scheduler = scheduler;
         this.checkpointDeadlineScheduler = context == null
                 ? CheckpointDeadlineScheduler.forTests(scheduler)
@@ -286,6 +288,7 @@ public final class AppSupervisionRuntime {
         currentForegroundPackage = "";
         checkpointDeadlineScheduler.cancel();
         activeLockGuardKey = "";
+        lockGuardGeneration++;
         scheduledTemporaryUnlockCommandId = "";
         scheduledDeviceStateKey = "";
         aionsHomeActivityResumed = false;
@@ -679,6 +682,7 @@ public final class AppSupervisionRuntime {
         scheduleDeviceStateTransition(deviceSnapshot, now);
         if (mode == SupervisionOverlayDecision.Mode.DEVICE_LOCK) {
             activeLockGuardKey = "";
+            lockGuardGeneration++;
             overlay.evaluateDevice(deviceSnapshot.getLock(), now);
         } else if (mode == SupervisionOverlayDecision.Mode.APP_LOCK) {
             overlay.evaluate(packageName, appState, group, appSnapshot, now);
@@ -687,6 +691,7 @@ public final class AppSupervisionRuntime {
             overlay.evaluate(packageName, appState, group, appSnapshot, now);
         } else {
             activeLockGuardKey = "";
+            lockGuardGeneration++;
             overlay.hide();
         }
         if (mode == SupervisionOverlayDecision.Mode.APP_LOCK
@@ -730,21 +735,58 @@ public final class AppSupervisionRuntime {
         }, delayMs);
     }
 
+    public synchronized void onOverlayReturnToAionsHome() {
+        foregroundGeneration++;
+        if (activeLockGuardKey.isEmpty() || !screenReady) return;
+        AppGroup group = engine.groupForPackage(currentForegroundPackage);
+        if (group == null) {
+            activeLockGuardKey = "";
+            lockGuardGeneration++;
+            return;
+        }
+        AppGroupState.Snapshot snapshot = engine.snapshot(
+                group.getGroupId(), scheduler.elapsedRealtime());
+        TimedDirective lock = snapshot.getLock();
+        if (lock == null) {
+            activeLockGuardKey = "";
+            lockGuardGeneration++;
+            return;
+        }
+        String key = currentForegroundPackage + "|" + group.getGroupId()
+                + "|" + lock.getCommandId();
+        if (!key.equals(activeLockGuardKey)) {
+            activeLockGuardKey = "";
+            lockGuardGeneration++;
+            return;
+        }
+        long generation = ++lockGuardGeneration;
+        String packageName = currentForegroundPackage;
+        String groupId = group.getGroupId();
+        String commandId = lock.getCommandId();
+        scheduler.schedule(() -> runLockGuard(key, generation, packageName,
+                groupId, commandId), LOCK_GUARD_INTERVAL_MS);
+    }
+
     private void startLockGuard(String packageName, AppGroup group,
             TimedDirective directive) {
         String key = packageName + "|" + group.getGroupId()
                 + "|" + directive.getCommandId();
         if (key.equals(activeLockGuardKey)) return;
         activeLockGuardKey = key;
-        scheduler.schedule(() -> runLockGuard(key, packageName, group.getGroupId(),
-                directive.getCommandId()), LOCK_GUARD_INTERVAL_MS);
+        long generation = ++lockGuardGeneration;
+        scheduler.schedule(() -> runLockGuard(key, generation, packageName,
+                group.getGroupId(), directive.getCommandId()), LOCK_GUARD_INTERVAL_MS);
     }
 
-    private void runLockGuard(String key, String packageName,
-            String groupId, String commandId) {
+    private synchronized void runLockGuard(String key, long generation,
+            String packageName, String groupId, String commandId) {
+        if (generation != lockGuardGeneration) return;
         if (!screenReady || !key.equals(activeLockGuardKey)
                 || !packageName.equals(currentForegroundPackage)) {
-            if (key.equals(activeLockGuardKey)) activeLockGuardKey = "";
+            if (key.equals(activeLockGuardKey)) {
+                activeLockGuardKey = "";
+                lockGuardGeneration++;
+            }
             return;
         }
         AppGroup group = engine.group(groupId);
@@ -752,18 +794,20 @@ public final class AppSupervisionRuntime {
         if (group == null || engine.effectiveState(groupId, check.getElapsedMs())
                 != EffectiveState.LOCKED) {
             activeLockGuardKey = "";
+            lockGuardGeneration++;
             return;
         }
         AppGroupState.Snapshot snapshot = engine.snapshot(groupId, check.getElapsedMs());
         if (snapshot.getLock() == null
                 || !commandId.equals(snapshot.getLock().getCommandId())) {
             activeLockGuardKey = "";
+            lockGuardGeneration++;
             return;
         }
         overlay.evaluate(packageName, EffectiveState.LOCKED, group, snapshot, check);
-        if (key.equals(activeLockGuardKey)) {
-            scheduler.schedule(() -> runLockGuard(key, packageName, groupId, commandId),
-                    LOCK_GUARD_INTERVAL_MS);
+        if (key.equals(activeLockGuardKey) && generation == lockGuardGeneration) {
+            scheduler.schedule(() -> runLockGuard(key, generation, packageName,
+                    groupId, commandId), LOCK_GUARD_INTERVAL_MS);
         }
     }
 

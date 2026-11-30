@@ -144,7 +144,8 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
                 if any(isinstance(a, dict) and a.get('url') == '/uploads/album/new.png'
                        for a in event['data']['attachments']):
                     delivered.set()
-            with patch.object(chatroom, 'get_db', db), patch.object(chatroom, 'broadcast_synced', broadcast), \
+            with patch('chat_image_delivery.get_db', db), patch.object(chatroom.manager, 'broadcast', new_callable=AsyncMock) as live, \
+                    patch.object(chatroom, 'get_db', db), patch.object(chatroom, 'broadcast_synced', broadcast), \
                     patch('image_anchors.resolve_chat_references', new=AsyncMock(return_value=('exact scene',refs))) as resolve, \
                     patch.object(chatroom, 'with_band_vibration_attachment', side_effect=lambda _,a:a), \
                     patch.object(chatroom, 'connor_1v1_on_message'), patch.object(image_gen, 'generate_image', generate), \
@@ -153,6 +154,11 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
                 async with db() as conn:
                     msg_id, attachments = await (await conn.execute('SELECT id,attachments FROM chatroom_messages')).fetchone()
                 self.assertEqual(json.loads(attachments)[0]['type'], 'chatroom_image_retry')
+                self.assertEqual([call.args[0]['type'] for call in live.await_args_list],
+                                 ['chatroom_msg_updated', 'chatroom_msg_created'])
+                pending = live.await_args_list[0].args[0]['data']
+                self.assertEqual((pending['id'], pending['sender']), (msg_id, 'connor'))
+                self.assertEqual(pending['attachments'], [{'type': 'image_generation_pending'}])
                 for path in paths:
                     path.unlink()
                 image_gen.SETTINGS.update(image_gen_provider='flowai', flowai_image_model='grok_imagine_image_2_0')
@@ -176,3 +182,45 @@ class ChatroomImageRetryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(image['type'], 'image')
                     self.assertGreater(image['generated_at'], 0)
                     self.assertEqual(await (await conn.execute('SELECT count(*) FROM chatroom_image_retries')).fetchone(), (0,))
+
+    async def test_snapshot_and_retry_preserve_user_references_and_legacy_selfie(self):
+        import chatroom_image_retry as retry
+        import image_gen
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            selfie = root / 'selfie.jpg'
+            pose = root / 'pose.jpg'
+            selfie.write_bytes(b'selfie-anchor-bytes')
+            pose.write_bytes(b'user-pose-bytes')
+            refs = [{'kind': 'user_ref', 'name': '', 'purpose': 'pose only', 'path': str(pose)}]
+            with (
+                patch.dict(image_gen.SETTINGS, image_gen_provider='existing'),
+                patch.object(image_gen, '_selfie_reference_path', return_value=selfie),
+            ):
+                payload = await retry.snapshot('kneeling scene', refs, True, 'connor')
+
+            selfie.unlink()
+            pose.unlink()
+
+            captured = {}
+            async def fake_generate(prompt, *, references, is_selfie, source_identity, raise_errors, **kwargs):
+                captured['prompt'] = prompt
+                captured['is_selfie'] = is_selfie
+                captured['source_identity'] = source_identity
+                captured['selfie_bytes'] = image_gen._selfie_reference_path(source_identity).read_bytes()
+                captured['refs'] = [
+                    (r.get('kind'), r.get('purpose'), Path(r['path']).read_bytes())
+                    for r in references
+                ]
+                return 'album/ok.png'
+
+            with (
+                patch.dict(image_gen.SETTINGS, image_gen_provider='existing'),
+                patch.object(image_gen, 'generate_image', fake_generate),
+            ):
+                result = await retry.generate(payload)
+
+            self.assertEqual(result, 'album/ok.png')
+            self.assertEqual(captured['selfie_bytes'], b'selfie-anchor-bytes')
+            self.assertEqual(captured['refs'], [('user_ref', 'pose only', b'user-pose-bytes')])

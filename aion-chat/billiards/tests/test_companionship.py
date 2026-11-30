@@ -207,5 +207,96 @@ class CompanionshipTests(unittest.IsolatedAsyncioTestCase):
             await service.stop()
 
 
+    async def test_invite_posts_inviter_system_notice_and_refusal_to_group_chat(self):
+        import database
+        from billiards.companionship import invite
+        from billiards.service import BilliardsService
+
+        await database.init_db()
+        async with database.get_db() as db:
+            await db.execute("DELETE FROM chatroom_messages")
+            await db.execute("DELETE FROM chatroom_rooms")
+            await db.execute(
+                "INSERT INTO chatroom_rooms (id, title, type, created_at, updated_at) VALUES ('room_group', '小家群聊', 'group', 1, 10)"
+            )
+            await db.commit()
+
+        async def fake_ask(actor, prompt):
+            if actor == 'aion':
+                return {'message': 'Connor，来打一局台球吗？'}
+            return {'accept': False, 'message': '手头还有点事，晚点再打。'}
+
+        with tempfile.TemporaryDirectory() as directory:
+            service = BilliardsService(Path(directory), companionship=False)
+            with patch('billiards.service.get_service', return_value=service), \
+                 patch('billiards.companionship.available_for_autonomy', new=AsyncMock(return_value=True)), \
+                 patch('autonomy._ask_actor_json', side_effect=fake_ask), \
+                 patch('autonomy.append_idle_event', new=AsyncMock()), \
+                 patch('billiards.companionship.names', return_value={'aion': 'Aion', 'connor': 'Connor'}):
+                await service.start()
+                result = await invite('aion')
+                self.assertFalse(result['accepted'])
+                self.assertNotIn('billiards_id', result)
+                self.assertEqual(service.store.all(), [])
+            await service.stop()
+
+        async with database.get_db() as db:
+            rows = await (await db.execute(
+                "SELECT sender, content, attachments FROM chatroom_messages WHERE room_id='room_group' ORDER BY created_at ASC"
+            )).fetchall()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual((rows[0][0], rows[0][1]), ('aion', 'Connor，来打一局台球吗？'))
+        self.assertEqual(rows[1][0], 'system')
+        self.assertIn('Aion 邀请 Connor 打一局台球', rows[1][1])
+        self.assertIn('system_model_context', rows[1][2])
+        self.assertEqual((rows[2][0], rows[2][1]), ('connor', '手头还有点事，晚点再打。'))
+
+    async def test_invite_posts_inviter_system_notice_and_acceptance_to_group_chat(self):
+        import database
+        from billiards.companionship import invite
+        from billiards.service import BilliardsService
+
+        await database.init_db()
+        async with database.get_db() as db:
+            await db.execute("DELETE FROM chatroom_messages")
+            await db.execute("DELETE FROM chatroom_rooms")
+            await db.execute(
+                "INSERT INTO chatroom_rooms (id, title, type, created_at, updated_at) VALUES ('room_group', '小家群聊', 'group', 1, 10)"
+            )
+            await db.commit()
+
+        async def fake_ask(actor, prompt):
+            self.assertEqual(actor, 'connor')
+            self.assertIn('手痒了，去台球室打一局？', prompt)
+            return {'accept': True, 'message': '走，现在就开一杆。'}
+
+        with tempfile.TemporaryDirectory() as directory:
+            service = BilliardsService(Path(directory), companionship=False)
+            with patch('billiards.service.get_service', return_value=service), \
+                 patch('billiards.companionship.available_for_autonomy', new=AsyncMock(return_value=True)), \
+                 patch('autonomy._ask_actor_json', side_effect=fake_ask), \
+                 patch('autonomy.append_idle_event', new=AsyncMock()), \
+                 patch('billiards.companionship.names', return_value={'aion': 'Aion', 'connor': 'Connor'}), \
+                 patch.object(service, 'ensure_loop'):
+                await service.start()
+                result = await invite('aion', invite_message='手痒了，去台球室打一局？')
+                self.assertTrue(result['accepted'])
+                self.assertIn('billiards_id', result)
+            await service.stop()
+
+        async with database.get_db() as db:
+            rows = await (await db.execute(
+                "SELECT sender, content FROM chatroom_messages WHERE room_id='room_group' ORDER BY created_at ASC"
+            )).fetchall()
+        self.assertEqual(
+            [(r[0], r[1]) for r in rows],
+            [
+                ('aion', '手痒了，去台球室打一局？'),
+                ('system', 'Aion 邀请 Connor 打一局台球'),
+                ('connor', '走，现在就开一杆。'),
+            ],
+        )
+
+
 if __name__ == '__main__':
     unittest.main()

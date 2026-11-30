@@ -235,16 +235,67 @@ async def available_for_autonomy(actor):
     return not any(reserves_players(g) and set(g['players']) & {actor, other} for g in service.store.all())
 
 
-async def invite(actor):
+async def _latest_group_room() -> str | None:
+    try:
+        from database import get_db
+
+        async with get_db() as db:
+            cur = await db.execute(
+                "SELECT id FROM chatroom_rooms WHERE type='group' AND id NOT GLOB 'billiards_*' ORDER BY updated_at DESC LIMIT 1"
+            )
+            row = await cur.fetchone()
+            return str(row[0]) if row else None
+    except Exception:
+        return None
+
+
+async def _post_group_message(room_id: str, sender: str, content: str, *, attachments: list | None = None) -> dict | None:
+    if not room_id or not str(content or "").strip():
+        return None
+    try:
+        from database import get_db
+        from sync_events import append_sync_event, broadcast_synced
+        from ws import manager
+
+        now = time.time()
+        message_id = f"cm_{time.time_ns()}_{sender[:1]}"
+        att_list = list(attachments or [])
+        message = {
+            "id": message_id,
+            "room_id": room_id,
+            "sender": sender,
+            "content": content,
+            "created_at": now,
+            "attachments": att_list,
+        }
+        async with get_db() as db:
+            cur = await db.execute("SELECT id FROM chatroom_rooms WHERE id=?", (room_id,))
+            if not await cur.fetchone():
+                return None
+            await db.execute(
+                "INSERT INTO chatroom_messages (id,room_id,sender,content,created_at,attachments) VALUES (?,?,?,?,?,?)",
+                (message_id, room_id, sender, content, now, json.dumps(att_list, ensure_ascii=False)),
+            )
+            await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (now, room_id))
+            event = {"type": "chatroom_msg_created", "data": message}
+            seq = await append_sync_event(db, event)
+            await db.commit()
+        await broadcast_synced(manager, event, seq=seq)
+        return message
+    except Exception:
+        return None
+
+
+async def invite(actor, *, invite_message=''):
     from .service import get_service
     service = get_service()
     await service.start()
     # Simultaneous wake-ups should not produce two invitations for the same pair.
     async with service.invite_lock:
-        return await _invite(actor, service)
+        return await _invite(actor, service, invite_message=invite_message)
 
 
-async def _invite(actor, service):
+async def _invite(actor, service, *, invite_message=''):
     from autonomy import _ask_actor_json, append_idle_event
     if not await available_for_autonomy(actor):
         return {'message': '暂时没有空闲的球桌搭档'}
@@ -252,11 +303,41 @@ async def _invite(actor, service):
     other = 'connor' if actor == 'aion' else 'aion'
     saved = next((g for g in service.store.all() if is_active(g) and 'user' not in g['players']), None)
     continuation = '' if saved is None else '双方已有一局未打完的球，这次从存档的球位继续。'
-    decision = await _ask_actor_json(other, f'{labels[actor]}想邀请你在家里打一局休闲八球，算法负责击球。{continuation}一局就是一场，分出胜负后收杆，下次约球另开新局。你可以答应或婉拒。只返回 JSON：{{"accept":true或false,"message":"自然的回应"}}')
+
+    invite_text = spoken_text(str(invite_message or '').strip())
+    if not invite_text:
+        try:
+            invite_reply = await _ask_actor_json(
+                actor,
+                f"你想在家里群聊里邀请{labels[other]}打一局休闲八球。{continuation}请用你平时说话的口吻写一句自然的邀约，只返回 JSON：{{\"message\":\"群聊里邀约的一句话\"}}",
+            )
+            invite_text = spoken_text(str((invite_reply or {}).get('message') or '').strip())
+        except Exception:
+            invite_text = ''
+    if not invite_text:
+        invite_text = f"{labels[other]}，有空去台球室{'接着打那局' if saved else '打一局'}吗？"
+
+    room_id = await _latest_group_room()
+    if room_id:
+        await _post_group_message(room_id, actor, invite_text)
+        notice_text = f"{labels[actor]} 邀请 {labels[other]} {'继续刚才那局' if saved else '打一局'}台球"
+        await _post_group_message(
+            room_id,
+            'system',
+            notice_text,
+            attachments=[{'type': 'system_model_context'}, {'type': 'billiards_invite', 'actor': actor, 'target': other}],
+        )
+
+    decision = await _ask_actor_json(
+        other,
+        f"{labels[actor]}在群里对你说：「{invite_text}」，想邀请你在家里打一局休闲八球，算法负责击球。{continuation}一局就是一场，分出胜负后收杆，下次约球另开新局。你可以答应或婉拒。只返回 JSON：{{\"accept\":true或false,\"message\":\"在群里回复的一句话\"}}",
+    )
     accepted = decision.get('accept') is True
     if accepted and not await available_for_autonomy(actor):
         return {'message': '参与者已有别的比赛，这次先不打，之前的球局会保留', 'accepted': False}
-    detail = str(decision.get('message') or ('好，来一局。' if accepted else '这会儿先不打。'))
+    detail = spoken_text(str(decision.get('message') or '')) or ('好，来一局。' if accepted else '这会儿先不打。')
+    if room_id:
+        await _post_group_message(room_id, other, detail)
     await append_idle_event(actor, 'billiards_invite', f'{labels[actor]}邀请{labels[other]}打台球', detail, metadata={'accepted': accepted})
     if not accepted:
         return {'message': detail, 'accepted': False}

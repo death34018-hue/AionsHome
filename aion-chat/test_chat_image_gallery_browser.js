@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
-async function desktopChat(t, entry) {
+async function desktopChat(t, entry, extraRoute, onSocket = () => {}) {
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -14,9 +14,10 @@ async function desktopChat(t, entry) {
     canvas.getContext('2d').fillRect(0, 0, 32, 24);
     return canvas.toDataURL('image/jpeg').split(',')[1];
   }), 'base64');
-  await page.routeWebSocket('**/*', () => {});
-  await page.route('**/*', route => {
+  await page.routeWebSocket('**/*', onSocket);
+  await page.route('**/*', async route => {
     const pathname = new URL(route.request().url()).pathname;
+    if (extraRoute && await extraRoute(route, pathname)) return;
     if (pathname === '/api/chat-media/thumbnail') return route.fulfill({ contentType: 'image/gif', body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64') });
     if (pathname === '/uploads/photo.jpg') return route.fulfill({ contentType: 'image/jpeg', body: original });
     if (pathname === '/chat' || pathname === '/chatroom') return route.fulfill({ path: path.join(__dirname, 'static', pathname + '.html') });
@@ -36,6 +37,51 @@ async function desktopChat(t, entry) {
   });
   return { page, chat, original };
 }
+
+for (const room of [false, true]) test(`${room ? 'group' : 'private'} drawing progress survives reload and is replaced in place`, async t => {
+  const sockets = new Set();
+  const history = [];
+  const target = room ? { room_id: 'room1', sender: 'connor' } : { conv_id: '1', role: 'assistant' };
+  const fixture = {
+    '/api/worldbook': { ai_name: '星星' },
+    '/api/conversations': [{ id: '1', title: '私聊' }],
+    '/api/chatroom/config': { connor_name: '云朵' },
+    '/api/chatroom/rooms': [{ id: 'room1', title: '群聊', type: 'group' }],
+    '/api/conversations/1/messages': history,
+    '/api/chatroom/rooms/room1/messages': history,
+  };
+  const { page, chat } = await desktopChat(t, room ? '/chat?page=/chatroom' : '/chat?conv=1', async (route, pathname) => {
+    if (!(pathname in fixture)) return false;
+    await route.fulfill({ json: fixture[pathname] });
+    return true;
+  }, socket => {
+    sockets.add(socket);
+    socket.onClose(() => sockets.delete(socket));
+  });
+  const send = (kind, data) => {
+    for (const socket of sockets) socket.send(JSON.stringify({ type: (room ? 'chatroom_msg_' : 'msg_') + kind, data }));
+  };
+  await chat.waitForFunction(isRoom => (isRoom ? crWs : ws)?.readyState === WebSocket.OPEN, room);
+  const pending = { id: 'draw1', ...target, content: '', created_at: 1, attachments: [{ type: 'image_generation_pending' }] };
+  history.push(pending);
+  send('updated', pending);
+  const label = (room ? '云朵' : '星星') + ' 正在画图';
+  await chat.getByRole('status').filter({ hasText: label }).waitFor();
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const frame = room ? await (await page.waitForSelector('iframe[data-startup-path="/chatroom"]')).contentFrame() : page;
+  await frame.getByText(label, { exact: false }).first().waitFor();
+  await frame.waitForFunction(isRoom => (isRoom ? crWs : ws)?.readyState === WebSocket.OPEN, room);
+  const second = { ...pending, id: 'draw2', created_at: 2 };
+  send('updated', second);
+  send('created', { ...second, content: '图片生成超时', attachments: [] });
+  await frame.locator('[data-msg-id="draw2"]').getByText('图片生成超时').waitFor();
+  const row = frame.locator('[data-msg-id="draw1"]');
+  assert.match(await row.innerText(), /正在画图/);
+  send('created', { ...pending, attachments: [{ type: 'image', url: '/uploads/photo.jpg' }] });
+  await row.locator('img[data-original-src]').waitFor();
+  assert.equal(await row.count(), 1);
+  assert.doesNotMatch(await row.innerText(), /正在画图/);
+});
 
 test('saving a chatroom preview inside the desktop shell downloads the selected original', async t => {
   const { page, chat, original } = await desktopChat(t, '/chat?page=/chatroom');
@@ -174,4 +220,67 @@ test('album keeps its controls and uses image zoom inside the full page dialog',
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('#photoDialog').evaluate(d=>d.open),false);
   assert.deepEqual(errors,[]);
+});
+
+test('quoting a private chat image from the viewer long-press menu adds it to preview without re-uploading and enables sending', async t => {
+  let uploadCalls = 0;
+  const { page, chat } = await desktopChat(t, '/chat?conv=1', async (route, pathname) => {
+    if (pathname === '/api/upload') {
+      uploadCalls++;
+      await route.fulfill({ json: { url: '/uploads/unexpected.jpg' } });
+      return true;
+    }
+    return false;
+  });
+  await chat.locator('#input').fill('a');
+  await chat.locator('#input').fill('');
+  assert.equal(await chat.locator('#sendBtn').isDisabled(), true);
+  await chat.locator('img[data-original-src]').click();
+  const viewerImg = chat.locator('.aion-image-viewer img');
+  await viewerImg.evaluate(img => img.decode());
+  const box = await viewerImg.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  const quoteBtn = chat.getByRole('button', { name: '引用图片', exact: true });
+  await quoteBtn.waitFor({ state: 'visible', timeout: 3000 });
+  await page.mouse.up();
+  await quoteBtn.click();
+  await chat.waitForFunction(() => document.querySelectorAll('#previewArea img').length === 1);
+  assert.equal(uploadCalls, 0);
+  assert.equal(await chat.locator('.aion-image-viewer').count(), 0);
+  assert.equal(await chat.locator('#previewArea img').first().getAttribute('src'), '/uploads/photo.jpg');
+  assert.equal(await chat.locator('#sendBtn').isDisabled(), false);
+  assert.equal(await chat.evaluate(() => document.activeElement?.id), 'input');
+  await chat.locator('#previewArea .preview-remove').click();
+  assert.equal(await chat.locator('#previewArea img').count(), 0);
+  assert.equal(await chat.locator('#sendBtn').isDisabled(), true);
+});
+
+test('right-clicking a chatroom image quotes it directly into the room composer preview', async t => {
+  let uploadCalls = 0;
+  const { chat } = await desktopChat(t, '/chat?page=/chatroom', async (route, pathname) => {
+    if (pathname === '/api/chatroom/upload') {
+      uploadCalls++;
+      await route.fulfill({ json: { url: '/cr-uploads/unexpected.jpg' } });
+      return true;
+    }
+    if (pathname === '/api/chatroom/rooms') {
+      await route.fulfill({ json: [{ id: 'room1', title: '群聊', type: 'group', context_minutes: 30 }] });
+      return true;
+    }
+    if (pathname === '/api/chatroom/rooms/room1/messages') {
+      await route.fulfill({ json: { messages: [], has_more: false } });
+      return true;
+    }
+    return false;
+  });
+  await chat.locator('#composer').waitFor({ state: 'visible', timeout: 4000 });
+  await chat.locator('img[data-original-src]').click({ button: 'right' });
+  const quoteBtn = chat.getByRole('button', { name: '引用图片', exact: true });
+  await quoteBtn.waitFor({ state: 'visible', timeout: 3000 });
+  await quoteBtn.click();
+  await chat.waitForFunction(() => document.querySelectorAll('#previewArea img').length === 1);
+  assert.equal(uploadCalls, 0);
+  assert.equal(await chat.locator('#previewArea img').first().getAttribute('src'), '/uploads/photo.jpg');
+  assert.equal(await chat.evaluate(() => document.activeElement?.id), 'input');
 });

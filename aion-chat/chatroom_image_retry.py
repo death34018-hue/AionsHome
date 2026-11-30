@@ -70,18 +70,27 @@ def replace_prompt(payload, prompt):
 
 async def snapshot(prompt, refs, is_selfie, sender, *, output_format=None):
     from image_gen import _selfie_reference_path
-    legacy = is_selfie and not refs
+    refs = list(refs or [])
+    has_character_ref = any(r.get('kind') != 'user_ref' for r in refs)
+    legacy = is_selfie and not has_character_ref
     if legacy:
         path = _selfie_reference_path(sender)
-        refs = [{'name': '', 'path': str(path)}] if path.is_file() else []
+        if path.is_file():
+            refs.insert(0, {'name': '', 'path': str(path), 'legacy_selfie': True})
     paths = [r['path'] for r in refs]
     provider = _provider()
     with tempfile.TemporaryDirectory() as tmp:
-        if (provider == 'codex' or provider.startswith('flowai/')) and paths and not legacy:
+        has_non_legacy_refs = not legacy or any(r.get('kind') == 'user_ref' for r in refs)
+        if (provider == 'codex' or provider.startswith('flowai/')) and paths and has_non_legacy_refs:
             from codex_image_gen import _prepare_reference_paths
             paths = await _prepare_reference_paths(paths, tmp)
-        files = [{'name': ref['name'], 'file': f'{index}{Path(path).suffix}'}
-                 for index, (ref, path) in enumerate(zip(refs, paths, strict=True))]
+        files = []
+        for index, (ref, path) in enumerate(zip(refs, paths, strict=True)):
+            entry = {'name': ref['name'], 'file': f'{index}{Path(path).suffix}'}
+            for key in ('kind', 'purpose', 'legacy_selfie'):
+                if ref.get(key):
+                    entry[key] = ref[key]
+            files.append(entry)
         request = dict(prompt=prompt, files=files, is_selfie=is_selfie,
                        sender=sender, legacy=legacy, provider=provider)
         if output_format:
@@ -97,7 +106,11 @@ async def generate(payload, *, on_snapshot=None):
         for entry in req['files']:
             path = Path(tmp) / Path(entry['file']).name
             path.write_bytes(archive.read(entry['file']))
-            refs.append({'name': entry['name'], 'path': str(path)})
+            ref = {'name': entry['name'], 'path': str(path)}
+            for key in ('kind', 'purpose', 'legacy_selfie'):
+                if entry.get(key):
+                    ref[key] = entry[key]
+            refs.append(ref)
         provider = _provider()
         job_id = archive.comment.decode('utf-8') or None
         if provider != req['provider']:
@@ -120,9 +133,16 @@ async def generate(payload, *, on_snapshot=None):
                         copy.comment = (job_id or '').encode('utf-8')
                     await on_snapshot(updated.getvalue())
             kwargs.update(flow_model=provider.split('/', 1)[1], flow_job_id=job_id, on_flow_job=remember_job)
-        if refs and not req['legacy']:
-            kwargs['references'] = refs
-        fallback = Path(refs[0]['path']) if refs else Path(tmp)/'missing.jpg'
+        if req['legacy']:
+            legacy_entry = next((r for r in refs if r.get('legacy_selfie') or r.get('kind') != 'user_ref'), None)
+            extra_refs = [r for r in refs if r.get('kind') == 'user_ref']
+            if extra_refs:
+                kwargs['references'] = extra_refs
+            fallback = Path(legacy_entry['path']) if legacy_entry else Path(tmp)/'missing.jpg'
+        else:
+            if refs:
+                kwargs['references'] = refs
+            fallback = Path(refs[0]['path']) if refs else Path(tmp)/'missing.jpg'
         token = _retry_selfie_reference.set(fallback if req['legacy'] else None)
         try:
             return await generate_image(req['prompt'], **kwargs)

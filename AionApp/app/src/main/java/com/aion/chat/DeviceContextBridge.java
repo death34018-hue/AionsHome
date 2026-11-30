@@ -36,6 +36,7 @@ public final class DeviceContextBridge {
             result.put("accelerometer", has(manager, Sensor.TYPE_ACCELEROMETER));
             result.put("linear_acceleration", has(manager, Sensor.TYPE_LINEAR_ACCELERATION));
             result.put("light", has(manager, Sensor.TYPE_LIGHT));
+            result.put("rear_light", has(manager, PhoneContextCollector.TYPE_REAR_LIGHT));
             result.put("proximity", has(manager, Sensor.TYPE_PROXIMITY));
         } catch (JSONException ignored) {}
         return result.toString();

@@ -34,6 +34,17 @@ public class AppSupervisionOverlay {
     private TimedDirective visibleLock;
     private boolean visible;
     private Map<String, String> roleLabels = Collections.emptyMap();
+    private Runnable onReturnHomeListener;
+
+    static final class ReturnAction {
+        final int buttonTextResId;
+        final Class<?> targetActivityClass;
+
+        ReturnAction(int buttonTextResId, Class<?> targetActivityClass) {
+            this.buttonTextResId = buttonTextResId;
+            this.targetActivityClass = targetActivityClass;
+        }
+    }
 
     protected AppSupervisionOverlay() {
         context = null;
@@ -99,6 +110,21 @@ public class AppSupervisionOverlay {
 
     public void onScreenOff() {
         hide();
+    }
+
+    public void setOnReturnHomeListener(Runnable listener) {
+        this.onReturnHomeListener = listener;
+    }
+
+    void notifyReturnHome() {
+        Runnable listener = onReturnHomeListener;
+        if (listener != null) listener.run();
+    }
+
+    static ReturnAction returnAction(boolean deviceLock) {
+        return new ReturnAction(
+                com.aion.chat.R.string.device_lock_home_button,
+                com.aion.chat.WebViewActivity.class);
     }
 
     public void setRoleLabels(Map<String, String> labels) {
@@ -198,8 +224,9 @@ public class AppSupervisionOverlay {
         page.addView(detailCard, centeredMatch(22));
 
         String appLabel = context.getString(com.aion.chat.R.string.app_name);
-        TextView home = text(deviceLock ? context.getString(
-                com.aion.chat.R.string.device_lock_home_button) : "返回桌面",
+        ReturnAction returnAction = returnAction(deviceLock);
+        TextView home = text(
+                context.getString(returnAction.buttonTextResId),
                 17, Color.WHITE);
         home.setTypeface(Typeface.DEFAULT_BOLD);
         home.setGravity(Gravity.CENTER);
@@ -207,10 +234,7 @@ public class AppSupervisionOverlay {
         home.setBackground(gradient(GradientDrawable.Orientation.LEFT_RIGHT,
                 new int[]{Color.rgb(91, 85, 238), Color.rgb(121, 82, 224),
                         Color.rgb(65, 166, 235)}, 18));
-        home.setOnClickListener(view -> {
-            if (deviceLock) openAionsHome();
-            else openHome();
-        });
+        home.setOnClickListener(view -> openAionsHome(returnAction.targetActivityClass));
         page.addView(home, centeredMatch(20));
 
         TextView footer = text(
@@ -265,20 +289,13 @@ public class AppSupervisionOverlay {
         }
     }
 
-    private void openHome() {
-        Intent intent = new Intent(Intent.ACTION_MAIN);
-        intent.addCategory(Intent.CATEGORY_HOME);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        context.startActivity(intent);
-        hide();
-    }
-
-    private void openAionsHome() {
-        Intent intent = new Intent(context, com.aion.chat.WebViewActivity.class);
+    private void openAionsHome(Class<?> targetActivityClass) {
+        Intent intent = new Intent(context, targetActivityClass);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                 | Intent.FLAG_ACTIVITY_CLEAR_TOP
                 | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         context.startActivity(intent);
+        notifyReturnHome();
         hide();
     }
 

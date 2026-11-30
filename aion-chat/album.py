@@ -1,4 +1,4 @@
-"""相册文件与记录：只新增原图，移出相册不删除本机文件；只有礼物批量删除会连原图一起删。"""
+"""相册文件与记录：保存原图与缩略图，删除照片时同步清理记录、原图、缩略图及无引用的参考图。"""
 
 import asyncio
 import hashlib
@@ -180,12 +180,64 @@ class AlbumStore:
                 [(album_id, photo_id) for photo_id in dict.fromkeys(photo_ids)])
             return result.rowcount
 
-    def remove_photo(self, photo_id: str) -> bool:
-        # 不执行 unlink，不扫描文件自动补回，不影响聊天和礼物引用的原图。
+    @staticmethod
+    def _unlink_managed_file(directory: Path, name: str) -> int:
+        safe_name = Path(name).name if name else ""
+        if not safe_name or safe_name != name or safe_name in (".", ".."):
+            return 0
+        target = directory / safe_name
+        try:
+            size = target.stat().st_size
+            target.unlink()
+            return size
+        except OSError:
+            return 0
+
+    def delete_photos(self, photo_ids: list[str]) -> dict:
+        """彻底删除多张照片的记录、浏览记录、原图、缩略图，以及不再被引用的参考图。"""
+        ids = list(dict.fromkeys(pid for pid in photo_ids if isinstance(pid, str) and pid))
+        if not ids:
+            return {"deleted_ids": [], "deleted": 0, "skipped": 0, "freed_bytes": 0}
+        rows = []
         with self._connect() as db:
-            result = db.execute("UPDATE photos SET removed_at=? WHERE id=? AND removed_at IS NULL",
-                                (time.time(), photo_id))
-            return result.rowcount > 0
+            db.execute("BEGIN IMMEDIATE")
+            for start in range(0, len(ids), 500):
+                batch = ids[start:start + 500]
+                marks = ",".join("?" * len(batch))
+                rows.extend(db.execute(
+                    f"SELECT id, filename, reference_filename FROM photos WHERE removed_at IS NULL AND id IN ({marks})",
+                    batch,
+                ).fetchall())
+            if not rows:
+                return {"deleted_ids": [], "deleted": 0, "skipped": len(ids), "freed_bytes": 0}
+            row_map = {row["id"]: row for row in rows}
+            matched_rows = [row_map[pid] for pid in ids if pid in row_map]
+            deleted_ids = [row["id"] for row in matched_rows]
+            for start in range(0, len(deleted_ids), 500):
+                batch = deleted_ids[start:start + 500]
+                marks = ",".join("?" * len(batch))
+                db.execute(f"DELETE FROM photo_views WHERE photo_id IN ({marks})", batch)
+                db.execute(f"DELETE FROM photos WHERE id IN ({marks})", batch)
+            ref_names = {row["reference_filename"] for row in matched_rows if row["reference_filename"]}
+            orphan_refs = [
+                ref_name for ref_name in ref_names
+                if not db.execute("SELECT 1 FROM photos WHERE reference_filename=? LIMIT 1", (ref_name,)).fetchone()
+            ]
+        freed_bytes = 0
+        for row in matched_rows:
+            freed_bytes += self._unlink_managed_file(self.images_dir, row["filename"])
+            freed_bytes += self._unlink_managed_file(self.thumbnails_dir, row["id"] + ".webp")
+        for ref_name in orphan_refs:
+            freed_bytes += self._unlink_managed_file(self.references_dir, ref_name)
+        return {
+            "deleted_ids": deleted_ids,
+            "deleted": len(deleted_ids),
+            "skipped": len(ids) - len(deleted_ids),
+            "freed_bytes": freed_bytes,
+        }
+
+    def remove_photo(self, photo_id: str) -> bool:
+        return self.delete_photos([photo_id])["deleted"] > 0
 
     def purge_photo_file(self, filename: str) -> int:
         """彻底删除一张照片的记录、原图和缩略图，返回释放的字节数。仅供礼物批量删除使用。"""

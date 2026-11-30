@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import image_gen
+from test_chat_image_delivery import setup_drawing_history
 
 
 class ChatAnchorTests(unittest.IsolatedAsyncioTestCase):
@@ -91,9 +92,8 @@ class ChatAnchorTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_private_and_group_routes_forward_character_selection(self):
         from routes import chat, chatroom
-        with patch('image_gen.generate_chat_image', AsyncMock(return_value=None)) as generate, \
-                patch.object(chat.manager, 'broadcast', AsyncMock()), \
-                patch.object(chatroom, '_save_msg', AsyncMock()):
+        await setup_drawing_history(self)
+        with patch('image_gen.generate_chat_image', AsyncMock(return_value=None)) as generate:
             await chat._do_image_gen('private', 'message', 'characters=anchor_u | Portrait', False)
             await chatroom._chatroom_image_gen('group', 'connor', 'characters=anchor_u,anchor_c | Together', False)
         self.assertEqual(generate.await_count, 2)
@@ -149,27 +149,27 @@ class ChatAnchorTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_reference_is_visible_in_private_and_group_chat(self):
         from routes import chat, chatroom
-        with patch('image_gen.generate_chat_image', AsyncMock(side_effect=ValueError('人物锚点照片失效'))), \
-                patch.object(chat.manager, 'broadcast', AsyncMock()) as broadcast, \
-                patch.object(chatroom, '_save_msg', AsyncMock()) as save:
+        events = await setup_drawing_history(self)
+        with patch('image_gen.generate_chat_image', AsyncMock(side_effect=ValueError('人物锚点照片失效'))):
             await chat._do_image_gen('private', 'message', 'Portrait', True)
             await chatroom._chatroom_image_gen('group', 'connor', 'Portrait', True)
-        self.assertIn('照片失效', broadcast.call_args.args[0]['data']['error'])
-        self.assertIn('照片失效', save.call_args.args[2])
+        for event_type in ('msg_created', 'chatroom_msg_created'):
+            message, = [c.args[0]['data'] for c in events.await_args_list if c.args[0]['type'] == event_type]
+            self.assertIn('照片失效', message['content'])
 
     async def test_generation_timeout_and_empty_result_are_visible(self):
         from routes import chat, chatroom
-        for failure in (TimeoutError(), None):
-            with self.subTest(failure=failure), \
-                    patch('image_gen.generate_chat_image', AsyncMock(side_effect=failure, return_value=None)), \
-                    patch.object(chat.manager, 'broadcast', AsyncMock()) as broadcast, \
-                    patch.object(chatroom, '_save_msg', AsyncMock()) as save:
+        events = await setup_drawing_history(self)
+        for failure, reason in [(TimeoutError(), '超时'), (None, '没有返回图片')]:
+            events.reset_mock()
+            with self.subTest(failure=failure), patch(
+                'image_gen.generate_chat_image', AsyncMock(side_effect=failure, return_value=None)
+            ):
                 await chat._do_image_gen('private', 'message', 'Portrait', True)
                 await chatroom._chatroom_image_gen('group', 'connor', 'Portrait', True)
-                save.assert_awaited_once()
-                if failure:
-                    self.assertIn('超时', broadcast.call_args.args[0]['data']['error'])
-                    self.assertIn('超时', save.call_args.args[2])
+                for event_type in ('msg_created', 'chatroom_msg_created'):
+                    message, = [c.args[0]['data'] for c in events.await_args_list if c.args[0]['type'] == event_type]
+                    self.assertIn(reason, message['content'])
 
     async def test_new_selfie_references_suppress_the_old_extra_photo(self):
         from test_image_gen import FakeAsyncClient
@@ -277,6 +277,83 @@ class AnchorStorageTests(unittest.IsolatedAsyncioTestCase):
                                  ('anchor_a', 'connor', '/image-anchors/人物.png'))
                 self.assertEqual(image_anchors.reference_path(record['image']).read_bytes(), sample_image())
                 self.assertEqual(len(list((root/'portraits').iterdir())), 1)
+
+    async def test_ref_directive_forwards_user_references_and_strips_tag(self):
+        import image_anchors
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            codex_dir = root / 'codex' / '2026-11-29'
+            album_dir = root / 'album'
+            uploads_dir = root / 'uploads'
+            codex_dir.mkdir(parents=True)
+            album_dir.mkdir(parents=True)
+            uploads_dir.mkdir(parents=True)
+            (codex_dir / 'pose.jpg').write_bytes(b'pose-bytes')
+            (album_dir / 'quoted.png').write_bytes(b'quoted-bytes')
+            (uploads_dir / 'a.png').write_bytes(b'anchor-a')
+            (uploads_dir / 'c.png').write_bytes(b'anchor-c')
+            cast = [
+                dict(id='anchor_a', name='星星', aliases='', appearance='', identity='aion', image='/uploads/a.png'),
+                dict(id='anchor_c', name='云朵', aliases='', appearance='', identity='connor', image='/uploads/c.png'),
+            ]
+            user_atts = [
+                '/cr-uploads/2026-11-29/pose.jpg',
+                {'type': 'image', 'url': '/uploads/album/quoted.png'},
+                '/uploads/../../outside.png',
+                '/uploads/missing.png',
+            ]
+            with (
+                patch.object(image_anchors, 'CODEX_UPLOADS_DIR', root / 'codex'),
+                patch.object(image_anchors, 'ALBUM_IMAGES_DIR', album_dir),
+                patch.object(image_anchors, 'UPLOADS_DIR', uploads_dir),
+                patch.object(image_anchors, 'load_anchors', AsyncMock(return_value=cast)),
+                patch.object(image_anchors, 'identity_names', return_value={'user': '月亮', 'aion': '星星', 'connor': '云朵'}),
+            ):
+                prompt, refs = await image_anchors.resolve_chat_references(
+                    'characters=anchor_a,anchor_c | ref=pose only | Two grooms kneeling',
+                    user_references=user_atts,
+                )
+                self.assertNotIn('ref=', prompt)
+                self.assertNotIn('characters=', prompt)
+                self.assertEqual([r['name'] for r in refs[:2]], ['星星', '云朵'])
+                self.assertEqual(
+                    [(r.get('kind'), r.get('purpose'), Path(r['path']).name) for r in refs[2:]],
+                    [('user_ref', 'pose only', 'pose.jpg'), ('user_ref', 'pose only', 'quoted.png')],
+                )
+
+                rev_prompt, rev_refs = await image_anchors.resolve_chat_references(
+                    'ref=scene and lighting | characters=anchor_a | Portrait',
+                    user_references=['/cr-uploads/2026-11-29/pose.jpg'],
+                )
+                self.assertNotIn('ref=', rev_prompt)
+                self.assertEqual([r.get('kind') for r in rev_refs], [None, 'user_ref'])
+                self.assertEqual(rev_refs[1]['purpose'], 'scene and lighting')
+
+                selfie_prompt, selfie_refs = await image_anchors.resolve_chat_references(
+                    'ref=pose only | Selfie', is_selfie=True, source_identity='connor',
+                    user_references=['/cr-uploads/2026-11-29/pose.jpg'],
+                )
+                self.assertNotIn('ref=', selfie_prompt)
+                self.assertEqual([(r['name'], r.get('kind')) for r in selfie_refs], [('云朵', None), ('', 'user_ref')])
+
+                no_ref_prompt, no_ref_refs = await image_anchors.resolve_chat_references(
+                    'ref=none | characters=anchor_a | Portrait', user_references=user_atts,
+                )
+                self.assertNotIn('ref=', no_ref_prompt)
+                self.assertEqual(len(no_ref_refs), 1)
+
+                empty_prompt, empty_refs = await image_anchors.resolve_chat_references(
+                    'ref=pose only | Empty turn', user_references=[],
+                )
+                self.assertEqual(empty_prompt, 'Empty turn')
+                self.assertEqual(empty_refs, [])
+
+                with_anchors = await image_anchors.chat_image_prompt('aion')
+                self.assertIn('ref=', with_anchors)
+                with patch.object(image_anchors, 'load_anchors', AsyncMock(return_value=[])):
+                    without_anchors = await image_anchors.chat_image_prompt('aion')
+                    self.assertIn('ref=', without_anchors)
+                    self.assertNotIn('characters=', without_anchors)
 
 if __name__ == '__main__':
     unittest.main()

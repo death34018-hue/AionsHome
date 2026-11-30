@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from config import IMAGE_ANCHORS_DIR, UPLOADS_DIR
+from config import ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, IMAGE_ANCHORS_DIR, SCREENSHOTS_DIR, UPLOADS_DIR
 from database import get_db
 
 
@@ -34,6 +34,66 @@ def reference_path(url, root=None):
     if not path.is_relative_to(root) or not path.is_file() or path.suffix.lower() not in ('.jpg', '.jpeg', '.png', '.webp'):
         raise ValueError('人物锚点照片失效，请重新上传')
     return path
+
+
+def resolve_user_reference_paths(attachments) -> list[Path]:
+    """Resolve user-supplied chat image attachments to verified local image files."""
+    prefixes = (
+        ('/cr-uploads/', lambda: CODEX_UPLOADS_DIR),
+        ('/uploads/album/', lambda: ALBUM_IMAGES_DIR),
+        ('/uploads/', lambda: UPLOADS_DIR),
+        ('/screenshots/', lambda: SCREENSHOTS_DIR),
+    )
+    resolved: list[Path] = []
+    seen: set[Path] = set()
+    for att in attachments or []:
+        if isinstance(att, str):
+            url = att
+        elif isinstance(att, dict):
+            url = str(att.get('url') or '')
+        else:
+            continue
+        url = url.split('?', 1)[0].split('#', 1)[0].strip()
+        if not url:
+            continue
+        matched = next(((prefix, getter()) for prefix, getter in prefixes if url.startswith(prefix)), None)
+        if not matched:
+            continue
+        prefix, root = matched
+        relative = url[len(prefix):]
+        if not relative or Path(relative).is_absolute():
+            continue
+        root_resolved = Path(root).resolve()
+        path = (root_resolved / relative).resolve()
+        if (
+            not path.is_relative_to(root_resolved)
+            or not path.is_file()
+            or path.suffix.lower() not in ('.jpg', '.jpeg', '.png', '.webp')
+            or path in seen
+        ):
+            continue
+        seen.add(path)
+        resolved.append(path)
+    return resolved
+
+
+def format_reference_label(index: int, ref: dict, *, inline: bool = False) -> str:
+    """Format a provider-facing instruction label for a portrait anchor or user reference."""
+    if ref.get('kind') == 'user_ref':
+        purpose = str(ref.get('purpose') or '').strip()
+        if inline:
+            if purpose:
+                return f"下面的参考图为用户参考图，参考重点：{purpose}。仅按此用途参考，不要覆盖人物锚点的外貌特征。"
+            return "下面的参考图为用户参考图，按场景描述参考构图、姿势或环境，不要覆盖人物锚点的外貌特征。"
+        if purpose:
+            return f"参考图 {index} 为用户参考图，参考重点：{purpose}。仅按此用途参考，不要覆盖人物锚点的外貌特征。"
+        return f"参考图 {index} 为用户参考图，按场景描述参考构图、姿势或环境，不要覆盖人物锚点的外貌特征。"
+    name = str(ref.get('name') or '').strip()
+    if not name:
+        return ''
+    if inline:
+        return f"下面的参考照片对应人物：{name}。保持此人的面部特征，不与其他角色混淆。"
+    return f"参考图 {index} 对应人物：{name}。保持各自的面部特征。"
 
 
 def store_anchor_image(name, data):
@@ -141,12 +201,15 @@ async def family_image_prompt(who):
 async def chat_image_prompt(who='aion'):
     from image_gen import supports_gif_generation
     intro = (
-        '【聊天生图】应请求或聊天情境发图时，每次回复最多用一个生图指令。'
-        '从对方想要的画面出发，定好具体时间、天气和空气状态；选一个主光源，写清什么光从哪里照来、是什么颜色、哪里留暗。'
-        '选 2～3 个主色，定焦段、机位和是否透过前景拍。用一个小细节暗示故事，选一种胶片或材质质感、一个情绪词，融成一段英文场景提示词。'
-        '省去“氛围感、唯美、高清、8K、杰作”等空词。\n'
-        '注意生图提示词不要自行添加挑逗、性暗示或露骨的身体细节，会被审核不通过。可用隐晦描述提示词聚焦人物、服饰、构图、光线和动作，减少过于直白的用词。例如不要写“亲密场景”“性爱”“挑逗”等。参考用词方面，可以用“短裤”，但不可以用“内裤”。'
-        'GIF 每次只安排 1—2 个简单动作，避免在短循环中堆叠多个连续事件。'
+        '【聊天生图】应请求或情境发图时，每次回复最多用一个生图指令。\n'
+        '构图按需求灵活选景别，不固定远近：需要环境叙事、外景或大片感时用中远景/远景并适当留白，让空间替人说话；'
+        '日常互动、亲密贴近、展示穿搭或捕捉眼神微表情时用中景/近景/特写。除非要求看镜头，否则保持自然抓拍感，避免僵硬摆拍。\n'
+        '服饰贴合当下场景与身份，避免惯性套用黑色大衣等千篇一律的安全牌。\n'
+        '画面融成一段英文提示词：写明具体时间、天气与空气状态；选单一主光源（方向、色温、留暗处）；'
+        '定 2～3 个主色（留白较多时可用小面积辨识色作视觉锚点）；定焦段、机位与前景；'
+        '用一个生活小细节暗示故事，配一种胶片或画材质感及一个情绪词；省去“氛围感、唯美、高清、8K、杰作”等空词。\n'
+        '合规边界：不自行添加挑逗、性暗示或露骨身体细节，避开直白敏感词（如用“短裤”代“内裤”，不写“亲密场景/性爱/挑逗”），聚焦人物、服饰、构图、光线与动作。\n'
+        'GIF 每次仅安排 1～2 个简单动作，避免短循环中堆叠多个连续事件。\n'
         '对方只说“发张自拍”时，默认只拍你自己，用 [SELFIE: English scene prompt]，系统按当前发言者选参考照。'
     )
     if supports_gif_generation():
@@ -158,8 +221,12 @@ async def chat_image_prompt(who='aion'):
             '动图默认 9 帧、每帧 200 毫秒，适合眨眼、挥手、发光等短循环；普通生图不要加这个参数。\n'
         )
     anchors = await load_anchors()
+    ref_guide = (
+        '\n如需附带用户本轮发的图片作参考（如姿势、场景、构图、穿搭或改图），在英文场景前加 ref=参考重点 |'
+        '（如 [DRAW: ref=pose only | English scene prompt]）；无需参考用户发图时不要加 ref=。'
+    )
     if not anchors:
-        return intro + '与你合拍的自拍也用 SELFIE，其他照片或绘画用 [DRAW: English scene prompt]。'
+        return intro + '与你合拍的自拍也用 SELFIE，其他照片或绘画用 [DRAW: English scene prompt]。' + ref_guide
     roster = _portrait_roster(anchors, who, identity_names())
     return (
         intro + '\n人物锚点：\n' + '\n'.join(roster) + '\n'
@@ -167,20 +234,34 @@ async def chat_image_prompt(who='aion'):
         '合拍用 [SELFIE: characters=名字1,名字2 | English scene prompt]，其他照片或绘画用 [DRAW: characters=名字 | English scene prompt]。'
         '没有名单中的人入镜时用 [DRAW: characters=none | English scene prompt]。\n'
         '系统会附对应参考照，只固定外貌。英文场景中用人物原名写清各自的动作和位置，服饰、画风和环境按本次要求。'
+        '\n如需附带用户本轮发的图片作参考（如姿势、场景、构图、穿搭或改图），在英文场景前加 ref=参考重点 |'
+        '（如 [DRAW: characters=名字1,名字2 | ref=pose only | English scene prompt] 或 [SELFIE: ref=pose only | English scene prompt]）；无需参考用户发图时不要加 ref=。'
     )
 
 
-async def resolve_chat_references(prompt, is_selfie=False, source_identity='', *, family_only=False):
+async def resolve_chat_references(prompt, is_selfie=False, source_identity='', *, family_only=False, user_references=None):
     anchors = await load_anchors()
     names = identity_names()
     if family_only:
         anchors = _family_anchors(anchors, names)
     speaker = source_identity or 'aion'
-    match = re.match(r'^\s*characters\s*=\s*([^|]*)\|\s*(.+)$', prompt, flags=re.I | re.S)
+    raw_characters = None
+    raw_ref = None
+    while match := re.match(r'^\s*(characters|ref)\s*=\s*([^|]*)\|\s*(.+)$', prompt, flags=re.I | re.S):
+        key, val, rest = match.groups()
+        key_lower = key.lower()
+        if key_lower == 'characters' and raw_characters is None:
+            raw_characters = val
+            prompt = rest
+        elif key_lower == 'ref' and raw_ref is None:
+            raw_ref = val
+            prompt = rest
+        else:
+            break
+
     selected = []
-    if match:
-        raw, prompt = match.groups()
-        tokens = list(dict.fromkeys(token.strip() for token in re.split(r'[,，]', raw) if token.strip()))
+    if raw_characters is not None:
+        tokens = list(dict.fromkeys(token.strip() for token in re.split(r'[,，]', raw_characters) if token.strip()))
         if tokens == ['none']:
             if is_selfie:
                 raise ValueError('自拍需要明确出场人物')
@@ -201,8 +282,30 @@ async def resolve_chat_references(prompt, is_selfie=False, source_identity='', *
         selected = [a for a in anchors if anchor_identity(a, names) == speaker]
         if len(selected) > 1:
             raise ValueError('多个锚点对应同一个聊天身份，请在人物锚点中调整')
+
+    use_user_ref = False
+    ref_purpose = ''
+    if raw_ref is not None:
+        token = raw_ref.strip()
+        lowered = token.casefold()
+        if lowered not in ('', 'none', 'false', 'no', '无'):
+            use_user_ref = True
+            if lowered not in ('true', 'yes', '是'):
+                ref_purpose = token
+
     refs = [{'name': a['name'], 'path': str(reference_path(a.get('image', '')))} for a in selected]
+    user_refs = []
+    if use_user_ref and user_references:
+        for path in resolve_user_reference_paths(user_references):
+            user_refs.append({'kind': 'user_ref', 'name': '', 'purpose': ref_purpose, 'path': str(path)})
+    refs.extend(user_refs)
+
     if selected:
         appearances = '\n'.join(f"{a['name']}：{a.get('appearance') or '以参考照片为准'}" for a in selected)
-        prompt = f'人物固定外貌：\n{appearances}\n参考照片仅约束各自外貌；只画以下场景要求的出场人物，服饰、动作和环境按场景决定。\n{prompt}'
+        note = (
+            '人物参考照仅约束各自外貌；只画以下场景要求的出场人物，其余按用户参考图重点与场景要求决定。'
+            if user_refs else
+            '参考照片仅约束各自外貌；只画以下场景要求的出场人物，服饰、动作和环境按场景决定。'
+        )
+        prompt = f'人物固定外貌：\n{appearances}\n{note}\n{prompt}'
     return prompt, refs

@@ -37,6 +37,7 @@ ACTION_IDS = (
     "friend_visit",
     "board_check",
     "board_visit",
+    "doodle_board",
     "seeky_interaction",
     "wish_pool",
 )

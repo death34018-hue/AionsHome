@@ -129,13 +129,15 @@ async def _generate_openai_image(prompt: str, is_selfie: bool, source_identity: 
                                  *, output_format: str | None = None, raise_errors=False) -> str | None:
     stream = False
     try:
+        from image_anchors import format_reference_label
         refs = list(references or [])
         reference_bytes = None
-        if is_selfie and not refs:
+        has_character_ref = any(r.get('kind') != 'user_ref' for r in refs)
+        if is_selfie and not has_character_ref:
             reference = _selfie_reference_path(source_identity)
             if reference.exists():
                 reference_bytes = reference.read_bytes()
-                refs.append({'name': '', 'path': reference})
+                refs.insert(0, {'name': '', 'path': reference})
             else:
                 print(f"[image_gen] 参考图不存在: {reference}，降级为 DRAW 模式")
 
@@ -149,14 +151,15 @@ async def _generate_openai_image(prompt: str, is_selfie: bool, source_identity: 
         for index, ref in enumerate(refs, 1):
             path = Path(ref['path'])
             mime = mimetypes.guess_type(path.name)[0] or 'image/jpeg'
-            data = reference_bytes if reference_bytes is not None else path.read_bytes()
+            data = reference_bytes if (reference_bytes is not None and index == 1) else path.read_bytes()
+            label = format_reference_label(index, ref, inline=not use_images)
             if use_images:
                 files.append(('image[]', (f'anchor-{index}{path.suffix}', data, mime)))
-                if ref['name']:
-                    labels.append(f"参考图 {index} 对应人物：{ref['name']}。保持各自的面部特征。")
+                if label:
+                    labels.append(label)
             else:
-                if ref['name']:
-                    content.append({'type': 'text', 'text': f"下面的参考照片对应人物：{ref['name']}。保持此人的面部特征，不与其他角色混淆。"})
+                if label:
+                    content.append({'type': 'text', 'text': label})
                 encoded = base64.b64encode(data).decode('ascii')
                 content.append({'type': 'image_url', 'image_url': {'url': f'data:{mime};base64,{encoded}'}})
 
@@ -250,6 +253,8 @@ async def _generate_openai_image(prompt: str, is_selfie: bool, source_identity: 
     except Exception as exc:
         # 不打印请求 URL、响应正文等可能包含凭据的内容。
         print(f"[image_gen] 自定义生图失败（{type(exc).__name__}），未切换至 Gemini")
+        if raise_errors:
+            raise ValueError(f"图片服务连接或响应异常（{type(exc).__name__}）") from None
     return None
 
 
@@ -315,6 +320,8 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
               ("image_gen_base_url", "image_gen_api_key", "image_gen_model")]
     if any(custom):
         if not all(custom):
+            if raise_errors:
+                raise ValueError("请在设置里补全生图 API 地址、Key 和模型名")
             print("[image_gen] 请完整填写生图 API 地址、Key 和模型名，或全部清空以使用 Gemini")
             return None
         options = {}
@@ -328,33 +335,35 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
 
     api_key = get_key("gemini")
     if not api_key:
+        if raise_errors:
+            raise ValueError("尚未配置 Gemini 生图 API Key")
         print("[image_gen] 没有 Gemini API Key，无法生图")
         return None
 
     # 构建请求内容
-    parts = [{"text": prompt}]
-    for ref in references or []:
-        path = Path(ref['path'])
-        parts.extend([{'text': f"参考照片对应人物：{ref['name']}。保持面部特征。"},
-                      {'inlineData': {'mimeType': mimetypes.guess_type(path.name)[0] or 'image/jpeg',
-                                      'data': base64.b64encode(path.read_bytes()).decode('ascii')}}])
-
-    # SELFIE 模式：附带参考图
+    from image_anchors import format_reference_label
+    refs = list(references or [])
     ref_bytes = None
-    if is_selfie and not references:
+    has_character_ref = any(r.get('kind') != 'user_ref' for r in refs)
+    if is_selfie and not has_character_ref:
         reference_image_path = _selfie_reference_path(source_identity)
         if reference_image_path.exists():
             ref_bytes = reference_image_path.read_bytes()
-            ref_b64 = base64.b64encode(ref_bytes).decode("utf-8")
-            parts.append({
-                "inlineData": {
-                    "mimeType": "image/jpeg",
-                    "data": ref_b64
-                }
-            })
+            refs.insert(0, {'name': '', 'path': reference_image_path})
             print(f"[image_gen] SELFIE 模式，已附带参考图: {reference_image_path}")
         else:
             print(f"[image_gen] 参考图不存在: {reference_image_path}，降级为 DRAW 模式")
+
+    parts = [{"text": prompt}]
+    for index, ref in enumerate(refs, 1):
+        path = Path(ref['path'])
+        label = format_reference_label(index, ref, inline=True)
+        if label:
+            parts.append({'text': label})
+        data = ref_bytes if (ref_bytes is not None and index == 1) else path.read_bytes()
+        mime = 'image/jpeg' if (ref_bytes is not None and index == 1) else (mimetypes.guess_type(path.name)[0] or 'image/jpeg')
+        parts.append({'inlineData': {'mimeType': mime,
+                                     'data': base64.b64encode(data).decode('ascii')}})
 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{IMAGE_GEN_MODEL}:generateContent?key={api_key}"
 
@@ -402,16 +411,26 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
                                               model=IMAGE_GEN_MODEL, actor=source_identity,
                                               kind="selfie" if is_selfie else "draw", reference_bytes=ref_bytes)
 
+    except httpx.TimeoutException:
+        if raise_errors:
+            raise TimeoutError('Gemini 生图请求超时') from None
+        print("[image_gen] Gemini 生图请求超时")
+        return None
     except httpx.HTTPStatusError as e:
-        error_body = e.response.text[:500] if e.response else ""
-        print(f"[image_gen] API 请求失败 ({e.response.status_code}): {error_body}")
+        message = f"Gemini 生图请求失败（HTTP {e.response.status_code}）"
+        print(f"[image_gen] {message}")
+        if raise_errors:
+            raise ValueError(message) from None
         return None
     except Exception as e:
-        print(f"[image_gen] 生图异常: {e}")
+        message = f"Gemini 生图连接或响应异常（{type(e).__name__}）"
+        print(f"[image_gen] {message}")
+        if raise_errors:
+            raise ValueError(message) from None
         return None
 
 
-async def generate_chat_image(prompt: str, is_selfie: bool = False, source_identity: str = '', *, on_prepared=None):
+async def generate_chat_image(prompt: str, is_selfie: bool = False, source_identity: str = '', *, on_prepared=None, user_references=None):
     """Resolve the chat command's cast before dispatching to any image provider."""
     from image_anchors import resolve_chat_references
     options = {}
@@ -419,7 +438,10 @@ async def generate_chat_image(prompt: str, is_selfie: bool = False, source_ident
     if animation:
         prompt = animation.group(1)
         options['output_format'] = 'gif'
-    prompt, references = await resolve_chat_references(prompt, is_selfie, source_identity)
+    if user_references:
+        prompt, references = await resolve_chat_references(prompt, is_selfie, source_identity, user_references=user_references)
+    else:
+        prompt, references = await resolve_chat_references(prompt, is_selfie, source_identity)
     if on_prepared is not None:
         import chatroom_image_retry as retry
         payload = await retry.snapshot(prompt, references, is_selfie, source_identity, **options)

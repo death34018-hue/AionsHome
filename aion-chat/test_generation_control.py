@@ -8,7 +8,10 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi import FastAPI
 
-from generation_control import Generation, GenerationQueue, cancellable, cancel_generation, current_generation, generation_status, spawn_generation_task
+from generation_control import (
+    Generation, GenerationQueue, cancellable, cancel_generation,
+    current_generation, generation_status, spawn_generation_task, stream_generation_queue,
+)
 
 
 class GenerationControlTests(unittest.IsolatedAsyncioTestCase):
@@ -263,6 +266,62 @@ class GenerationControlTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([m['content'] for m in messages], ['收到啦。', 'already saved'])
             self.assertEqual(broadcast.await_args.args[0]['type'], 'generation_stopped')
             await cancel_generation('private', 'conv', 'save-test')
+
+    async def test_stream_generation_queue_emits_keepalive_comments_before_done(self):
+        queue = asyncio.Queue()
+
+        async def feed():
+            await asyncio.sleep(0.05)
+            await queue.put({'type': 'chunk', 'content': 'hi'})
+            await queue.put({'type': 'done'})
+
+        feeder = asyncio.create_task(feed())
+        frames = [frame async for frame in stream_generation_queue(queue, keepalive_interval=0.015)]
+        await feeder
+        self.assertIn(': ping\n\n', frames)
+        self.assertEqual(frames[-1], 'data: {"type": "chunk", "content": "hi"}\n\n')
+
+    async def test_background_followup_releases_active_status_and_broadcasts_finished(self):
+        scope = Generation('private', 'conv', 'bg-finish')
+        bg_gate = asyncio.Event()
+        bg_cancelled = asyncio.Event()
+
+        async def followup():
+            try:
+                await bg_gate.wait()
+            except asyncio.CancelledError:
+                bg_cancelled.set()
+                raise
+
+        async def primary():
+            spawn_generation_task(followup(), background=True)
+
+        with patch('ws.manager.broadcast', AsyncMock()) as broadcast:
+            await scope.start(primary())
+            await asyncio.sleep(0)
+            status = generation_status('private', 'conv', 'bg-finish')
+            self.assertFalse(status['active'])
+            self.assertTrue(status['background_active'])
+            self.assertEqual(broadcast.await_args.args[0]['type'], 'generation_finished')
+            self.assertEqual(broadcast.await_args.args[0]['data']['generation_id'], 'bg-finish')
+
+        await cancel_generation('private', 'conv', 'bg-finish')
+        self.assertTrue(bg_cancelled.is_set())
+
+    async def test_cancelled_generation_does_not_broadcast_finished(self):
+        scope = Generation('chatroom', 'room', 'cancelled-no-finish')
+        started = asyncio.Event()
+
+        async def work():
+            started.set()
+            await asyncio.Event().wait()
+
+        with patch('ws.manager.broadcast', AsyncMock()) as broadcast:
+            scope.start(work())
+            await started.wait()
+            await cancel_generation('chatroom', 'room', 'cancelled-no-finish')
+            await asyncio.sleep(0)
+            broadcast.assert_not_awaited()
 
 
 if __name__ == '__main__':

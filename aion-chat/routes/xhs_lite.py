@@ -17,9 +17,17 @@ class XhsActorConfig(BaseModel):
 class XhsConfigUpdate(BaseModel):
     enabled: Optional[bool] = None
     auto_enabled: Optional[bool] = None
+    free_roam_enabled: Optional[bool] = None
+    share_interesting_to_chat: Optional[bool] = None
+    parse_user_shared_links: Optional[bool] = None
+    min_auto_roam_interval_minutes: Optional[int] = None
+    max_auto_roams_per_day: Optional[int] = None
+    max_writes_per_day: Optional[int] = None
+    risk_cooldown_minutes: Optional[int] = None
     cookie: Optional[str] = None
     clear_cookie: Optional[bool] = None
     target_user_id: Optional[str] = None
+    target_resolved_user_id: Optional[str] = None
     target_xsec_token: Optional[str] = None
     target_nickname: Optional[str] = None
     target_profile_url: Optional[str] = None
@@ -27,14 +35,32 @@ class XhsConfigUpdate(BaseModel):
     use_following_list: Optional[bool] = None
     max_following_pages: Optional[int] = None
     allow_write_comments: Optional[bool] = None
+    read_delay_min_seconds: Optional[float] = None
+    read_delay_max_seconds: Optional[float] = None
     write_delay_seconds: Optional[float] = None
     max_comments_for_prompt: Optional[int] = None
+    max_images_for_prompt: Optional[int] = None
     comment_signature_template: Optional[str] = None
+    mention_include_comment_replies: Optional[bool] = None
+    no_proxy: Optional[bool] = None
+    browser_no_proxy: Optional[bool] = None
+    mention_in_auto_roam: Optional[bool] = None
     actors: Optional[dict[str, XhsActorConfig]] = None
 
 
 class XhsRunRequest(BaseModel):
     actor: str = "aion"
+    mode: str = "profile"
+
+
+class XhsMentionRunRequest(BaseModel):
+    actor: str = "aion"
+    message_id: str = ""
+
+
+class XhsResolveLinkRequest(BaseModel):
+    url: str = ""
+    text: str = ""
 
 
 @router.get("/config")
@@ -48,7 +74,11 @@ async def update_config(body: XhsConfigUpdate):
     for key in (
         "enabled",
         "auto_enabled",
+        "free_roam_enabled",
+        "share_interesting_to_chat",
+        "parse_user_shared_links",
         "target_user_id",
+        "target_resolved_user_id",
         "target_xsec_token",
         "target_nickname",
         "target_profile_url",
@@ -56,16 +86,36 @@ async def update_config(body: XhsConfigUpdate):
         "use_following_list",
         "allow_write_comments",
         "comment_signature_template",
+        "mention_include_comment_replies",
+        "no_proxy",
+        "mention_in_auto_roam",
     ):
         value = getattr(body, key)
         if value is not None:
             updates[key] = value
+    if body.no_proxy is None and body.browser_no_proxy is not None:
+        updates["no_proxy"] = bool(body.browser_no_proxy)
+    if body.min_auto_roam_interval_minutes is not None:
+        updates["min_auto_roam_interval_minutes"] = max(5, min(1440, int(body.min_auto_roam_interval_minutes)))
+    if body.max_auto_roams_per_day is not None:
+        updates["max_auto_roams_per_day"] = max(1, min(30, int(body.max_auto_roams_per_day)))
+    if body.max_writes_per_day is not None:
+        updates["max_writes_per_day"] = max(1, min(30, int(body.max_writes_per_day)))
+    if body.risk_cooldown_minutes is not None:
+        updates["risk_cooldown_minutes"] = max(10, min(1440, int(body.risk_cooldown_minutes)))
     if body.max_following_pages is not None:
         updates["max_following_pages"] = max(1, min(10, int(body.max_following_pages)))
+    if body.read_delay_min_seconds is not None:
+        updates["read_delay_min_seconds"] = max(1.5, min(30.0, float(body.read_delay_min_seconds)))
+    if body.read_delay_max_seconds is not None:
+        min_ref = float(updates.get("read_delay_min_seconds") or xhs_lite.load_config().get("read_delay_min_seconds") or 2.5)
+        updates["read_delay_max_seconds"] = max(min_ref + 1.0, min(60.0, float(body.read_delay_max_seconds)))
     if body.write_delay_seconds is not None:
-        updates["write_delay_seconds"] = max(5.0, float(body.write_delay_seconds))
+        updates["write_delay_seconds"] = max(8.0, min(120.0, float(body.write_delay_seconds)))
     if body.max_comments_for_prompt is not None:
         updates["max_comments_for_prompt"] = max(5, min(50, int(body.max_comments_for_prompt)))
+    if body.max_images_for_prompt is not None:
+        updates["max_images_for_prompt"] = max(0, min(6, int(body.max_images_for_prompt)))
     if body.clear_cookie:
         updates["cookie"] = ""
     elif body.cookie is not None and body.cookie.strip():
@@ -101,6 +151,24 @@ async def check_login():
         return {"ok": False, "error": str(exc)}
 
 
+@router.post("/clear-risk-cooldown")
+async def clear_risk_cooldown():
+    risk_status = xhs_lite.clear_circuit_breaker()
+    return {"ok": True, "risk_status": risk_status}
+
+
+@router.post("/resolve-link")
+async def resolve_link(body: XhsResolveLinkRequest):
+    url = str(body.url or "").strip()
+    if not url and body.text:
+        urls = xhs_lite.extract_xhs_urls(body.text, limit=1)
+        url = urls[0] if urls else ""
+    if not url or not xhs_lite.is_xhs_url(url):
+        return {"ok": False, "error": "未提供有效的小红书链接"}
+    card = await xhs_lite.resolve_xhs_share_card(url, raw_text=body.text or url, shared_by="user")
+    return {"ok": True, "card": card}
+
+
 @router.get("/followings")
 async def followings():
     try:
@@ -113,7 +181,37 @@ async def followings():
 @router.post("/run-once")
 async def run_once(body: XhsRunRequest):
     try:
-        result = await xhs_lite.run_actor_roam(body.actor, manual=True)
+        mode = str(body.mode or "profile").strip().lower()
+        if mode not in {"profile", "free", "auto"}:
+            mode = "profile"
+        result = await xhs_lite.run_actor_roam(
+            body.actor,
+            manual=True,
+            mode=mode,
+            deliver_outputs=True,
+        )
+        return {"ok": True, "result": result}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+@router.post("/check-mentions")
+async def check_mentions():
+    try:
+        data = await xhs_lite.check_mentions()
+        return {"ok": True, **data}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+@router.post("/run-mention")
+async def run_mention(body: XhsMentionRunRequest):
+    try:
+        result = await xhs_lite.run_actor_mention_reply(
+            body.actor,
+            message_id=body.message_id,
+            manual=True,
+        )
         return {"ok": True, "result": result}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}

@@ -1,0 +1,825 @@
+:root {
+  --room-bg: #f6ede2;
+  --room-bg2: #eadcc9;
+  --ink: #3d312a;
+  --muted: #847163;
+  --card-bg: rgba(255, 251, 245, 0.96);
+  --line: rgba(139, 102, 74, 0.18);
+  --accent: #ef7d57;
+  --aion-color: #5b7bb4;
+  --connor-color: #c97349;
+}
+
+body[data-theme="dark"] {
+  --room-bg: #1e1916;
+  --room-bg2: #14110f;
+  --ink: #f4ebe0;
+  --muted: #b5a393;
+  --card-bg: rgba(38, 32, 28, 0.96);
+  --line: rgba(244, 235, 224, 0.14);
+}
+
+.doodle-page-body {
+  background:
+    radial-gradient(circle at 18% 12%, rgba(255, 226, 194, 0.45), transparent 46%),
+    radial-gradient(circle at 86% 82%, rgba(235, 200, 174, 0.35), transparent 48%),
+    linear-gradient(160deg, var(--room-bg), var(--room-bg2));
+  color: var(--ink);
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.doodle-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+html.aion-app:not(.aion-iframe) .doodle-shell {
+  padding-top: 34px;
+}
+
+html.aion-app.aion-iframe .doodle-topbar {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 12px);
+}
+
+/* ── 极简顶栏（单行不换行、不堆叠） ── */
+.doodle-topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: max(8px, env(safe-area-inset-top)) 10px 8px;
+  background: var(--card-bg);
+  border-bottom: 1px solid var(--line);
+  backdrop-filter: blur(14px);
+  flex-shrink: 0;
+  z-index: 12;
+}
+
+.doodle-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.55);
+  color: var(--ink);
+  font-size: 17px;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+}
+body[data-theme="dark"] .doodle-icon-btn {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.doodle-title-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.doodle-title-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  padding: 4px 6px;
+  border-radius: 7px;
+  outline: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.doodle-title-input:focus {
+  background: rgba(239, 125, 87, 0.12);
+}
+
+.ws-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #b5a393;
+  flex-shrink: 0;
+}
+.ws-dot.connected {
+  background: #48b878;
+}
+
+.doodle-pill-btn {
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 6px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+body[data-theme="dark"] .doodle-pill-btn {
+  background: rgba(255, 255, 255, 0.09);
+}
+.doodle-pill-btn.primary {
+  background: var(--accent);
+  color: #fff;
+  border-color: transparent;
+}
+.doodle-pill-btn:active {
+  transform: scale(0.96);
+}
+
+.wall-badge {
+  background: rgba(0, 0, 0, 0.12);
+  border-radius: 999px;
+  padding: 0 5px;
+  font-size: 11px;
+}
+
+/* ── 中央画板与外置留言条 ── */
+.doodle-stage-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 10px 6px;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.doodle-canvas-slot {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.doodle-frame {
+  position: relative;
+  flex: 0 0 auto;
+  padding: 9px;
+  border-radius: 18px;
+  background: linear-gradient(145deg, #c79566, #a37145);
+  box-shadow:
+    0 14px 32px rgba(61, 41, 24, 0.22),
+    inset 0 2px 3px rgba(255, 245, 228, 0.45),
+    inset 0 -3px 5px rgba(80, 48, 22, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.frame-pin {
+  position: absolute;
+  top: 4px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #fff5e6, #d99b66 65%, #8c5c36);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.25);
+  z-index: 3;
+}
+.frame-pin-left { left: 20px; }
+.frame-pin-right { right: 20px; }
+
+#doodleCanvas {
+  display: block;
+  border-radius: 11px;
+  background: #fdf7ee;
+  box-shadow: inset 0 0 0 1px rgba(80, 56, 36, 0.14);
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.selection-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  background: rgba(45, 35, 28, 0.92);
+  color: #fff8ef;
+  border-radius: 999px;
+  padding: 5px 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
+  z-index: 7;
+  white-space: nowrap;
+}
+.sel-btn {
+  border: none;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.sel-btn.danger {
+  background: #d9534f;
+}
+
+/* ── 画板外置留言条（不再遮挡画布，多端持久化同步） ── */
+.comment-strip {
+  width: 100%;
+  max-width: 540px;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  background: var(--card-bg);
+  color: var(--ink);
+  border-radius: 13px;
+  padding: 7px 11px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(61, 41, 24, 0.08);
+}
+
+.comment-badge {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(239, 125, 87, 0.15);
+  color: var(--accent);
+  margin-top: 1px;
+}
+.comment-badge.actor-aion {
+  background: rgba(91, 123, 180, 0.16);
+  color: var(--aion-color);
+}
+.comment-badge.actor-connor {
+  background: rgba(201, 115, 73, 0.16);
+  color: var(--connor-color);
+}
+
+.comment-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.comment-more {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+/* ── 简洁底部栏（零横向滚动条） ── */
+.doodle-dock {
+  background: var(--card-bg);
+  border-top: 1px solid var(--line);
+  padding: 7px 10px calc(9px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
+  z-index: 10;
+}
+
+.summon-prompt-row {
+  display: flex;
+}
+
+.summon-input {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 7px 12px;
+  font-size: 13px;
+  outline: none;
+}
+body[data-theme="dark"] .summon-input {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.summon-row {
+  display: grid;
+  grid-template-columns: auto 1fr 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.prompt-toggle-btn {
+  width: 34px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.72);
+  font-size: 15px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+body[data-theme="dark"] .prompt-toggle-btn {
+  background: rgba(255, 255, 255, 0.08);
+}
+.prompt-toggle-btn.active {
+  border-color: var(--accent);
+  background: rgba(239, 125, 87, 0.14);
+}
+
+.summon-btn {
+  border: none;
+  border-radius: 999px;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.summon-btn.aion { background: var(--aion-color); }
+.summon-btn.connor { background: var(--connor-color); }
+.summon-btn.both { background: linear-gradient(135deg, var(--aion-color), var(--connor-color)); padding: 0 12px; }
+.summon-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.main-tool-row {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+
+.tool-btn {
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.68);
+  color: var(--ink);
+  border-radius: 10px;
+  padding: 5px 1px;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+}
+.tool-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+body[data-theme="dark"] .tool-btn {
+  background: rgba(255, 255, 255, 0.08);
+}
+.tool-btn.active {
+  background: var(--accent);
+  color: #fff;
+  border-color: transparent;
+}
+.tool-color-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #3d312a;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.2);
+}
+
+/* ── 右侧滑出工具抽屉 ── */
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(25, 18, 13, 0.45);
+  backdrop-filter: blur(3px);
+  z-index: 35;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.tool-drawer {
+  width: min(316px, 84vw);
+  height: 100dvh;
+  background: var(--card-bg);
+  color: var(--ink);
+  border-left: 1px solid var(--line);
+  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.24);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+html.aion-app:not(.aion-iframe) .drawer-header {
+  padding-top: 42px;
+}
+
+.drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: max(14px, env(safe-area-inset-top)) 16px 12px;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.drawer-header h3 {
+  font-size: 16px;
+}
+
+.drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.drawer-section-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.drawer-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 7px;
+}
+
+.brush-chip, .choice-chip, .theme-card {
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.7);
+  color: var(--ink);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+body[data-theme="dark"] .brush-chip,
+body[data-theme="dark"] .choice-chip,
+body[data-theme="dark"] .theme-card {
+  background: rgba(255, 255, 255, 0.08);
+}
+.brush-chip.active, .choice-chip.active, .theme-card.active {
+  background: var(--accent);
+  color: #fff;
+  border-color: transparent;
+}
+
+.theme-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.2);
+  flex-shrink: 0;
+}
+
+.drawer-swatches {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  justify-items: center;
+  padding: 4px 0;
+}
+
+.swatch {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+}
+.swatch.active {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 2.5px var(--accent);
+}
+
+.color-picker-chip {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1.5px dashed var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  cursor: pointer;
+  position: relative;
+  overflow: hidden;
+}
+.color-picker-chip input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.drawer-thickness-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.drawer-thickness-row input {
+  flex: 1;
+}
+.thickness-preview-wrap {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+}
+.thickness-preview {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #3d312a;
+}
+
+.magnet-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+}
+
+.magnet-chip {
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--ink);
+  border-radius: 11px;
+  padding: 7px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  cursor: pointer;
+}
+body[data-theme="dark"] .magnet-chip {
+  background: rgba(255, 255, 255, 0.08);
+}
+.magnet-chip span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-full-btn {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.76);
+  color: var(--ink);
+  border-radius: 11px;
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.drawer-full-btn.primary {
+  background: var(--accent);
+  color: #fff;
+  border-color: transparent;
+}
+.drawer-full-btn.danger {
+  color: #c93b36;
+}
+
+/* ── 弹窗与像素工坊、纪念墙 ── */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(25, 18, 13, 0.55);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 45;
+}
+.modal-card {
+  width: 100%;
+  max-width: 440px;
+  max-height: 88dvh;
+  background: var(--card-bg);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.wall-modal-card {
+  max-width: 760px;
+}
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.modal-header h3 {
+  font-size: 16px;
+}
+.modal-close {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+.modal-body {
+  padding: 14px 16px 18px;
+  overflow-y: auto;
+}
+
+.activity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.activity-row {
+  font-size: 13px;
+  padding-bottom: 8px;
+  border-bottom: 1px dashed var(--line);
+}
+.activity-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+.activity-quote {
+  margin-top: 4px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pixel-grid-wrap {
+  display: flex;
+  justify-content: center;
+  margin: 12px 0;
+}
+.pixel-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(16, 1fr);
+  width: 288px;
+  height: 288px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: repeating-conic-gradient(#efe6da 0% 25%, #faf4ec 0% 50%) 50% / 18px 18px;
+  touch-action: none;
+}
+.pixel-cell {
+  border-right: 1px solid rgba(0, 0, 0, 0.05);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.05);
+}
+.pixel-palette-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  margin-bottom: 12px;
+}
+.pixel-studio-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.pixel-studio-actions button {
+  padding: 8px 12px;
+  border: none;
+  border-radius: 9px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.wall-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 14px;
+}
+.wall-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.7);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+body[data-theme="dark"] .wall-card {
+  background: rgba(255, 255, 255, 0.06);
+}
+.wall-thumb {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+  background: #f3e8da;
+  display: block;
+}
+.wall-info {
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.wall-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+.wall-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+.wall-note {
+  font-size: 12px;
+  color: var(--ink);
+  opacity: 0.88;
+}
+.wall-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+.wall-actions button {
+  flex: 1;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.8);
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.wall-actions button.danger {
+  color: #c93b36;
+}
+
+.doodle-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 104px;
+  transform: translateX(-50%);
+  background: rgba(45, 34, 26, 0.92);
+  color: #fff8ef;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  z-index: 60;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.24);
+  white-space: nowrap;
+}
+
+.hidden {
+  display: none !important;
+}

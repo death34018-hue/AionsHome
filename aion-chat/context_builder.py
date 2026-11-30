@@ -242,6 +242,7 @@ async def build_ability_block(
     include_image_gen: bool = True,
     who: str = "aion",
     include_kitchen: bool = False,
+    include_web_cards: bool = False,
     model_key: str | None = None,
     excluded_capabilities: set[str] | None = None,
     profile_query: str = '',
@@ -256,6 +257,7 @@ async def build_ability_block(
         include_image_gen=include_image_gen,
         who=who,
         include_kitchen=include_kitchen,
+        include_web_cards=include_web_cards,
         excluded_capabilities=excluded_capabilities,
     )
     if abilities:
@@ -558,8 +560,9 @@ _CHATROOM_IMG_TAG_RE = re.compile(r'\[\[image:[^\]]+\]\]')
 _TIMELINE_TRANSFER_PATTERN = re.compile(
     r'\[转账(?:给([^：:]+?))?[：:]\s*(-?\d+(?:\.\d+)?)\s*元\]'
 )
-TIMELINE_IMAGE_CONTEXT_USER_TURNS = 2
+TIMELINE_IMAGE_CONTEXT_USER_TURNS = 1
 _TIMELINE_IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".gif", ".webp"})
+_TIMELINE_AI_SENDERS = frozenset({"assistant", "aion", "connor"})
 
 
 def _parse_timeline_attachments(raw) -> list:
@@ -592,6 +595,46 @@ def _is_timeline_image_attachment(attachment) -> bool:
 
     clean_url = url.split("?", 1)[0].split("#", 1)[0].lower()
     return any(clean_url.endswith(ext) for ext in _TIMELINE_IMAGE_EXTENSIONS)
+
+
+def _retained_user_image_indices(
+    merged: list[dict],
+    turns: int = TIMELINE_IMAGE_CONTEXT_USER_TURNS,
+) -> set[int]:
+    """保留最近 N 轮连续用户输入内的消息索引（AI 回复会切分轮次）。"""
+    if turns <= 0:
+        return set()
+    user_turns: list[list[int]] = []
+    current_turn: list[int] = []
+    for idx, message in enumerate(merged):
+        sender = message.get("sender")
+        if sender == "user":
+            current_turn.append(idx)
+        elif sender in _TIMELINE_AI_SENDERS and message.get("source") != "peer_dm":
+            if current_turn:
+                user_turns.append(current_turn)
+                current_turn = []
+    if current_turn:
+        user_turns.append(current_turn)
+    return {
+        idx
+        for turn in user_turns[-turns:]
+        for idx in turn
+    }
+
+
+def _prepare_user_timeline_attachment(attachment):
+    """为用户引用的相册/生图大文件复用压缩查看副本。"""
+    if _is_timeline_image_attachment(attachment):
+        url = (
+            attachment.strip()
+            if isinstance(attachment, str)
+            else str(attachment.get("url") or "").strip()
+        )
+        if url.startswith("/uploads/album/"):
+            from ai_providers import prepare_image_context_attachment
+            return prepare_image_context_attachment(attachment)
+    return attachment
 
 
 def _sanitize_timeline_content(content: str) -> str:
@@ -999,15 +1042,16 @@ def render_merged_timeline(
     current_source = None
     pending_scene_marker = ""   # 待并入下一条消息内容的场景切换提示
 
-    # 图片按用户发言计轮：发图当轮 + 后续一次用户发言，共两轮。
-    # AI 与系统消息不会消耗图片上下文轮数。
+    # 图片按连续未获 AI 回复的用户输入计轮：最近一轮用户消息保留图片，
+    # AI 回复之后的新一轮用户发言会使上一轮用户图片退场。
+    # 系统事件、家庭动态与 peer_dm 不打断也不消耗用户轮次。
     user_message_indices = [
         idx for idx, message in enumerate(merged)
         if message.get("sender") == "user"
     ]
     last_user_idx = user_message_indices[-1] if user_message_indices else None
-    retained_image_user_indices = set(
-        user_message_indices[-TIMELINE_IMAGE_CONTEXT_USER_TURNS:]
+    retained_image_user_indices = _retained_user_image_indices(
+        merged, TIMELINE_IMAGE_CONTEXT_USER_TURNS
     )
     # Generated images belong to the next user turn in their own conversation.
     # Both AI speakers read the same window without consuming a separate turn.
@@ -1021,6 +1065,7 @@ def render_merged_timeline(
     for idx, msg in enumerate(merged):
         source = msg["source"]
         sender = msg["sender"]
+        raw_sender = sender
         content = _sanitize_timeline_content(msg.get("content", ""))
         message_attachments = _parse_timeline_attachments(
             msg.get("attachments", [])
@@ -1034,6 +1079,16 @@ def render_merged_timeline(
             ai_images = [a for a in message_attachments if _is_timeline_image_attachment(a)]
             if ai_images:
                 content = (content + f"\n[发送了{len(ai_images)}张图片]").strip()
+        user_images = (
+            [a for a in message_attachments if _is_timeline_image_attachment(a)]
+            if raw_sender == "user"
+            else []
+        )
+        user_images_retained = bool(
+            include_image_attachments and idx in retained_image_user_indices
+        )
+        if user_images and not user_images_retained:
+            content = (content + f"\n[发送了{len(user_images)}张图片]").strip()
         rps_context = [a['content'] for a in message_attachments
                        if isinstance(a, dict) and a.get('type') == 'rps_context' and a.get('content')]
         if rps_context:
@@ -1042,6 +1097,25 @@ def render_merged_timeline(
         voice_transcript = transcript_for_context(message_attachments)
         if voice_transcript:
             content = (content + '\n' + voice_transcript).strip()
+        xhs_cards = [
+            a for a in message_attachments
+            if isinstance(a, dict) and a.get("type") == "xhs_note_card"
+        ]
+        xhs_card_images: list[dict[str, str]] = []
+        if xhs_cards:
+            from xhs_lite import format_xhs_card_context_text
+            xhs_blocks = [format_xhs_card_context_text(c) for c in xhs_cards]
+            xhs_text = "\n".join(b for b in xhs_blocks if b)
+            if xhs_text:
+                content = (content + "\n" + xhs_text).strip()
+            for c in xhs_cards:
+                for img_url in c.get("images") or []:
+                    if isinstance(img_url, str) and img_url.startswith(("/uploads/xhs-cards/", "/uploads/xhs-images/")):
+                        xhs_card_images.append({"type": "image", "url": img_url})
+                        if len(xhs_card_images) >= 3:
+                            break
+                if len(xhs_card_images) >= 3:
+                    break
         pat_command = _pat_history_command(msg) if sender == "system" else None
         if pat_command:
             sender, content = pat_command
@@ -1115,11 +1189,17 @@ def render_merged_timeline(
         if is_family:
             entry["_family_dynamic"] = True
 
-        # ── 附件：普通对话保留最近两轮用户图片；后台唤醒可完全关闭历史图片 ──
+        # ── 附件：普通对话保留最近一轮用户图片；后台唤醒可完全关闭历史图片 ──
         attachments = []
         if idx == last_user_idx:
             attachments = (
-                message_attachments
+                [
+                    _prepare_user_timeline_attachment(attachment)
+                    for attachment in message_attachments
+                ] + [
+                    _prepare_user_timeline_attachment(img)
+                    for img in xhs_card_images
+                ]
                 if include_image_attachments
                 else [
                     attachment
@@ -1130,14 +1210,17 @@ def render_merged_timeline(
         elif (
             include_image_attachments
             and idx in retained_image_user_indices
-            and sender == "user"
+            and raw_sender == "user"
         ):
             attachments = [
-                attachment
+                _prepare_user_timeline_attachment(attachment)
                 for attachment in message_attachments
                 if _is_timeline_image_attachment(attachment)
+            ] + [
+                _prepare_user_timeline_attachment(img)
+                for img in xhs_card_images
             ]
-        elif include_image_attachments and ai_images:
+        elif include_image_attachments and (ai_images or (raw_sender in ("assistant", "aion", "connor") and xhs_card_images)):
             from ai_providers import prepare_image_context_attachment
             window = image_user_windows.get((source, msg.get("_timeline_channel")))
             if window:
@@ -1147,9 +1230,25 @@ def render_merged_timeline(
                         completed_at = attachment.get("generated_at") or completed_at
                     if window[0] < completed_at <= window[1]:
                         attachments.append(prepare_image_context_attachment(attachment))
+                if raw_sender in ("assistant", "aion", "connor") and xhs_card_images:
+                    completed_at = msg.get("created_at", 0)
+                    if window[0] < completed_at <= window[1]:
+                        for img in xhs_card_images[:2]:
+                            attachments.append(prepare_image_context_attachment(img))
         if attachments:
             entry["attachments"] = attachments
+        if raw_sender == "user" and user_images_retained and user_images:
+            entry["_user_ref_images"] = list(user_images)
 
         history.append(entry)
 
     return history
+
+
+def collect_user_reference_images(history: list[dict]) -> list:
+    """Collect raw image attachments from the active user turn in timeline order."""
+    refs = []
+    for entry in history or []:
+        if isinstance(entry, dict) and entry.get("_user_ref_images"):
+            refs.extend(entry["_user_ref_images"])
+    return refs

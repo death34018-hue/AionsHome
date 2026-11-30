@@ -50,6 +50,7 @@ QUIET_ACTIONS = (
     "friend_visit",
     "board_check",
     "board_visit",
+    "doodle_board",
     "seeky_interaction",
 )
 INTERACTIVE_ACTIONS = ("private_chat", "role_chat", "wish_pool")
@@ -73,6 +74,7 @@ ACTION_DEFS = {
     "friend_visit": "拜访一位 AI 好友",
     "board_check": "自己去看看家里的朋友留言板，决定要不要接话",
     "board_visit": "到朋友家的留言板看看，决定要不要留句话或分享新鲜事",
+    "doodle_board": "去看看家里的涂鸦板，决定要不要画几笔、贴像素磁贴、留便签或开新画布",
 }
 
 SEEKY_ACTIONS = {
@@ -473,7 +475,7 @@ async def _actor_context(actor: str, limit: int = 30, *, include_history: bool =
     return messages
 
 
-async def _ask_actor_json(actor: str, instruction: str, *, limit: int = 30) -> dict:
+async def _ask_actor_json(actor: str, instruction: str, *, limit: int = 30, attachments: list | None = None) -> dict:
     messages = await _actor_context(actor, limit)
     monitor_context = _AUTONOMY_WAKE_MONITOR_CONTEXT.get()
     if monitor_context is not None:
@@ -495,7 +497,10 @@ async def _ask_actor_json(actor: str, instruction: str, *, limit: int = 30) -> d
         if monitor_context.prompt_attachment:
             monitor_message["attachments"] = [monitor_context.prompt_attachment]
         messages.append(monitor_message)
-    messages.append({"role": "user", "content": instruction})
+    user_message: dict[str, Any] = {"role": "user", "content": instruction}
+    if attachments:
+        user_message["attachments"] = list(attachments)
+    messages.append(user_message)
     from proactive_companionship import inject_proactive_ability
     inject_proactive_ability(messages, actor)
     return _json_extract(await _call_actor(actor, messages))
@@ -529,7 +534,7 @@ async def _capture_autonomy_monitor_context(actor: str):
 
 async def _save_autonomy_monitor_card(actor: str, monitor_context) -> dict | None:
     actor_name = _actor_label(actor)
-    content = f"{actor_name}查看了监控"
+    content = f"{actor_name}自主查看了监控"
     attachments = (
         [monitor_context.snapshot_attachment]
         if isinstance(monitor_context.snapshot_attachment, dict)
@@ -904,8 +909,8 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
         f"{options}{recent_hint}{niche_hint}\n\n"
         "reason 填写你选择它的真实动机。"
         f"聊天动作（private_chat 找用户，role_chat 群聊找另一位 AI{peer_hint}）的 message 是实际发送的正式聊天正文，"
-        "请以你自身人格自然表达，不要写成行动说明，也不要刻意压短；其他动作的 message 留空。\n"
-        '格式：{"action":"上面的key之一","reason":"选择理由","message":"聊天动作的完整正文，其他动作为空"}'
+        "请以你自身人格自然表达，不要写成行动说明，也不要刻意压短；选 billiards_play 邀请打台球时，也可顺手在 message 里填一句自然的群聊邀约；其他动作的 message 留空。\n"
+        '格式：{"action":"上面的key之一","reason":"选择理由","message":"聊天或约球的正文，其他动作为空"}'
     )
     try:
         data = await _ask_actor_json(actor, instruction)
@@ -928,7 +933,7 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
     return {
         "action": action,
         "reason": "" if action == "peer_dm" else str(data.get("reason") or "").strip(),
-        "message": message if chat_action else "",
+        "message": message if (chat_action or action == "billiards_play") else "",
     }
 
 
@@ -1995,26 +2000,118 @@ async def _run_home_dynamics(actor: str) -> dict:
     return {"event": event, "diary": diary}
 
 
+async def deliver_xhs_roam_outputs(actor: str, result: dict) -> dict:
+    """Persist niche card and optional chat share for a free-roam XHS note."""
+    import xhs_lite
+    from autonomy_niches import create_niche_card
+
+    if not isinstance(result, dict) or result.get("mode") != "free_search":
+        return {}
+    card = result.get("xhs_note_card")
+    note = result.get("note") or {}
+    note_title = str(note.get("title") or (card or {}).get("title") or "小红书笔记").strip()
+    reflection = str(result.get("reflection") or "").strip()
+    cover = str((card or {}).get("cover") or "").strip()
+    note_url = str((card or {}).get("url") or note.get("url") or "").strip()
+    share_msg = str(result.get("share_message") or "").strip()
+    share_to_chat = bool(result.get("share_to_chat") and share_msg and card)
+    cfg = xhs_lite.load_config()
+    if not cfg.get("share_interesting_to_chat", True):
+        share_to_chat = False
+
+    out: dict[str, Any] = {}
+    if reflection or cover:
+        try:
+            niche = await create_niche_card(
+                actor=actor,
+                session_id=f"xhs_{int(time.time())}",
+                title=note_title[:120],
+                reflection=reflection or f"在小红书看了《{note_title}》。",
+                tags=list(result.get("tags") or ["小红书"])[:3],
+                photo_path=cover,
+                action_trace=[f"小红书搜「{result.get('keyword') or ''}」", f"浏览《{note_title[:60]}》"],
+                shared=share_to_chat,
+                sources=[{"title": note_title[:120], "url": note_url}] if note_url else [],
+            )
+            out["niche_card_id"] = niche.get("id") or ""
+        except Exception as exc:
+            out["niche_error"] = str(exc)
+
+    if share_to_chat:
+        try:
+            sent = await _save_private_message(
+                actor,
+                share_msg,
+                attachments=[card],
+            )
+            if isinstance(sent, dict) and sent.get("id"):
+                out["shared_message_id"] = sent["id"]
+        except Exception as exc:
+            out["share_error"] = str(exc)
+    return out
+
+
 async def _run_xhs_roam(actor: str) -> dict:
     import xhs_lite
 
     actor_name = _actor_label(actor)
-    result = await xhs_lite.run_actor_roam(actor, manual=False)
+    cfg = xhs_lite.load_config()
+    result = None
+    if cfg.get("mention_in_auto_roam"):
+        mention_result = await xhs_lite.run_actor_mention_reply(actor, manual=False)
+        if mention_result.get("status") != "no_mentions":
+            result = mention_result
+    if result is None:
+        roam_mode = "free" if cfg.get("free_roam_enabled", True) else "profile"
+        result = await xhs_lite.run_actor_roam(
+            actor,
+            manual=False,
+            mode=roam_mode,
+            deliver_outputs=False,
+        )
+    if result.get("mode") == "free_search":
+        delivered = await deliver_xhs_roam_outputs(actor, result)
+        result.update(delivered)
+
     note = result.get("note") or {}
     target = result.get("target") or {}
     status = str(result.get("status") or "")
-    if result.get("wrote") and status == "replied":
-        title = f"{actor_name}在小红书回复了评论"
+    is_mention = result.get("mode") == "mention"
+    is_free = result.get("mode") == "free_search"
+    if is_free:
+        keyword = str(result.get("keyword") or "").strip()
+        if result.get("shared_message_id"):
+            title = f"{actor_name}在小红书刷到了好玩的内容并分享给你"
+        elif keyword:
+            title = f"{actor_name}在小红书搜了「{keyword}」"
+        else:
+            title = f"{actor_name}去小红书逛了一圈"
+    elif result.get("wrote") and status == "replied":
+        title = f"{actor_name}在小红书回复了你的 @" if is_mention else f"{actor_name}在小红书回复了评论"
     elif result.get("wrote"):
-        title = f"{actor_name}在小红书留下了评论"
+        title = f"{actor_name}在小红书回应了你的 @" if is_mention else f"{actor_name}在小红书留下了评论"
     elif status == "drafted":
         title = f"{actor_name}看了小红书并写了评论草稿"
     else:
         title = f"{actor_name}去小红书看了指定账号最新帖子"
-    detail_parts = [
-        f"目标：{target.get('nickname') or target.get('user_id') or '未命名账号'}",
-        f"帖子：{note.get('title') or note.get('note_id') or '未知帖子'}",
-    ]
+    detail_parts = []
+    if is_free:
+        if result.get("keyword"):
+            detail_parts.append(f"搜索：{result['keyword']}")
+        if note.get("title") or note.get("note_id"):
+            detail_parts.append(f"帖子：{note.get('title') or note.get('note_id')}")
+        if result.get("reflection"):
+            detail_parts.append(f"感想：{result['reflection']}")
+        if result.get("share_message"):
+            detail_parts.append(f"分享：{result['share_message']}")
+    else:
+        detail_parts.extend([
+            f"目标：{target.get('nickname') or target.get('user_id') or '未命名账号'}",
+            f"帖子：{note.get('title') or note.get('note_id') or '未知帖子'}",
+        ])
+    mention_info = result.get("mention") or {}
+    if mention_info.get("comment_content"):
+        detail_parts.append(f"原话：{mention_info['comment_content']}")
     if result.get("comment_text"):
         detail_parts.append(f"评论：{result['comment_text']}")
     event = await append_idle_event(
@@ -2026,11 +2123,13 @@ async def _run_xhs_roam(actor: str) -> dict:
         target_id=str(note.get("note_id") or ""),
         result_type="xhs_comment" if result.get("wrote") else "xhs_view",
         metadata={
+            "mode": result.get("mode") or "",
             "status": status,
             "target": target,
             "note": note,
             "wrote": bool(result.get("wrote")),
             "comments_seen": result.get("comments_seen"),
+            "shared_message_id": result.get("shared_message_id") or "",
         },
     )
     return {"event": event, "xhs": result}
@@ -2486,6 +2585,24 @@ async def _latest_idle_event_ts() -> float:
     return float(row["created_at"]) if row else 0.0
 
 
+async def _run_doodle_board(actor: str) -> dict:
+    from doodle_board_ai import autonomous_visit_board, notify_doodle_board_visit
+
+    result = await autonomous_visit_board(actor)
+    if result.get("acted"):
+        try:
+            notice = await notify_doodle_board_visit(
+                actor,
+                board_id=result["board_id"],
+                board_title=result["board_title"],
+                detail_text=result.get("action_clause") or result.get("summary") or "画了几笔",
+            )
+            result["chat_notice"] = notice
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Doodle board chat notice failed (%s)", type(exc).__name__)
+    return result
+
+
 async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int = 0, wake_id: str = "") -> dict:
     selected = await _select_action(actor, manual=manual, idle_minutes=idle_minutes)
     action = selected["action"]
@@ -2515,7 +2632,7 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
             result = await _run_role_chat(actor, selected)
         elif action == "billiards_play":
             from billiards.companionship import invite
-            result = await invite(actor)
+            result = await invite(actor, invite_message=selected.get("message", ""))
         elif action == "memory_browse":
             result = await _run_memory_browse(actor)
         elif action == "album_browse":
@@ -2551,6 +2668,8 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
         elif action == "board_visit":
             from visitor_lounge.home_board import visit_friend_board
             result = await visit_friend_board(actor)
+        elif action == "doodle_board":
+            result = await _run_doodle_board(actor)
         else:
             result = {}
         outcome = str(getattr(result, "outcome", "finished"))
@@ -2584,6 +2703,7 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
         "friend_visit": f"{actor_name}拜访了一位 AI 好友",
         "board_check": f"{actor_name}去看了朋友留言板",
         "board_visit": f"{actor_name}到朋友家留言板串门了",
+        "doodle_board": f"{actor_name}去看了看小家涂鸦板",
     }
     title = action_titles.get(action, f"{actor_name}进行了一次自主行动")
     if outcome in {"round_limit", "failed", "no_direction", "tool_failed"}:
@@ -2612,6 +2732,18 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
         detail_parts = [result.get("reflection", "")]
         if result.get("share_error"):
             detail_parts.append(result["share_error"])
+    if action == "doodle_board" and ok:
+        title = str(result.get("summary") or f"{actor_name}去看了看小家涂鸦板")
+        if result.get("comment"):
+            detail_parts = [result["comment"]]
+    if action == "billiards_play" and ok and isinstance(result, dict):
+        other_name = _actor_label("connor" if actor == "aion" else "aion")
+        if result.get("accepted") is True:
+            title = f"{actor_name}邀请{other_name}打台球（对方同意了）"
+        elif result.get("accepted") is False:
+            title = f"{actor_name}邀请{other_name}打台球（对方婉拒了）"
+        if result.get("message"):
+            detail_parts = [result["message"]]
     if error:
         detail_parts.append(f"中断原因：{error}")
     event = await append_idle_event(

@@ -864,6 +864,10 @@ function initMiBand() {
     const status = JSON.parse(window.AionMiBand.getStatus() || '{}');
     renderMiBandStatus(status);
     logMiBand('已检测到手机原生小米手环桥');
+    if (status && status.configured && !status.connected && status.state !== 'connecting'
+        && typeof window.AionMiBand.nudgeReconnect === 'function') {
+      window.AionMiBand.nudgeReconnect();
+    }
   } catch (e) {
     window.miBandNative.onError({ message: e.message || String(e) });
   }

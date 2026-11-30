@@ -63,7 +63,7 @@ class UsageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_refresh_failure_retains_values_and_recovers_on_the_next_check(self):
         initial = [{"name": "Gemini", "buckets": []}]
-        updated = [{"name": "Gemini 4 Argon", "buckets": []}]
+        updated = [{"name": "Claude and GPT models", "buckets": []}]
         query = AsyncMock(side_effect=[initial, agy_usage.UsageError("查询失败"), updated])
         monitor = agy_usage.UsageMonitor(query, "AGY")
         await monitor.refresh()

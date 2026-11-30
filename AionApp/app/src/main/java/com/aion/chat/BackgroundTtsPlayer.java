@@ -16,13 +16,23 @@ import java.util.Objects;
 
 /** Owns background speech without relying on a running WebView or its callbacks. */
 final class BackgroundTtsPlayer {
+    interface Timer {
+        void postDelayed(Runnable task, long delayMs);
+        void removeCallbacks(Runnable task);
+    }
+
     private final Context context;
     private final Handler handler;
     private final Runnable stateChanged;
     private final BackgroundTtsQueue queue = new BackgroundTtsQueue();
+    Timer timer;
+    long waitTimeoutMs = 60_000L;
     private MediaPlayer player;
     private LoudnessEnhancer enhancer;
     private Runnable prepareTimeout;
+    private Runnable waitTimeout;
+    private String waitingMessageId;
+    private int waitingSeq = -1;
     private Object speechOwner;
     private String speechMessageId;
 
@@ -30,6 +40,10 @@ final class BackgroundTtsPlayer {
         this.context = context;
         this.handler = handler;
         this.stateChanged = stateChanged;
+        this.timer = handler == null ? null : new Timer() {
+            @Override public void postDelayed(Runnable task, long delayMs) { handler.postDelayed(task, delayMs); }
+            @Override public void removeCallbacks(Runnable task) { handler.removeCallbacks(task); }
+        };
     }
 
     boolean hasPending() { return queue.hasPending(); }
@@ -73,14 +87,22 @@ final class BackgroundTtsPlayer {
     }
 
     private void playNext() {
-        for (String upcoming : queue.upcoming(3)) {
-            MediaCacheStore.shared(context).loadAudio(upcoming, audioHeaders(upcoming), true, file -> {});
+        if (context != null) {
+            for (String upcoming : queue.upcoming(3)) {
+                MediaCacheStore.shared(context).loadAudio(upcoming, audioHeaders(upcoming), true, file -> {});
+            }
         }
         if (player != null) return;
         String url = queue.next();
         String messageId = queue.currentMessageId();
         if (!Objects.equals(speechMessageId, messageId)) releaseSpeech();
-        if (url == null) { stateChanged.run(); return; }
+        if (url == null) {
+            if (messageId != null) scheduleWaitTimeout(messageId, queue.currentNextSeq());
+            else cancelWaitTimeout();
+            stateChanged.run();
+            return;
+        }
+        cancelWaitTimeout();
         if (speechOwner == null) {
             speechOwner = new Object();
             speechMessageId = messageId;
@@ -156,14 +178,47 @@ final class BackgroundTtsPlayer {
     }
 
     void stop() {
+        cancelWaitTimeout();
         release();
         queue.clear();
         releaseSpeech();
         stateChanged.run();
     }
 
+    private void scheduleWaitTimeout(String messageId, int expectedSeq) {
+        if (timer == null || messageId == null || expectedSeq < 0) return;
+        if (waitTimeout != null && Objects.equals(waitingMessageId, messageId) && waitingSeq == expectedSeq) {
+            return;
+        }
+        cancelWaitTimeout();
+        waitingMessageId = messageId;
+        waitingSeq = expectedSeq;
+        waitTimeout = () -> {
+            waitTimeout = null;
+            waitingMessageId = null;
+            waitingSeq = -1;
+            if (player != null || !Objects.equals(messageId, queue.currentMessageId())
+                    || queue.currentNextSeq() != expectedSeq || queue.next() != null) {
+                return;
+            }
+            Log.w("AionBackgroundTts", "timed out waiting for segment msg=" + messageId + " seq=" + expectedSeq);
+            queue.cancel(messageId);
+            releaseSpeech();
+            stateChanged.run();
+            playNext();
+        };
+        timer.postDelayed(waitTimeout, waitTimeoutMs);
+    }
+
+    private void cancelWaitTimeout() {
+        if (waitTimeout != null && timer != null) timer.removeCallbacks(waitTimeout);
+        waitTimeout = null;
+        waitingMessageId = null;
+        waitingSeq = -1;
+    }
+
     private void cancelPrepareTimeout() {
-        if (prepareTimeout != null) handler.removeCallbacks(prepareTimeout);
+        if (prepareTimeout != null && handler != null) handler.removeCallbacks(prepareTimeout);
         prepareTimeout = null;
     }
 
@@ -179,6 +234,7 @@ final class BackgroundTtsPlayer {
     }
 
     private void releaseSpeech() {
+        cancelWaitTimeout();
         Object released = speechOwner;
         speechOwner = null;
         speechMessageId = null;

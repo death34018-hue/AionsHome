@@ -2,10 +2,14 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from PIL import Image
 
 from album import AlbumStore
+from routes import album as album_routes
 
 
 def sample_image():
@@ -31,13 +35,51 @@ class AlbumTests(unittest.TestCase):
         self.assertEqual((photo["width"], photo["height"]), (12, 8))
         self.assertTrue(photo["url"].startswith("/uploads/album/"))
 
-    def test_remove_only_hides_record_and_keeps_files_after_reopening(self):
-        photo = self.store.save_photo(sample_image(), source="upload", original_name="trip.png")
-        self.store.remove_photo(photo["id"])
+    def test_remove_photo_deletes_record_views_files_and_only_unreferenced_reference(self):
+        ref_bytes = b"shared-reference-image-bytes"
+        kept = self.store.save_photo(sample_image(), source="generated", actor="aion", reference_bytes=ref_bytes)
+        gone = self.store.save_photo(sample_image(), source="generated", actor="aion", reference_bytes=ref_bytes)
+        solo_ref = b"solo-reference-image-bytes"
+        solo = self.store.save_photo(sample_image(), source="generated", actor="aion", reference_bytes=solo_ref)
+        self.store.move_photos([kept["id"], gone["id"], solo["id"]], "family")
+        self.store.mark_viewed("aion", [kept["id"], gone["id"], solo["id"]])
+
+        self.assertTrue(self.store.remove_photo(gone["id"]))
+        self.assertFalse(self.store.remove_photo(gone["id"]))
         reopened = AlbumStore(Path(self.temp.name))
-        self.assertEqual(reopened.list_photos()["total"], 0)
-        self.assertTrue((reopened.images_dir / photo["filename"]).is_file())
-        self.assertTrue((reopened.thumbnails_dir / (photo["id"] + ".webp")).is_file())
+        self.assertIsNone(reopened.get_photo(gone["id"]))
+        self.assertEqual(reopened.get_photo_views(gone["id"]), [])
+        self.assertFalse((reopened.images_dir / gone["filename"]).exists())
+        self.assertFalse((reopened.thumbnails_dir / (gone["id"] + ".webp")).exists())
+        self.assertTrue((reopened.references_dir / kept["reference_filename"]).is_file())
+        self.assertTrue((reopened.images_dir / kept["filename"]).is_file())
+
+        self.assertTrue(reopened.remove_photo(solo["id"]))
+        self.assertFalse((reopened.references_dir / solo["reference_filename"]).exists())
+
+    def test_delete_photos_batch_deletes_selected_dedups_skips_missing_and_cleans_missing_original(self):
+        kept = self.store.save_photo(sample_image(), source="upload", original_name="keep.png")
+        first = self.store.save_photo(sample_image(), source="upload", original_name="one.png")
+        second = self.store.save_photo(sample_image(), source="generated", actor="connor")
+        (self.store.images_dir / second["filename"]).unlink()
+        expected_freed = (
+            (self.store.images_dir / first["filename"]).stat().st_size
+            + (self.store.thumbnails_dir / (first["id"] + ".webp")).stat().st_size
+            + (self.store.thumbnails_dir / (second["id"] + ".webp")).stat().st_size
+        )
+
+        result = self.store.delete_photos([first["id"], second["id"], first["id"], "missing-id"])
+        self.assertEqual(result["deleted_ids"], [first["id"], second["id"]])
+        self.assertEqual(result["deleted"], 2)
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(result["freed_bytes"], expected_freed)
+        self.assertFalse((self.store.images_dir / first["filename"]).exists())
+        self.assertFalse((self.store.thumbnails_dir / (first["id"] + ".webp")).exists())
+        self.assertFalse((self.store.thumbnails_dir / (second["id"] + ".webp")).exists())
+        self.assertIsNone(self.store.get_photo(first["id"]))
+        self.assertIsNone(self.store.get_photo(second["id"]))
+        self.assertEqual(self.store.list_photos()["total"], 1)
+        self.assertTrue((self.store.images_dir / kept["filename"]).is_file())
 
     def test_purge_photo_file_deletes_record_image_and_thumbnail_only_for_that_photo(self):
         kept = self.store.save_photo(sample_image(), source="generated", actor="aion", kind="gift")
@@ -140,6 +182,57 @@ class AlbumTests(unittest.TestCase):
         self.assertEqual(migrated.get_photo(photo["id"]).get("album_id"), "connor")
         migrated.update_photo(photo["id"], album_id="family")
         self.assertEqual(AlbumStore(Path(self.temp.name)).get_photo(photo["id"])["album_id"], "family")
+
+
+class AlbumRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.store = AlbumStore(Path(self.temp.name))
+        app = FastAPI()
+        app.include_router(album_routes.router)
+        self.client = TestClient(app)
+
+    def test_delete_single_photo_route_deletes_files_and_returns_404_when_missing(self):
+        photo = self.store.save_photo(sample_image(), source="upload", original_name="single.png")
+        expected_freed = (
+            (self.store.images_dir / photo["filename"]).stat().st_size
+            + (self.store.thumbnails_dir / (photo["id"] + ".webp")).stat().st_size
+        )
+        with patch.object(album_routes, "get_album_store", return_value=self.store):
+            resp = self.client.delete(f"/api/album/photos/{photo['id']}")
+            again = self.client.delete(f"/api/album/photos/{photo['id']}")
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json(), {
+            "ok": True,
+            "deleted": 1,
+            "freed_bytes": expected_freed,
+            "files_deleted": True,
+        })
+        self.assertFalse((self.store.images_dir / photo["filename"]).exists())
+        self.assertFalse((self.store.thumbnails_dir / (photo["id"] + ".webp")).exists())
+        self.assertEqual(again.status_code, 404)
+
+    def test_batch_delete_route_deletes_selected_photos_and_validates_payload(self):
+        kept = self.store.save_photo(sample_image(), source="upload", original_name="kept.png")
+        one = self.store.save_photo(sample_image(), source="upload", original_name="one.png")
+        two = self.store.save_photo(sample_image(), source="generated", actor="aion")
+        with patch.object(album_routes, "get_album_store", return_value=self.store):
+            empty_resp = self.client.post("/api/album/photos/delete", json={"photo_ids": []})
+            resp = self.client.post("/api/album/photos/delete", json={"photo_ids": [one["id"], two["id"], "missing"]})
+
+        self.assertEqual(empty_resp.status_code, 422)
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["deleted_ids"], [one["id"], two["id"]])
+        self.assertEqual(body["deleted"], 2)
+        self.assertEqual(body["skipped"], 1)
+        self.assertGreater(body["freed_bytes"], 0)
+        self.assertFalse((self.store.images_dir / one["filename"]).exists())
+        self.assertFalse((self.store.images_dir / two["filename"]).exists())
+        self.assertTrue((self.store.images_dir / kept["filename"]).is_file())
 
 
 if __name__ == "__main__":

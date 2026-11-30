@@ -55,6 +55,58 @@ public class BackgroundTtsNetworkResetTest {
         }
     }
 
+    @Test public void missingSegmentTimesOutAndUnblocksNextMessage() throws Exception {
+        List<Runnable> scheduled = new ArrayList<>();
+        List<Long> delays = new ArrayList<>();
+        BackgroundTtsPlayer player = new BackgroundTtsPlayer(null, null, () -> {});
+        player.timer = new BackgroundTtsPlayer.Timer() {
+            @Override public void postDelayed(Runnable task, long delayMs) {
+                scheduled.add(task);
+                delays.add(delayMs);
+            }
+            @Override public void removeCallbacks(Runnable task) {
+                int index = scheduled.indexOf(task);
+                if (index >= 0) {
+                    scheduled.remove(index);
+                    delays.remove(index);
+                }
+            }
+        };
+        BackgroundTtsQueue queue = (BackgroundTtsQueue) field(BackgroundTtsPlayer.class, "queue").get(player);
+        Object stalledOwner = new Object(), foreground = new Object();
+        List<String> started = new ArrayList<>();
+        field(BackgroundTtsPlayer.class, "speechOwner").set(player, stalledOwner);
+        field(BackgroundTtsPlayer.class, "speechMessageId").set(player, "stalled");
+        queue.offer("stalled", 0, "/first");
+        queue.advance();
+        queue.offer("next-reply", 0, "/next");
+        try {
+            TtsPlaybackCoordinator.shared.request(stalledOwner, () -> started.add("stalled"));
+            TtsPlaybackCoordinator.shared.request(foreground, () -> started.add("foreground"));
+            Method playNext = BackgroundTtsPlayer.class.getDeclaredMethod("playNext");
+            playNext.setAccessible(true);
+            playNext.invoke(player);
+
+            assertEquals(1, scheduled.size());
+            assertEquals(60_000L, delays.get(0).longValue());
+
+            // Adding another queued message must not reset the 60s countdown.
+            queue.offer("third-reply", 0, "/third");
+            playNext.invoke(player);
+            assertEquals(1, scheduled.size());
+
+            scheduled.remove(0).run();
+            assertFalse(queue.contains("stalled"));
+            assertEquals("next-reply", queue.currentMessageId());
+            assertEquals(Arrays.asList("stalled", "foreground"), started);
+        } finally {
+            queue.clear();
+            player.stop();
+            TtsPlaybackCoordinator.shared.release(stalledOwner);
+            TtsPlaybackCoordinator.shared.release(foreground);
+        }
+    }
+
     private static Field field(Class<?> type, String name) throws Exception {
         Field field = type.getDeclaredField(name);
         field.setAccessible(true);

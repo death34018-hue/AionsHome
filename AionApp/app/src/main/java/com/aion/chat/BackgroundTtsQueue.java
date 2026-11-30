@@ -88,6 +88,11 @@ final class BackgroundTtsQueue {
         return messages.isEmpty() ? null : messages.keySet().iterator().next();
     }
 
+    int currentNextSeq() {
+        next();
+        return messages.isEmpty() ? -1 : messages.values().iterator().next().next;
+    }
+
     void clear() {
         for (String id : messages.keySet()) remember(id);
         messages.clear();

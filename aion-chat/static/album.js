@@ -5,9 +5,16 @@
   state.selecting = false;
   state.selected = new Set();
   state.moving = false;
+  state.deleting = false;
   const kindNames = { selfie: '自拍', draw: '绘画', gift: '礼物' };
   const titleOf = photo => photo.title || (photo.source === 'upload' ? '上传的照片' : kindNames[photo.kind] || '生成的照片');
   const current = () => state.viewPhoto;
+  const formatFreed = bytes => {
+    const value = Number(bytes) || 0;
+    if (value >= 1048576) return `${(value / 1048576).toFixed(1)} MB`;
+    if (value >= 1024) return `${Math.round(value / 1024)} KB`;
+    return `${value} B`;
+  };
   const el = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -51,7 +58,9 @@
     $('selectionBar').hidden = !state.selecting;
     document.body.classList.toggle('selecting-photos', state.selecting);
     $('selectionCount').textContent = `已选 ${state.selected.size} 张`;
-    $('moveButton').disabled = !state.selected.size || state.loading || state.moving;
+    const actionDisabled = !state.selected.size || state.loading || state.moving || state.deleting;
+    $('moveButton').disabled = actionDisabled;
+    $('batchDeleteButton').disabled = actionDisabled;
     $('photoList').querySelectorAll('.photo-card').forEach(button => {
       const checked = state.selected.has(button.dataset.photoId);
       button.classList.toggle('selected', checked);
@@ -66,9 +75,12 @@
     state.selected.clear();
     updateSelection();
   }
-  $('selectButton').onclick = () => setSelection(!state.selecting);
+  $('selectButton').onclick = () => {
+    if (state.moving || state.deleting) return;
+    setSelection(!state.selecting);
+  };
   $('moveButton').onclick = () => {
-    if (!state.selected.size || state.loading || state.moving) return;
+    if (!state.selected.size || state.loading || state.moving || state.deleting) return;
     $('moveSummary').textContent = `将选中的 ${state.selected.size} 张照片放入：`;
     const destination = Array.from($('moveAlbum').options).find(option => option.value !== state.album);
     if (destination) $('moveAlbum').value = destination.value;
@@ -82,7 +94,7 @@
   $('moveDialog').addEventListener('cancel', event => { event.preventDefault(); closeMove(); });
   $('moveForm').onsubmit = async event => {
     event.preventDefault();
-    if (state.moving || !state.selected.size) return;
+    if (state.moving || state.deleting || !state.selected.size) return;
     const albumId = $('moveAlbum').value;
     const albumName = $('moveAlbum').selectedOptions[0].textContent;
     state.moving = true;
@@ -101,6 +113,41 @@
     } finally {
       state.moving = false;
       ['moveAlbum', 'cancelMoveButton', 'confirmMoveButton'].forEach(id => { $(id).disabled = false; });
+      updateSelection();
+    }
+  };
+  $('batchDeleteButton').onclick = () => {
+    if (!state.selected.size || state.loading || state.moving || state.deleting) return;
+    $('batchDeleteSummary').textContent = `确定彻底删除选中的 ${state.selected.size} 张照片吗？`;
+    $('batchDeleteMessage').textContent = '';
+    $('batchDeleteDialog').showModal();
+  };
+  function closeBatchDelete() {
+    if (!state.deleting) $('batchDeleteDialog').close();
+  }
+  $('cancelBatchDeleteButton').onclick = closeBatchDelete;
+  $('batchDeleteDialog').addEventListener('cancel', event => { event.preventDefault(); closeBatchDelete(); });
+  $('batchDeleteForm').onsubmit = async event => {
+    event.preventDefault();
+    if (state.deleting || state.moving || !state.selected.size) return;
+    state.deleting = true;
+    ['cancelBatchDeleteButton', 'confirmBatchDeleteButton'].forEach(id => { $(id).disabled = true; });
+    $('batchDeleteMessage').textContent = '正在删除…';
+    try {
+      const result = await api('/photos/delete', {
+        ...jsonOptions({ photo_ids: Array.from(state.selected) }), method: 'POST'
+      });
+      $('batchDeleteDialog').close();
+      setSelection(false);
+      const loaded = await loadPhotos(false, true);
+      const freedText = result.freed_bytes > 0 ? `，释放 ${formatFreed(result.freed_bytes)}` : '';
+      const skippedText = result.skipped ? `，另有 ${result.skipped} 张已不在相册中，已跳过` : '';
+      notice(`已彻底删除 ${result.deleted} 张照片${freedText}${skippedText}。${loaded ? '' : '列表刷新失败，请点击刷新重试。'}`);
+    } catch (error) {
+      $('batchDeleteMessage').textContent = '删除失败：' + error.message + '。勾选已保留，可以重试。';
+    } finally {
+      state.deleting = false;
+      ['cancelBatchDeleteButton', 'confirmBatchDeleteButton'].forEach(id => { $(id).disabled = false; });
       updateSelection();
     }
   };
@@ -129,10 +176,10 @@
         button.append(frame);
         button.onclick = () => {
           if (!state.selecting) { openPhoto(index); return; }
-          if (state.loading || state.moving) return;
+          if (state.loading || state.moving || state.deleting) return;
           if (state.selected.has(photo.id)) state.selected.delete(photo.id);
           else if (state.selected.size < 1000) state.selected.add(photo.id);
-          else notice('一次最多选择 1000 张照片，请先移动这一批。');
+          else notice('一次最多选择 1000 张照片，请先处理这一批。');
           updateSelection();
         };
         list.append(button);
@@ -148,7 +195,7 @@
   }
 
   async function loadPhotos(append = false, preserve = false) {
-    if ($('moveDialog').open) return;
+    if ($('moveDialog').open || $('batchDeleteDialog').open) return;
     if ($('photoDialog').open && !append && !preserve) return;
     if (append && state.loading) return;
     if (!append && !preserve) setSelection(state.selecting);
@@ -423,15 +470,20 @@
   $('confirmRemoveButton').onclick = async () => {
     if (state.detailBusy) return;
     state.detailBusy = true;
-    $('confirmRemoveButton').disabled = true;
+    ['confirmRemoveButton', 'cancelRemoveButton'].forEach(id => { $(id).disabled = true; });
     try {
-      await api(`/photos/${current().id}`, { method: 'DELETE' });
+      const result = await api(`/photos/${current().id}`, { method: 'DELETE' });
       $('removeDialog').close();
-      await loadPhotos(false, true);
+      const loaded = await loadPhotos(false, true);
       state.detailBusy = false;
       closePhoto();
+      const freedText = result.freed_bytes > 0 ? `，释放 ${formatFreed(result.freed_bytes)}` : '';
+      notice(`已彻底删除这张照片${freedText}。${loaded ? '' : '列表刷新失败，请点击刷新重试。'}`);
     } catch (error) { $('removeDialog').close(); $('viewerMessage').textContent = error.message; }
-    finally { state.detailBusy = false; $('confirmRemoveButton').disabled = false; }
+    finally {
+      state.detailBusy = false;
+      ['confirmRemoveButton', 'cancelRemoveButton'].forEach(id => { $(id).disabled = false; });
+    }
   };
 
   // Share image-only pinch/pan with chat and theater; page zoom is disabled in the App.
@@ -443,8 +495,9 @@
   });
 
   window.handleAlbumBack = () => {
-    if (state.moving) return true;
+    if (state.moving || state.deleting) return true;
     if ($('moveDialog').open) closeMove();
+    else if ($('batchDeleteDialog').open) closeBatchDelete();
     else if ($('removeDialog').open) { if (!state.detailBusy) $('removeDialog').close(); }
     else if ($('detailsDialog').open) closeDetails();
     else if ($('photoDialog').open) closePhoto();
@@ -456,6 +509,7 @@
   window.addEventListener('pagehide', () => setParentImmersive(false));
 
   function openUpload() {
+    if (state.moving || state.deleting) return;
     setSelection(false);
     $('uploadForm').reset();
     $('uploadStatus').textContent = '';
@@ -534,7 +588,7 @@
     if (event.key === 'ArrowRight') { event.preventDefault(); stepPhoto(1); }
   });
   const moreObserver = new IntersectionObserver(entries => {
-    if (entries.some(entry => entry.isIntersecting) && !state.loading && !$('photoDialog').open && !$('moveDialog').open && !state.moving && !state.uploading && state.photos.length < state.total) loadPhotos(true);
+    if (entries.some(entry => entry.isIntersecting) && !state.loading && !$('photoDialog').open && !$('moveDialog').open && !$('batchDeleteDialog').open && !state.moving && !state.deleting && !state.uploading && state.photos.length < state.total) loadPhotos(true);
   }, { root: $('photoScroll'), rootMargin: '300px' });
   document.addEventListener('visibilitychange', () => {
     // 返回应用时不清空已浏览的页数，新增照片可通过刷新查看。

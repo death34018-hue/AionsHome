@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 
 import java.util.Calendar;
 import java.util.Collections;
@@ -26,7 +27,20 @@ public final class MiBandRuntime implements MiBandGattSession.Listener {
 
     public interface Completion { void onComplete(boolean success); }
 
+    interface Clock { long nowMillis(); }
+
     private interface Operation { void run() throws Exception; }
+
+    private static final class UploadException extends Exception {
+        UploadException(Throwable cause) { super(cause.getMessage(), cause); }
+    }
+
+    private static final class LocalGuardException extends IllegalStateException {
+        LocalGuardException(String message) { super(message); }
+    }
+
+    private static final String TAG = "AionMiBand";
+    private static final int MAX_CONSECUTIVE_BLE_ERRORS = 2;
 
     private static volatile MiBandRuntime instance;
 
@@ -49,9 +63,15 @@ public final class MiBandRuntime implements MiBandGattSession.Listener {
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
     private final MiBandGattSession session;
     private final AtomicBoolean connectionQueued = new AtomicBoolean(false);
+    private final Object reconnectLock = new Object();
+    private volatile Clock clock = System::currentTimeMillis;
     private volatile SampleSink sampleSink;
     private volatile boolean manualDisconnect;
     private volatile int reconnectFailures;
+    private volatile int consecutiveBleErrors;
+    private volatile long lastConnectAttemptAt;
+    private long disconnectedSinceMillis;
+    private boolean reconnectScheduled;
     private volatile String state = "idle";
     private volatile String error = "";
     private volatile boolean syncing;
@@ -67,6 +87,11 @@ public final class MiBandRuntime implements MiBandGattSession.Listener {
         preferences = context.getSharedPreferences(MiBandPreferences.PREFS_NAME, Context.MODE_PRIVATE);
         session = new MiBandGattSession(context, this);
         reconnectFailures = preferences.getInt(MiBandPreferences.KEY_RECONNECT_FAILURES, 0);
+        disconnectedSinceMillis = preferences.getLong(MiBandPreferences.KEY_DISCONNECTED_SINCE, 0L);
+    }
+
+    void setClockForTest(Clock testClock) {
+        clock = testClock == null ? System::currentTimeMillis : testClock;
     }
 
     public void addListener(Listener listener) {
@@ -150,12 +175,19 @@ public final class MiBandRuntime implements MiBandGattSession.Listener {
     }
 
     public void clearSavedDevice() {
-        preferences.edit()
-                .remove(MiBandPreferences.KEY_ADDRESS)
-                .remove(MiBandPreferences.KEY_NAME)
-                .remove(MiBandPreferences.KEY_RECONNECT_FAILURES)
-                .remove(MiBandPreferences.KEY_NEXT_RECONNECT_AT)
-                .apply();
+        synchronized (reconnectLock) {
+            reconnectFailures = 0;
+            disconnectedSinceMillis = 0L;
+            consecutiveBleErrors = 0;
+            reconnectScheduled = false;
+            preferences.edit()
+                    .remove(MiBandPreferences.KEY_ADDRESS)
+                    .remove(MiBandPreferences.KEY_NAME)
+                    .remove(MiBandPreferences.KEY_RECONNECT_FAILURES)
+                    .remove(MiBandPreferences.KEY_NEXT_RECONNECT_AT)
+                    .remove(MiBandPreferences.KEY_DISCONNECTED_SINCE)
+                    .apply();
+        }
         disconnect();
         publish();
     }
@@ -166,58 +198,125 @@ public final class MiBandRuntime implements MiBandGattSession.Listener {
         return address != null && !address.isEmpty() && key != null && key.matches("(?i)^[0-9a-f]{32}$");
     }
 
+    public boolean isManualDisconnect() {
+        return manualDisconnect;
+    }
+
+    public long nextReconnectDelayMillis() {
+        if (manualDisconnect || !hasConfig() || session.isAuthenticated()) return 0L;
+        long nextAllowed = preferences.getLong(MiBandPreferences.KEY_NEXT_RECONNECT_AT, 0L);
+        long now = clock.nowMillis();
+        return Math.max(0L, nextAllowed - now);
+    }
+
     public void connectSaved() {
         manualDisconnect = false;
+        consecutiveBleErrors = 0;
         cancelReconnect(true);
-        queueConnect();
+        queueConnect(false);
     }
 
-    public void autoConnect() {
-        if (manualDisconnect || !hasConfig() || session.isAuthenticated()) return;
-        long now = System.currentTimeMillis();
-        long nextAllowed = preferences.getLong(MiBandPreferences.KEY_NEXT_RECONNECT_AT, 0L);
-        if (nextAllowed > now) {
-            state = "waiting_reconnect";
-            mainHandler.removeCallbacks(reconnectRunnable);
-            mainHandler.postDelayed(reconnectRunnable, Math.max(1_000L, nextAllowed - now));
-            publish();
-            return;
+    public boolean autoConnect() {
+        boolean probeByScanFirst;
+        synchronized (reconnectLock) {
+            if (manualDisconnect || !hasConfig()) return false;
+            if (session.isAuthenticated() || connectionQueued.get()) return true;
+            long now = clock.nowMillis();
+            long nextAllowed = preferences.getLong(MiBandPreferences.KEY_NEXT_RECONNECT_AT, 0L);
+            if (nextAllowed > now) {
+                state = "waiting_reconnect";
+                reconnectScheduled = true;
+                mainHandler.removeCallbacks(reconnectRunnable);
+                mainHandler.postDelayed(reconnectRunnable, Math.max(1_000L, nextAllowed - now));
+                publish();
+                return false;
+            }
+            probeByScanFirst = MiBandSyncSchedule.shouldProbeByScanFirst(reconnectFailures);
         }
-        queueConnect();
+        return queueConnect(probeByScanFirst);
     }
 
-    private void queueConnect() {
-        if (session.isAuthenticated() || !connectionQueued.compareAndSet(false, true)) return;
+    public boolean nudgeReconnectOnScreenWake(long screenOffDurationMillis) {
+        if (!MiBandSyncSchedule.shouldReconnectOnScreenOn(screenOffDurationMillis)) return false;
+        return nudgeReconnect(true, 0L, "screen_wake");
+    }
+
+    public boolean nudgeReconnectOnBluetoothOn() {
+        return nudgeReconnect(MiBandSyncSchedule.shouldProbeByScanFirst(reconnectFailures), 0L, "bluetooth_on");
+    }
+
+    public boolean nudgeReconnectFromPage() {
+        return nudgeReconnect(
+                MiBandSyncSchedule.shouldProbeByScanFirst(reconnectFailures),
+                MiBandSyncSchedule.PAGE_NUDGE_MIN_INTERVAL_MILLIS,
+                "health_page");
+    }
+
+    private boolean nudgeReconnect(boolean probeByScanFirst, long minIntervalMillis, String source) {
+        synchronized (reconnectLock) {
+            if (manualDisconnect || !hasConfig() || session.isAuthenticated() || connectionQueued.get()) {
+                return false;
+            }
+            long now = clock.nowMillis();
+            if (minIntervalMillis > 0L && !MiBandSyncSchedule.shouldAllowPageNudge(now, lastConnectAttemptAt)) {
+                return false;
+            }
+            mainHandler.removeCallbacks(reconnectRunnable);
+            reconnectScheduled = false;
+            Log.i(TAG, "nudge reconnect source=" + source + " probeByScanFirst=" + probeByScanFirst);
+        }
+        return queueConnect(probeByScanFirst);
+    }
+
+    private boolean queueConnect(boolean probeByScanFirst) {
+        if (session.isAuthenticated()) return true;
+        if (!connectionQueued.compareAndSet(false, true)) return true;
+        synchronized (reconnectLock) {
+            mainHandler.removeCallbacks(reconnectRunnable);
+            reconnectScheduled = false;
+        }
+        lastConnectAttemptAt = clock.nowMillis();
         state = "connecting";
         error = "";
         publish();
         operationExecutor.execute(() -> {
-          try {
-            String address = preferences.getString(MiBandPreferences.KEY_ADDRESS, "");
-            String key = preferences.getString(MiBandPreferences.KEY_AUTH, "");
-            if (address == null || address.isEmpty() || key == null || key.isEmpty()) {
-                throw new IllegalStateException("请先在高级设置填写手环地址和密钥");
+            try {
+                String address = preferences.getString(MiBandPreferences.KEY_ADDRESS, "");
+                String key = preferences.getString(MiBandPreferences.KEY_AUTH, "");
+                if (address == null || address.isEmpty() || key == null || key.isEmpty()) {
+                    throw new IllegalStateException("请先在高级设置填写手环地址和密钥");
+                }
+                session.connect(address, MiBandPreferences.decodeAuthKey(key), 18_000L, probeByScanFirst);
+                battery = session.readBattery();
+                consecutiveBleErrors = 0;
+                synchronized (reconnectLock) {
+                    reconnectFailures = 0;
+                    disconnectedSinceMillis = 0L;
+                    reconnectScheduled = false;
+                    preferences.edit()
+                            .putInt(MiBandPreferences.KEY_RECONNECT_FAILURES, 0)
+                            .putLong(MiBandPreferences.KEY_NEXT_RECONNECT_AT, 0L)
+                            .remove(MiBandPreferences.KEY_DISCONNECTED_SINCE)
+                            .apply();
+                }
+                state = "ready";
+                error = "";
+                updateNextSyncAt();
+                publish();
+                Log.i(TAG, "connected and authenticated, battery=" + battery);
+            } catch (Exception failure) {
+                session.close();
+                String message = safeMessage(failure);
+                Log.w(TAG, "connect failed (probe=" + probeByScanFirst + "): " + message);
+                state = "disconnected";
+                error = message;
+                publish();
+                scheduleReconnectFromConnectFailure();
+            } finally {
+                connectionQueued.set(false);
             }
-            session.connect(address, MiBandPreferences.decodeAuthKey(key), 18_000L);
-            battery = session.readBattery();
-            reconnectFailures = 0;
-            preferences.edit()
-                    .putInt(MiBandPreferences.KEY_RECONNECT_FAILURES, 0)
-                    .putLong(MiBandPreferences.KEY_NEXT_RECONNECT_AT, 0L)
-                    .apply();
-            state = "ready";
-            error = "";
-            updateNextSyncAt();
-            publish();
-          } catch (Exception failure) {
-            state = session.isConnected() ? "error" : "disconnected";
-            error = safeMessage(failure);
-            publish();
-            if (!manualDisconnect && hasConfig()) scheduleReconnect();
-          } finally {
-            connectionQueued.set(false);
-          }
         });
+        return true;
     }
 
     public void manualReconnect() {
@@ -253,7 +352,7 @@ public final class MiBandRuntime implements MiBandGattSession.Listener {
 
     public void syncNow() {
         execute("syncing", () -> {
-            if (session.isRealtime()) throw new IllegalStateException("请先关闭实时心率，再同步历史数据");
+            if (session.isRealtime()) throw new LocalGuardException("请先关闭实时心率，再同步历史数据");
             syncing = true;
             publish();
             long now = System.currentTimeMillis();
@@ -265,9 +364,14 @@ public final class MiBandRuntime implements MiBandGattSession.Listener {
             Calendar since = Calendar.getInstance();
             since.setTimeInMillis(syncStart);
             List<MiBandProtocol.ActivitySample> activity = session.fetchActivity(since);
+            consecutiveBleErrors = 0;
             SampleSink sink = sampleSink;
             if (sink != null && !activity.isEmpty()) {
-                sink.upload(deviceName(), activity);
+                try {
+                    sink.upload(deviceName(), activity);
+                } catch (Exception uploadError) {
+                    throw new UploadException(uploadError);
+                }
             }
             long nextCursor = MiBandHistoryParser.nextCursor(syncStart, activity);
             preferences.edit()
@@ -287,7 +391,7 @@ public final class MiBandRuntime implements MiBandGattSession.Listener {
 
     public void startRealtime() {
         execute("starting_realtime", () -> {
-            if (syncing) throw new IllegalStateException("数据同步中，请稍后再开实时心率");
+            if (syncing) throw new LocalGuardException("数据同步中，请稍后再开实时心率");
             session.startRealtime();
             state = "realtime";
             error = "";
@@ -351,10 +455,13 @@ public final class MiBandRuntime implements MiBandGattSession.Listener {
     }
 
     @Override public void onDisconnected(String reason) {
+        String message = reason == null ? "" : reason;
+        Log.w(TAG, "session disconnected: " + message);
+        consecutiveBleErrors = 0;
         state = "disconnected";
-        error = reason == null ? "" : reason;
+        error = message;
         publish();
-        if (!manualDisconnect && !connectionQueued.get()) scheduleReconnect();
+        scheduleReconnectIfIdle();
     }
 
     @Override public void onHeartRate(int bpm, long measuredAtMillis) {
@@ -389,38 +496,104 @@ public final class MiBandRuntime implements MiBandGattSession.Listener {
         operationExecutor.execute(() -> {
             try {
                 operation.run();
+                consecutiveBleErrors = 0;
                 if (completion != null) completion.onComplete(true);
-            } catch (Exception failure) {
+            } catch (UploadException uploadError) {
+                syncing = false;
+                Throwable cause = uploadError.getCause();
+                String message = cause instanceof Exception
+                        ? safeMessage((Exception) cause)
+                        : safeMessage(uploadError);
+                state = session.isConnected() ? "error" : "disconnected";
+                error = message;
+                publish();
+                if (completion != null) completion.onComplete(false);
+            } catch (LocalGuardException | IllegalArgumentException localError) {
                 syncing = false;
                 state = session.isConnected() ? "error" : "disconnected";
+                error = safeMessage(localError);
+                publish();
+                if (completion != null) completion.onComplete(false);
+            } catch (Exception failure) {
+                syncing = false;
+                boolean bleConnected = session.isConnected();
+                if (bleConnected) {
+                    consecutiveBleErrors++;
+                    Log.w(TAG, "operation failed while connected stage=" + stage
+                            + " count=" + consecutiveBleErrors + " err=" + safeMessage(failure));
+                    if (reconnectOnFailure && consecutiveBleErrors >= MAX_CONSECUTIVE_BLE_ERRORS) {
+                        Log.w(TAG, "closing suspected half-open BLE session after "
+                                + consecutiveBleErrors + " consecutive BLE errors");
+                        consecutiveBleErrors = 0;
+                        session.close();
+                        bleConnected = false;
+                    }
+                }
+                state = bleConnected ? "error" : "disconnected";
                 error = safeMessage(failure);
                 publish();
                 if (completion != null) completion.onComplete(false);
-                if (reconnectOnFailure && !manualDisconnect && hasConfig() && !session.isConnected()) {
-                    scheduleReconnect();
+                if (reconnectOnFailure && !manualDisconnect && hasConfig() && !bleConnected) {
+                    scheduleReconnectIfIdle();
                 }
             }
         });
     }
 
-    private void scheduleReconnect() {
+    private void scheduleReconnectFromConnectFailure() {
+        synchronized (reconnectLock) {
+            if (manualDisconnect || !hasConfig() || session.isAuthenticated()) return;
+            scheduleReconnectLocked();
+        }
+    }
+
+    private void scheduleReconnectIfIdle() {
+        synchronized (reconnectLock) {
+            if (manualDisconnect || !hasConfig() || connectionQueued.get()
+                    || reconnectScheduled || session.isAuthenticated()) {
+                return;
+            }
+            scheduleReconnectLocked();
+        }
+    }
+
+    private void scheduleReconnectLocked() {
         mainHandler.removeCallbacks(reconnectRunnable);
+        long now = clock.nowMillis();
+        if (disconnectedSinceMillis <= 0L) {
+            disconnectedSinceMillis = now;
+        }
         reconnectFailures++;
-        long delay = MiBandSyncSchedule.reconnectDelayMillis(reconnectFailures - 1);
-        long nextAllowed = System.currentTimeMillis() + delay;
+        long outageMillis = Math.max(0L, now - disconnectedSinceMillis);
+        long delay = MiBandSyncSchedule.reconnectDelayMillis(reconnectFailures - 1, outageMillis);
+        long nextAllowed = now + delay;
         preferences.edit()
                 .putInt(MiBandPreferences.KEY_RECONNECT_FAILURES, reconnectFailures)
                 .putLong(MiBandPreferences.KEY_NEXT_RECONNECT_AT, nextAllowed)
+                .putLong(MiBandPreferences.KEY_DISCONNECTED_SINCE, disconnectedSinceMillis)
                 .apply();
+        reconnectScheduled = true;
         state = "waiting_reconnect";
         mainHandler.postDelayed(reconnectRunnable, delay);
+        Log.i(TAG, "scheduled reconnect failure=#" + reconnectFailures
+                + " outageMin=" + (outageMillis / 60_000L)
+                + " nextDelaySec=" + (delay / 1_000L));
         publish();
     }
 
     private void cancelReconnect(boolean clearDeadline) {
-        mainHandler.removeCallbacks(reconnectRunnable);
-        if (clearDeadline) {
-            preferences.edit().putLong(MiBandPreferences.KEY_NEXT_RECONNECT_AT, 0L).apply();
+        synchronized (reconnectLock) {
+            mainHandler.removeCallbacks(reconnectRunnable);
+            reconnectScheduled = false;
+            if (clearDeadline) {
+                reconnectFailures = 0;
+                disconnectedSinceMillis = 0L;
+                preferences.edit()
+                        .putInt(MiBandPreferences.KEY_RECONNECT_FAILURES, 0)
+                        .putLong(MiBandPreferences.KEY_NEXT_RECONNECT_AT, 0L)
+                        .remove(MiBandPreferences.KEY_DISCONNECTED_SINCE)
+                        .apply();
+            }
         }
     }
 

@@ -278,6 +278,52 @@ test('Chinese bold compatibility preserves literal code, escapes, and unmatched 
   assert.equal(markdown.render('先喝水。**然后起身。'), '<p>先喝水。**然后起身。</p>\n');
 });
 
+test('bold labels ending in punctuation render when immediately followed by digits or Latin text', () => {
+  const markdown = require('./static/chatroom-markdown.js');
+  const listHtml = markdown.render([
+    '- **12:00 ~ 12:30 第一顿：**35 ~ 45克蛋白质',
+    '- **15:00左右训练补给：**20 ~ 30克蛋白质',
+    '- **18:30 ~ 19:30晚餐：**40克左右蛋白质',
+  ].join('\n'));
+  assert.match(listHtml, /<li><strong>12:00 ~ 12:30 第一顿：<\/strong>35 ~ 45克蛋白质<\/li>/);
+  assert.match(listHtml, /<li><strong>15:00左右训练补给：<\/strong>20 ~ 30克蛋白质<\/li>/);
+  assert.match(listHtml, /<li><strong>18:30 ~ 19:30晚餐：<\/strong>40克左右蛋白质<\/li>/);
+  assert.equal(markdown.render('**注意：**Python里可以这样写'), '<p><strong>注意：</strong>Python里可以这样写</p>\n');
+  assert.equal(markdown.render('**12:00 第一顿:**35克'), '<p><strong>12:00 第一顿:</strong>35克</p>\n');
+});
+
+test('CJK emphasis handles fullwidth punctuation, symbols, emoji, single/triple stars, and links', () => {
+  const markdown = require('./static/chatroom-markdown.js');
+  assert.equal(markdown.render('2026**（重要）**测试'), '<p>2026<strong>（重要）</strong>测试</p>\n');
+  assert.equal(markdown.render('A**（备注）**B'), '<p>A<strong>（备注）</strong>B</p>\n');
+  assert.equal(markdown.render('价格**$100**左右'), '<p>价格<strong>$100</strong>左右</p>\n');
+  assert.equal(markdown.render('价格**¥100**左右'), '<p>价格<strong>¥100</strong>左右</p>\n');
+  assert.equal(markdown.render('温度**+3℃**到**-5℃**之间'), '<p>温度<strong>+3℃</strong>到<strong>-5℃</strong>之间</p>\n');
+  assert.equal(markdown.render('你好**😊开心**吗'), '<p>你好<strong>😊开心</strong>吗</p>\n');
+  assert.equal(markdown.render('**开心😊**30分钟'), '<p><strong>开心😊</strong>30分钟</p>\n');
+  assert.equal(markdown.render('***12:00 第一顿：***35克'), '<p><em><strong>12:00 第一顿：</strong></em>35克</p>\n');
+  assert.equal(markdown.render('**外层*内层：***35克'), '<p><strong>外层<em>内层：</em></strong>35克</p>\n');
+  assert.equal(markdown.render('他说*“先喝水。”*然后起身。'), '<p>他说<em>“先喝水。”</em>然后起身。</p>\n');
+  assert.equal(
+    markdown.render('[**第一顿：**35克](https://example.com)'),
+    '<p><a href="https://example.com" rel="noopener noreferrer"><strong>第一顿：</strong>35克</a></p>\n',
+  );
+});
+
+test('relaxed CJK emphasis keeps ASCII math, code arguments, and spaced markers literal', () => {
+  const markdown = require('./static/chatroom-markdown.js');
+  for (const literal of [
+    'a*(b+c)*d',
+    '长*(宽+高)*高',
+    '(a+b)**2 + (c+d)**3',
+    '2**(a+b) + 3**(c+d)',
+    'func(a,**b,c,**d)',
+    '** 先喝水 **',
+  ]) {
+    assert.equal(markdown.render(literal), `<p>${literal}</p>\n`);
+  }
+});
+
 test('user bubble splitting keeps markdown lists, quotes, and fenced code intact', () => {
   const markdown = require('./static/chatroom-markdown.js');
   const parts = markdown.splitUserBubbleParts([

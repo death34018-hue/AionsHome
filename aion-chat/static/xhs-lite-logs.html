@@ -280,13 +280,18 @@ function statusName(status) {
     observed:'只观察',
     drafted:'已生成草稿',
     commented:'已评论',
-    replied:'已回复'
+    replied:'已回复',
+    browsed:'只读逛帖',
+    shared:'逛帖并分享',
+    blocked:'风控拦截',
+    failed:'执行失败',
+    no_mentions:'暂无新@'
   }[status] || (status || '完成');
 }
 function statusTone(status, ok = true) {
-  if (!ok) return 'error';
-  if (status === 'drafted' || status === 'observed') return 'warn';
-  if (status === 'commented' || status === 'replied') return 'ok';
+  if (!ok || status === 'blocked' || status === 'failed') return 'error';
+  if (status === 'drafted' || status === 'observed' || status === 'no_mentions') return 'warn';
+  if (status === 'commented' || status === 'replied' || status === 'browsed' || status === 'shared') return 'ok';
   return 'ok';
 }
 function fmtTime(ts) {
@@ -299,14 +304,33 @@ function fmtTime(ts) {
 function renderLogItem(item) {
   const target = item.target || {};
   const note = item.note || {};
+  const mention = item.mention || {};
   const decision = item.decision || {};
   const status = item.status || '';
   const tone = statusTone(status, !item.error || status === 'drafted');
   const title = (item.actor_name || item.actor || '角色') + '：' + statusName(status);
-  const targetText = target.nickname || target.user_id || '未记录目标';
-  const noteText = note.title || note.note_id || '未记录帖子';
-  const commentText = item.comment_text || (status === 'observed' ? '本次只观察，没有评论。' : '（无评论内容）');
-  const reasonText = decision.reason || item.error || '';
+  const targetText = item.mode === 'free_search'
+    ? ('全站搜「' + (item.keyword || '话题') + '」')
+    : (target.nickname || target.user_id || '未记录目标');
+  const noteText = note.title || note.note_id || (status === 'no_mentions' ? '本次未命中新的未处理 @' : '未记录帖子');
+  const noteAuthorSuffix = note.author ? '（作者：' + note.author + '）' : '';
+  const commentText = item.mode === 'free_search'
+    ? (item.reflection || item.share_message || '本次只读浏览。')
+    : (item.comment_text || (
+        status === 'no_mentions'
+          ? '拉取 ' + (item.mentions_total || 0) + ' 条通知，匹配 ' + (item.matched_count || 0) + ' 条，暂无新的未处理 @。'
+          : (status === 'observed' ? '本次只观察，没有评论。' : '（无评论内容）')
+      ));
+  const shareQuote = (item.mode === 'free_search' && item.share_message)
+    ? '<div class="hint">顺手分享：' + esc(brief(item.share_message, 120)) + '</div>'
+    : '';
+  const mentionQuote = (item.mode === 'mention' && mention.comment_content)
+    ? '<div class="hint">触发原话：' + esc(brief(mention.comment_content, 120)) + '</div>'
+    : '';
+  const errorLine = item.error
+    ? '<div class="hint" style="color:var(--danger, #cf222e)">错误：' + esc(brief(item.error, 180)) + '</div>'
+    : '';
+  const reasonText = decision.reason || '';
   const raw = esc(JSON.stringify(item, null, 2));
   return '<article class="log-item ' + (tone === 'error' ? 'errorish' : '') + '">'
     + '<div class="log-top">'
@@ -315,12 +339,16 @@ function renderLogItem(item) {
     + '</div>'
     + '<div class="log-main">'
     + '<div class="log-line">目标：' + esc(targetText) + '</div>'
-    + '<div class="log-line">帖子：' + esc(noteText) + '</div>'
+    + '<div class="log-line">帖子：' + esc(noteText + noteAuthorSuffix) + '</div>'
+    + mentionQuote
+    + shareQuote
     + '<div class="log-comment">' + esc(brief(commentText)) + '</div>'
+    + errorLine
     + (reasonText ? '<div class="hint">理由：' + esc(brief(reasonText, 120)) + '</div>' : '')
     + '</div>'
     + '<details class="log-extra">'
     + '<summary>展开理由和完整记录</summary>'
+    + (item.error ? '<div class="mini-note" style="color:var(--danger, #cf222e)">完整错误：' + esc(item.error) + '</div>' : '')
     + (reasonText ? '<div class="mini-note">完整理由：' + esc(reasonText) + '</div>' : '')
     + '<pre>' + raw + '</pre>'
     + '</details>'

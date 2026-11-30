@@ -30,19 +30,61 @@
     return hours * 60 + minute;
   }
 
-  function activeItemId(items, minute) {
-    const active = items.filter((item, index) => {
-      const start = minutes(item.start);
-      const next = items.slice(index + 1).find(row => row.kind !== 'schedule' && row.start > item.start);
-      let end = item.end ? minutes(item.end) : item.kind === 'schedule' ? start + 1 : next ? minutes(next.start) : 1440;
+  function itemBounds(item, items) {
+    const start = minutes(item.start);
+    let end;
+    if (item.end) {
+      end = minutes(item.end);
       if (end <= start) end += 1440;
-      return minute >= start && minute < end;
+    } else if (item.kind === 'schedule') {
+      end = start;
+    } else {
+      let nextRoutine = null;
+      for (const row of items) {
+        if (row.kind === 'schedule') continue;
+        const rowStart = minutes(row.start);
+        if (rowStart > start && (nextRoutine === null || rowStart < nextRoutine)) {
+          nextRoutine = rowStart;
+        }
+      }
+      end = nextRoutine === null ? 1440 : nextRoutine;
+    }
+    const activeEnd = item.kind === 'schedule' && !item.end ? start + 1 : end;
+    return { start, end, activeEnd };
+  }
+
+  function pickGroupItem(group) {
+    return [...group].sort((a, b) => a.dist - b.dist
+      || Number(b.active) - Number(a.active)
+      || Number(Boolean(b.item.overridden)) - Number(Boolean(a.item.overridden))
+      || Number(b.item.kind === 'schedule') - Number(a.item.kind === 'schedule')
+      || a.item.id.localeCompare(b.item.id))[0];
+  }
+
+  function activeItemId(items, minute) {
+    if (!items || !items.length) return null;
+    const annotated = items.map(item => {
+      const { start, end, activeEnd } = itemBounds(item, items);
+      const dist = minute < start ? start - minute : minute > end ? minute - end : 0;
+      const active = minute >= start && minute < activeEnd;
+      return { item, start, end, dist, active };
     });
-    active.sort((a, b) => b.start.localeCompare(a.start)
-      || Number(Boolean(b.overridden)) - Number(Boolean(a.overridden))
-      || Number(b.kind === 'schedule') - Number(a.kind === 'schedule')
-      || a.id.localeCompare(b.id));
-    return active[0]?.id || null;
+
+    let prevStart = -1;
+    let nextStart = Infinity;
+    for (const entry of annotated) {
+      if (entry.start <= minute && entry.start > prevStart) prevStart = entry.start;
+      if (entry.start > minute && entry.start < nextStart) nextStart = entry.start;
+    }
+
+    const prevGroup = prevStart >= 0 ? annotated.filter(entry => entry.start === prevStart) : [];
+    const nextGroup = nextStart < Infinity ? annotated.filter(entry => entry.start === nextStart) : [];
+
+    if (!prevGroup.length) return pickGroupItem(nextGroup).item.id;
+    const bestPrev = pickGroupItem(prevGroup);
+    if (!nextGroup.length) return bestPrev.item.id;
+    const bestNext = pickGroupItem(nextGroup);
+    return bestPrev.dist <= bestNext.dist ? bestPrev.item.id : bestNext.item.id;
   }
 
   function recordMeta(item, weekly) {

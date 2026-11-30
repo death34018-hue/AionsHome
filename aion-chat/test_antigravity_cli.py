@@ -135,7 +135,7 @@ class AntigravityProfileTests(unittest.TestCase):
             workspace = agy.prepare_chat_workspace(Path(directory))
             text = (workspace / '.agents/agents/home-companion.md').read_text(encoding='utf-8')
         for option in ('excludeDefaultComponents: true', 'inheritCustomizations: false',
-                       'tools: []', 'inheritMcp: false', 'commandExecutionPolicy: off'):
+                       'tools: []', 'hooks: []', 'inheritMcp: false', 'commandExecutionPolicy: off'):
             self.assertIn(option, text)
         self.assertLess(len(text), 1600)
         for identity in ('Ithil', 'Connor'):

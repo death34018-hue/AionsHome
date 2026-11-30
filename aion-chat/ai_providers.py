@@ -347,7 +347,7 @@ def _attachment_file_ref(att) -> str:
         return att.strip()
     if isinstance(att, dict):
         att_type = str(att.get("type") or "").strip()
-        if att_type in {"link_preview", "music", "luckin_payment", "wish_fulfillment", "date_summary", "usage"}:
+        if att_type in {"link_preview", "xhs_note_card", "music", "luckin_payment", "wish_fulfillment", "date_summary", "usage"}:
             return ""
         url = att.get("url")
         return url.strip() if isinstance(url, str) else ""

@@ -50,6 +50,15 @@
     return row;
   }
 
+  function groupSection(group) {
+    const section = element('section', 'quota-group');
+    section.append(
+      element('h3', '', groupNames[group.name] || group.name),
+      ...(group.buckets || []).map(quotaRow),
+    );
+    return section;
+  }
+
   function render() {
     for (const btn of buttons) {
       const key = btn.dataset.source;
@@ -58,18 +67,13 @@
       btn.setAttribute('aria-pressed', String(key === source));
     }
     const snapshot = report?.[source];
-    const groups = snapshot?.groups || [];
+    const groups = Array.isArray(snapshot?.groups) ? snapshot.groups : [];
     const isAgy = source === 'agy';
-    const selected = isAgy ? groups.find(g => /\bgemini\s*4\s+argon\b/i.test(g.name)) : groups[0];
-    $('quotaTitle').textContent = isAgy ? 'Gemini 4 Argon' : 'Codex CLI';
-    $('quotas').replaceChildren(...(selected?.buckets || []).map(quotaRow));
-    const others = isAgy ? groups.filter(g => g !== selected) : [];
-    $('more').hidden = !others.length;
-    $('otherGroups').replaceChildren(...others.map(group => {
-      const section = document.createElement('section');
-      section.append(element('h3', '', groupNames[group.name] || group.name), ...group.buckets.map(quotaRow));
-      return section;
-    }));
+    $('quotaTitle').textContent = isAgy ? 'AGY 额度' : 'Codex CLI';
+    const content = isAgy || groups.length > 1
+      ? groups.map(groupSection)
+      : (groups[0]?.buckets || []).map(quotaRow);
+    $('quotas').replaceChildren(...content);
     $('updatedAt').textContent = snapshot?.updated_at ? '上次更新 ' + localTime.format(new Date(snapshot.updated_at)) : '';
     const busy = querying.has(source);
     $('refreshUsage').disabled = readingCache || busy;
@@ -79,7 +83,7 @@
     else if (busy) status = '正在查询额度…';
     else if (snapshot?.error) status = snapshot.error + (snapshot.updated_at ? '，显示上次成功结果。' : '');
     else if (!snapshot?.updated_at) status = '尚未查询';
-    else if (!selected) status = '暂未返回此额度';
+    else if (!groups.length) status = '暂未返回额度';
     if ($('usageStatus').textContent !== status) $('usageStatus').textContent = status;
   }
 

@@ -304,20 +304,19 @@ ANTIGRAVITY_MODELS = _read_antigravity_models()
 VERTEX_CREDENTIALS_PATH = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "AionsHome" / "credentials" / "vertex.json"
 
 BUILTIN_MODELS = {
-    "硅基GLM-5.2":      {"provider": "siliconflow", "model": "zai-org/GLM-5.2", "vision": False},
+    # "硅基GLM-5.2":      {"provider": "siliconflow", "model": "zai-org/GLM-5.2", "vision": False},
     # Gemini 和 Vertex 的 thinking_level 可填 low、medium 或 high，省略或留空时使用模型默认档位。
     "官4-Argon":  {"provider": "gemini", "model": "gemini-4-argon", "vision": True, "audio": True, "thinking_level": "low"},
     "官4-Carbon":  {"provider": "gemini", "model": "gemini-4-carbon", "vision": True, "audio": True, "thinking_level": "low"},
     # Vertex 在这里添加模型；vision 表示看图，audio 表示接收音频。
-    "Vertex · 3.8 Flash": {"provider": "vertex", "model": "gemini-3.8-flash", "vision": True, "audio": True},
-    "Vertex · 4 Argon": {"provider": "vertex", "model": "gemini-4-argon", "vision": True, "audio": True},
+    "Vertex · 4 Argon": {"provider": "vertex", "model": "gemini-4-argon", "vision": True, "audio": True,  "thinking_level": "low"},
     "Vertex · 4 Carbon": {"provider": "vertex", "model": "gemini-4-carbon", "vision": True, "audio": True, "thinking_level": "low"},
     "Vertex · 4 Neon (High)": {"provider": "vertex", "model": "gemini-4-neon", "vision": True, "audio": True, "thinking_level": "high"},
     "Vertex · 4 Neon (Low)": {"provider": "vertex", "model": "gemini-4-neon", "vision": True, "audio": True, "thinking_level": "low"},
     "Codex-5.6-Sol":      {"provider": "codex_cli",  "model": "gpt-5.6-sol", "vision": True, "transport_mode": "safe_live"},
     "Codex-6.1-Sol":   {"provider": "codex_cli",  "model": "gpt-6.1-sol", "vision": True, "transport_mode": "safe_live"},
-    "Codex-6.2-Astra": {"provider": "codex_cli",  "model": "gpt-6.2-astra", "vision": True, "transport_mode": "safe_live"},
-    # "Codex-6.2-Sol":   {"provider": "codex_cli",  "model": "gpt-6.2-sol", "vision": True, "transport_mode": "safe_live"},
+    # "Codex-6.2-Astra": {"provider": "codex_cli",  "model": "gpt-6.2-astra", "vision": True, "transport_mode": "safe_live"},
+    "Codex-6.2-Sol":   {"provider": "codex_cli",  "model": "gpt-6.2-sol", "vision": True, "transport_mode": "safe_live"},
 }
 
 GROK_MODEL_EFFORTS = {

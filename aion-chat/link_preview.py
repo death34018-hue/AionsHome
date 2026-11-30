@@ -242,11 +242,20 @@ async def build_link_preview_attachments(
     urls = extract_urls(text, limit=max_items)
     if not urls:
         return []
-    existing_urls = {
-        item.get("url")
-        for item in (existing_attachments or [])
-        if isinstance(item, dict) and item.get("type") == "link_preview"
-    }
+    existing_urls: set[str] = set()
+    has_xhs_card_urls: set[str] = set()
+    for item in existing_attachments or []:
+        if not isinstance(item, dict):
+            continue
+        item_type = item.get("type")
+        if item_type == "link_preview" and item.get("url"):
+            existing_urls.add(item["url"])
+        elif item_type == "xhs_note_card":
+            if item.get("url"):
+                has_xhs_card_urls.add(item["url"])
+            if item.get("source_url"):
+                has_xhs_card_urls.add(item["source_url"])
+    existing_urls |= has_xhs_card_urls
     urls = [url for url in urls if url not in existing_urls]
     if not urls:
         return []

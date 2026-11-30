@@ -123,7 +123,7 @@ class DeviceContextStoreTest(unittest.TestCase):
                 [
                     "【设备当前状态】",
                     "电脑：8 秒前有键鼠输入，前台为 ChatGPT。",
-                    "手机：亮屏、竖屏、移动中、环境较暗、顶部被遮挡或贴近物体、前台为 小红书。",
+                    "手机：亮屏、竖屏、移动中、室内偏暗、顶部被遮挡或贴近物体、前台为 小红书。",
                     "更新时间：08:01",
                     "数据来自设备观测，请结合当前时间和对话上下文自行判断用户当前状态。",
                 ]
@@ -249,6 +249,43 @@ class DeviceContextStoreTest(unittest.TestCase):
             )
 
         self.assertLessEqual(len(self.store.prompt({}, 101)), 800)
+
+    def test_six_light_levels_lux_occlusion_and_legacy_compatibility(self):
+        cases = [
+            ("pitch_dark", 0.5, False, "环境极暗（约0.5 lux）"),
+            ("dark", 6.2, False, "环境昏暗（约6.2 lux）"),
+            ("dim", 22.0, False, "室内偏暗（约22 lux）"),
+            ("indoor_soft", 68.4, False, "室内灯光柔和（约68 lux）"),
+            ("indoor_bright", 260.0, False, "室内明亮（约260 lux）"),
+            ("outdoor", 1200.0, False, "日光充足（约1200 lux）"),
+            ("indoor_soft", 68.0, True, "室内灯光柔和（约68 lux，传感器可能被遮挡）"),
+            ("normal", None, False, "环境光线正常"),
+            ("bright", None, False, "环境明亮"),
+        ]
+        for index, (level, lux, occluded, expected_fragment) in enumerate(cases, start=100):
+            with self.subTest(level=level, lux=lux, occluded=occluded):
+                store = DeviceContextStore()
+                light_slot = {"value": level, "observed_at": index}
+                if lux is not None:
+                    light_slot["lux"] = lux
+                if occluded:
+                    light_slot["occluded"] = True
+                store.update_phone({"screen": {"value": "on", "observed_at": index}, "light": light_slot}, index)
+                self.assertIn(expected_fragment, store.prompt({}, index + 1))
+
+    def test_pitch_dark_still_triggers_possible_bed_phone(self):
+        self.store.update_phone(
+            {
+                "screen": {"value": "on", "observed_at": 100},
+                "posture": {"value": "landscape_left", "observed_at": 100},
+                "motion": {"value": "slight", "observed_at": 100},
+                "light": {"value": "pitch_dark", "lux": 0.4, "observed_at": 100},
+            },
+            100,
+        )
+        snapshot = self.store.snapshot({"display": "off", "idle_seconds": 600}, 110)
+        self.assertEqual("possible_bed_phone", snapshot["primary"]["state"])
+        self.assertIn("环境极暗", snapshot["primary"]["evidence"])
 
 
 if __name__ == "__main__":

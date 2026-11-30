@@ -20,13 +20,15 @@ EFFECT_ALIASES = {
     '关闭': 'none', '雨': 'rain', '雪': 'snow', '叶': 'leaves', '风': 'wind',
     '落樱': 'sakura', '爱心': 'heart', '雾': 'fog', '壁炉': 'hearth',
 }
-# 播十秒左右就结束的瞬间特效，不改变当前氛围
+# 播三十秒左右就结束的瞬间特效，不改变当前氛围
 BURSTS = {'撒花': 'confetti', '烟花': 'fireworks', '流星': 'meteor'}
-# 颜色编号 0~7，与前端色块一致
-TINTS = ['', '#ff5a5f', '#ff9d42', '#ffd84a', '#57c96b', '#45a8ff', '#4656c9', '#a05cff']
-TINT_NAMES = ['不叠加', '红', '橙', '黄', '绿', '蓝', '靛', '紫']
+TEXT_BURSTS = {'confetti', 'fireworks'}
+BURST_TEXT_MAX_LEN = 10
+_STRIP_QUOTES = ' \t\r\n"\'“”‘’「」『』《》'
+TINT_CLEAR_ALIASES = {'无色', '不叠加', '不叠加颜色', '关闭颜色', '取消叠色'}
 THEMES = {'light': '日间', 'dark': '夜间'}
 _TINT_PATTERN = re.compile(r'#[0-9a-f]{6}')
+_HEX_TOKEN_PATTERN = re.compile(r'^[#＃]([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$')
 
 router = APIRouter(prefix='/api/chat-ambience', tags=['chat-ambience'])
 
@@ -56,7 +58,9 @@ def load_state() -> dict | None:
     return {'effect': 'none', 'tint': '', **saved}
 
 
-async def set_state(patch: dict, source: str = '', burst: str = '', *, only_missing: bool = False) -> dict:
+async def set_state(
+    patch: dict, source: str = '', burst: str = '', burst_text: str = '', *, only_missing: bool = False
+) -> dict:
     """保存并广播；source 让发起修改的页面忽略自己的回声，burst 是顺带播放的瞬间特效。"""
     cleaned = _clean(patch)
     state = load_state()
@@ -70,49 +74,82 @@ async def set_state(patch: dict, source: str = '', burst: str = '', *, only_miss
     data = {**(state or {}), 'source': source}
     if burst:
         data['burst'] = burst
+        if burst in TEXT_BURSTS:
+            cleaned_text = _clean_burst_text(burst_text)
+            if cleaned_text:
+                data['burst_text'] = cleaned_text
     await manager.broadcast({'type': 'chat_ambience', 'data': data})
     return state or {'effect': 'none', 'tint': ''}
 
 
+def _clean_burst_text(value) -> str:
+    """规范化撒花/烟花祝词：折叠空白、去引号并限制长度。"""
+    if not isinstance(value, str):
+        return ''
+    collapsed = re.sub(r'\s+', ' ', value).strip(_STRIP_QUOTES)
+    return collapsed[:BURST_TEXT_MAX_LEN]
+
+
+def _parse_tint_token(token: str) -> str | None:
+    """把取消叠色别名或 3/6 位十六进制色号规范成存储格式。"""
+    if token in TINT_CLEAR_ALIASES:
+        return ''
+    match = _HEX_TOKEN_PATTERN.fullmatch(token)
+    if not match:
+        return None
+    digits = match.group(1).lower()
+    if len(digits) == 3:
+        return '#' + ''.join(ch * 2 for ch in digits)
+    return '#' + digits
+
+
 def parse_command(value: str) -> dict:
-    """按名称识别效果、颜色编号、模式，允许只提供其中一项。"""
+    """按名称识别效果、十六进制色号、模式与撒花/烟花祝词，允许只提供其中一项。"""
     patch = {}
+    extras = []
     for part in re.split(r'[|｜丨]', value or ''):
         token = part.strip()
+        if not token:
+            continue
         if token in THEMES.values():
             patch['theme'] = 'light' if token == '日间' else 'dark'
         elif token in BURSTS:
             patch['burst'] = BURSTS[token]
         elif token in EFFECT_ALIASES:
             patch['effect'] = EFFECT_ALIASES[token]
-        elif re.fullmatch(r'0*[0-7]', token):
-            patch['tint'] = TINTS[int(token[-1])]
+        else:
+            tint = _parse_tint_token(token)
+            if tint is not None:
+                patch['tint'] = tint
+            elif not token.startswith(('#', '＃')):
+                extras.append(token)
+    if patch.get('burst') in TEXT_BURSTS and extras:
+        for token in extras:
+            cleaned = _clean_burst_text(token)
+            if cleaned:
+                patch['burst_text'] = cleaned
+                break
     return patch
 
 
 def state_text() -> str:
     """把界面模式、动效和实际叠色放进本轮 prompt。"""
     state = load_state() or {'effect': 'none', 'tint': ''}
-    tint = state['tint']
-    if not tint:
-        color = '不叠加颜色'
-    elif tint in TINTS:
-        color = TINT_NAMES[TINTS.index(tint)] + '色'
-    else:
-        color = f'自定义颜色 {tint}'
+    color = state['tint'] or '无色'
     theme = THEMES.get(state.get('theme'), '模式待同步')
     return f'当前小家氛围：{theme}｜{EFFECTS[state["effect"]]}｜{color}'
 
 
 def ability_text(user_name: str) -> str:
     return (
-        f'[小家氛围：效果|颜色编号|模式] — 调整{user_name}的聊天界面，只写要改的项。'
+        f'[小家氛围：效果|颜色|模式] — 调整{user_name}的聊天界面，只写要改的项。'
         '效果：' + '、'.join(EFFECTS.values()) + '；'
-        '颜色编号：' + '、'.join(f'{index} {name}' for index, name in enumerate(TINT_NAMES)) + '。'
-        '模式：日间、夜间。例如 [小家氛围：夜间] 或 [小家氛围：萤火虫|5|夜间]。'
+        '颜色：任意6位十六进制色号 #RRGGBB，取消叠色写 无色；'
+        '模式：日间、夜间。例如 [小家氛围：夜间] 或 [小家氛围：萤火虫|#45a8ff|夜间]。'
         '聊天的情绪或场景变化时自行切换，氛围合适就不用动。'
-        '另有播十秒左右就结束、不改变当前氛围的瞬间特效：' + '、'.join(BURSTS) + '，'
-        '写作 [小家氛围：撒花]，留给值得庆祝或许愿的时刻。每次回复最多切换一次、放一个特效。\n'
+        '另有播三十秒左右就结束、不改变当前氛围的瞬间特效：' + '、'.join(BURSTS) + '，'
+        '留给值得庆祝或许愿的时刻。撒花、烟花可顺带写一句简短祝词（2～8字，4字左右最佳，禁写长句），'
+        '如 [小家氛围：烟花|生日快乐] 或 [小家氛围：撒花|恭贺新春]，流星不带文字。每次回复最多切换一次、放一个特效。\n'
         + state_text()
     )
 
@@ -126,10 +163,14 @@ async def process_ambience_commands(text: str, *, sender: str) -> str:
         return cleaned
     patch = {}
     for value in matches:
-        patch.update(parse_command(value))
+        parsed = parse_command(value)
+        if 'burst' in parsed:
+            patch.pop('burst_text', None)
+        patch.update(parsed)
     burst = patch.pop('burst', '')
+    burst_text = patch.pop('burst_text', '')
     if patch or burst:
-        await set_state(patch, burst=burst)
+        await set_state(patch, burst=burst, burst_text=burst_text)
     return cleaned
 
 

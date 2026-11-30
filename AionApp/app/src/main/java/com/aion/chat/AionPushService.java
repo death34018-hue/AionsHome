@@ -232,6 +232,9 @@ public class AionPushService extends Service {
     private MiBandRuntime.Listener miBandCommandListener;
     private Thread miBandSyncThread;
     private final Object miBandSyncSignal = new Object();
+    private volatile boolean miBandWasAuthenticated = false;
+    private volatile long screenOffAtMillis = 0L;
+    private BroadcastReceiver bluetoothStateReceiver;
 
     // ── 活动上报 ──
     private static final long ACTIVITY_INTERVAL = 60_000;  // 60秒检测一次前台应用
@@ -335,6 +338,7 @@ public class AionPushService extends Service {
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (pm != null) {
             screenOn = pm.isInteractive();
+            if (!screenOn) screenOffAtMillis = System.currentTimeMillis();
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AionChat:Push");
             wakeLock.acquire();
             Log.i(TAG, "WakeLock acquired");
@@ -373,13 +377,22 @@ public class AionPushService extends Service {
         miBandRuntime.setSampleSink(new MiBandHealthUploader(client, this::getHttpBase));
         miBandCommandListener = new MiBandRuntime.Listener() {
             @Override public void onStatus(MiBandStatus status) {
-                if (status.authenticated) drainMiBandCommands();
+                if (status.authenticated) {
+                    drainMiBandCommands();
+                    if (!miBandWasAuthenticated) {
+                        miBandWasAuthenticated = true;
+                        wakeMiBandScheduler();
+                    }
+                } else {
+                    miBandWasAuthenticated = false;
+                }
             }
             @Override public void onSamples(java.util.List<com.aion.chat.miband.MiBandProtocol.ActivitySample> samples) {}
         };
         miBandRuntime.addListener(miBandCommandListener);
 
         registerNetworkCallback();
+        registerBluetoothStateReceiver();
         initStepCounter();
         com.aion.chat.supervision.AppSupervisionRuntime supervisionRuntime =
                 com.aion.chat.supervision.AppSupervisionRuntime.start(this);
@@ -626,6 +639,7 @@ public class AionPushService extends Service {
         if (phoneCameraController != null) phoneCameraController.close();
         phoneCameraStateSync.shutdownNow();
         unregisterScreenReceiver();
+        unregisterBluetoothStateReceiver();
         if (phoneContextCollector != null) phoneContextCollector.close();
         if (superXNotificationMonitor != null) superXNotificationMonitor.close();
         deviceContextExecutor.shutdownNow();
@@ -1079,17 +1093,28 @@ public class AionPushService extends Service {
                         continue;
                     }
                     if (!miBandRuntime.status().authenticated) {
-                        miBandRuntime.autoConnect();
-                        waitForMiBandReady(20_000L);
+                        boolean connecting = miBandRuntime.autoConnect();
+                        if (connecting) {
+                            waitForMiBandReady(22_000L);
+                        }
                     }
                     if (miBandRuntime.status().authenticated
                             && !miBandRuntime.status().realtime
                             && !miBandRuntime.status().syncing) {
                         miBandRuntime.syncNow();
                     }
-                    long delay = MiBandSyncSchedule.nextDelayMillis(
+                    long syncDelay = MiBandSyncSchedule.nextDelayMillis(
                             Calendar.getInstance(), miBandRuntime.settings());
-                    waitForMiBand(delay < 0 ? 60_000L : delay);
+                    long waitDelay = syncDelay < 0 ? 60_000L : syncDelay;
+                    if (!miBandRuntime.status().authenticated) {
+                        long backoffDelay = miBandRuntime.nextReconnectDelayMillis();
+                        if (backoffDelay > 0L) {
+                            waitDelay = Math.max(waitDelay, backoffDelay);
+                        } else if (miBandRuntime.isManualDisconnect()) {
+                            waitDelay = Math.max(waitDelay, 60_000L);
+                        }
+                    }
+                    waitForMiBand(waitDelay);
                 } catch (InterruptedException stopped) {
                     Thread.currentThread().interrupt();
                     break;
@@ -4253,6 +4278,7 @@ public class AionPushService extends Service {
                     case Intent.ACTION_SCREEN_OFF:
                         Log.i(TAG, "📱 Screen OFF");
                         screenOn = false;
+                        screenOffAtMillis = System.currentTimeMillis();
                         if (phoneContextCollector != null) phoneContextCollector.onScreenOff();
                         lastReportedApp = "__screen_off__";
                         // 在后台线程发送，避免阻塞广播
@@ -4264,6 +4290,14 @@ public class AionPushService extends Service {
                     case Intent.ACTION_SCREEN_ON:
                         Log.i(TAG, "📱 Screen ON");
                         screenOn = true;
+                        long offDuration = screenOffAtMillis > 0L
+                                ? Math.max(0L, System.currentTimeMillis() - screenOffAtMillis)
+                                : 0L;
+                        screenOffAtMillis = 0L;
+                        if (miBandRuntime != null && miBandRuntime.nudgeReconnectOnScreenWake(offDuration)) {
+                            Log.i(TAG, "⌚ Triggered Mi Band probe after long screen-off ("
+                                    + (offDuration / 60_000L) + "m)");
+                        }
                         if (phoneContextCollector != null) phoneContextCollector.startForScreenOn();
                         lastReportedApp = "__screen_on__";
                         new Thread(() -> {
@@ -4284,6 +4318,32 @@ public class AionPushService extends Service {
         if (screenReceiver != null) {
             try { unregisterReceiver(screenReceiver); } catch (Exception ignored) {}
             screenReceiver = null;
+        }
+    }
+
+    private void registerBluetoothStateReceiver() {
+        if (bluetoothStateReceiver != null) return;
+        bluetoothStateReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || !BluetoothAdapter.ACTION_STATE_CHANGED.equals(intent.getAction())) {
+                    return;
+                }
+                int state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
+                if (state == BluetoothAdapter.STATE_ON && miBandRuntime != null) {
+                    Log.i(TAG, "⌚ Bluetooth turned ON, nudging Mi Band reconnect");
+                    miBandRuntime.nudgeReconnectOnBluetoothOn();
+                }
+            }
+        };
+        registerReceiver(bluetoothStateReceiver, new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED));
+        Log.i(TAG, "⌚ Bluetooth state receiver registered");
+    }
+
+    private void unregisterBluetoothStateReceiver() {
+        if (bluetoothStateReceiver != null) {
+            try { unregisterReceiver(bluetoothStateReceiver); } catch (Exception ignored) {}
+            bluetoothStateReceiver = null;
         }
     }
 

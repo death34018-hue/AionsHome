@@ -14,38 +14,34 @@ from test_album import sample_image
 
 
 class CodexImageTests(unittest.IsolatedAsyncioTestCase):
-    async def test_stalled_image_yields_to_waiting_image_before_retry(self):
+    async def test_slow_original_can_win_after_backup_starts(self):
         import codex_image_gen as provider
-        first_started = asyncio.Event()
-        calls = []
-        active = set()
+        backup_started = asyncio.Event()
+        attempts = []
+        closed = []
         async def stream(*args, prompt, **kwargs):
-            actor = prompt.splitlines()[-1]
-            self.assertFalse(active, 'Two Codex image turns shared the slot')
-            active.add(actor)
-            calls.append(actor)
+            attempt = len(attempts) + 1
+            attempts.append((prompt, kwargs['image_paths']))
             try:
-                if len(calls) == 1:
-                    first_started.set()
+                if attempt == 1:
+                    await backup_started.wait()
+                else:
+                    backup_started.set()
                     await asyncio.Event().wait()
                 yield CodexAppServerEvent('image', image={
                     'status': 'completed', 'result': base64.b64encode(sample_image()).decode()})
             finally:
-                active.remove(actor)
+                closed.append(attempt)
         with patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': '.'}), \
                 patch.object(provider, 'stream_codex_app_server', stream), \
-                patch.object(provider, 'CODEX_IMAGE_QUEUE_TURN', 0.03, create=True), \
-                patch.object(provider, 'CODEX_IMAGE_FIRST_ATTEMPT_TIMEOUT', 2), \
-                patch.object(provider, 'save_generated_image', new=AsyncMock(return_value='photo.png')):
-            first = asyncio.create_task(provider.generate_codex_image('first'))
-            await first_started.wait()
-            try:
-                async with asyncio.timeout(1):
-                    await asyncio.gather(first, provider.generate_codex_image('second'))
-            finally:
-                first.cancel()
-                await asyncio.gather(first, return_exceptions=True)
-        self.assertEqual(calls, ['first', 'second', 'first'])
+                patch.object(provider, 'CODEX_IMAGE_BACKUP_DELAY', 0.02), \
+                patch.object(provider, 'CODEX_IMAGE_TIMEOUT', 0.5), \
+                patch.object(provider, 'save_generated_image', new=AsyncMock(return_value='photo.png')) as save:
+            result = await provider.generate_codex_image('first')
+        self.assertEqual(result, 'photo.png')
+        self.assertEqual(attempts, [attempts[0]] * 2)
+        self.assertCountEqual(closed, [1, 2])
+        save.assert_awaited_once()
 
     async def test_cli_receives_small_copies_in_order_and_keeps_original_anchors(self):
         import codex_image_gen as provider
@@ -75,32 +71,35 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(originals, [p.read_bytes() for p in paths])
             self.assertFalse(any(p.exists() for p in sent[:2]))
 
-    async def test_cancelled_waiter_does_not_start_or_shorten_the_remaining_turn(self):
+    async def test_two_photos_run_independently_and_expired_waiter_never_starts(self):
         import codex_image_gen as provider
-        started, finish = asyncio.Event(), asyncio.Event()
+        both_started, finish = asyncio.Event(), asyncio.Event()
         calls = []
         async def stream(*args, prompt, **kwargs):
             calls.append(prompt.splitlines()[-1])
-            started.set()
+            if len(calls) == 2:
+                both_started.set()
             await finish.wait()
             yield CodexAppServerEvent('image', image={
                 'status': 'completed', 'result': base64.b64encode(sample_image()).decode()})
         with patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': '.'}), \
                 patch.object(provider, 'stream_codex_app_server', stream), \
-                patch.object(provider, 'CODEX_IMAGE_QUEUE_TURN', 0.04), \
+                patch.object(provider, 'CODEX_IMAGE_BACKUP_DELAY', 5), \
                 patch.object(provider, 'save_generated_image', new=AsyncMock()):
-            first = asyncio.create_task(provider.generate_codex_image('first'))
-            await started.wait()
-            waiting = asyncio.create_task(provider.generate_codex_image('cancelled'))
-            await asyncio.sleep(0)
-            waiting.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await waiting
-            await asyncio.sleep(0.08)
-            finish.set()
-            await first
+            jobs = [asyncio.create_task(provider.generate_codex_image(who)) for who in ('aion', 'connor')]
+            try:
+                await asyncio.wait_for(both_started.wait(), 0.5)
+                with patch.object(provider, 'CODEX_IMAGE_TIMEOUT', 0.03):
+                    waiting = asyncio.create_task(provider.generate_codex_image('queued'))
+                    done, _ = await asyncio.wait([waiting], timeout=0.5)
+                    self.assertIn(waiting, done)
+                    with self.assertRaises(TimeoutError):
+                        await waiting
+            finally:
+                finish.set()
+                await asyncio.gather(*jobs)
             await provider.generate_codex_image('next')
-        self.assertEqual(calls, ['first', 'next'])
+        self.assertEqual(calls, ['aion', 'connor', 'next'])
 
     async def test_chat_timeout_is_not_swallowed(self):
         with patch('image_anchors.resolve_chat_references', AsyncMock(return_value=('portrait', []))), \
@@ -124,10 +123,12 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
                 await image_gen.generate_image('draw', raise_errors=True)
         self.assertEqual(len(attempts), 1)
 
-    async def test_stalled_attempt_closes_then_retries_and_keeps_completed_image(self):
+    async def test_backup_returns_image_and_closes_stalled_original(self):
         import codex_image_gen as provider
         steps = []
-        async def stream(*args, **kwargs):
+        commands = []
+        async def stream(command, **kwargs):
+            commands.append(command)
             first = not steps
             steps.append('open')
             try:
@@ -141,12 +142,14 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(provider, '_CODEX_SCRIPT', 'codex'), \
                 patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': '.'}), \
                 patch.object(provider, 'stream_codex_app_server', stream), \
-                patch.object(provider, 'CODEX_IMAGE_FIRST_ATTEMPT_TIMEOUT', 0.02, create=True), \
+                patch.object(provider, 'CODEX_IMAGE_BACKUP_DELAY', 0.02), \
                 patch.object(provider, 'CODEX_IMAGE_TIMEOUT', 0.5), \
                 patch.object(provider, 'save_generated_image', new=AsyncMock(return_value='album/photo.png')) as save:
             result = await provider.generate_codex_image('draw')
         self.assertEqual(result, 'album/photo.png')
-        self.assertEqual(steps, ['open', 'close', 'open', 'close'])
+        self.assertEqual(steps, ['open', 'open', 'close', 'close'])
+        self.assertTrue(any(arg.endswith('.supports_websockets=false') for arg in commands[0]))
+        self.assertFalse(any(arg.endswith('.supports_websockets=false') for arg in commands[1]))
         save.assert_awaited_once()
         self.assertEqual(save.call_args.args[0], sample_image())
 
@@ -162,13 +165,31 @@ class CodexImageTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': '.'}), \
                 patch.object(provider, 'image_command', return_value=['codex']), \
                 patch.object(provider, 'stream_codex_app_server', stream), \
-                patch.object(provider, 'CODEX_IMAGE_FIRST_ATTEMPT_TIMEOUT', 0.02), \
+                patch.object(provider, 'CODEX_IMAGE_BACKUP_DELAY', 0.02), \
                 patch.object(provider, 'CODEX_IMAGE_TIMEOUT', 0.15), \
                 patch.object(provider, 'save_generated_image', new=AsyncMock()) as save:
             with self.assertRaises(TimeoutError):
                 await provider.generate_codex_image('draw')
         self.assertEqual(closed, [True, True])
         save.assert_not_awaited()
+
+    async def test_broken_first_connection_uses_backup_without_waiting(self):
+        import codex_image_gen as provider
+        starts = []
+        async def stream(*args, **kwargs):
+            starts.append(True)
+            if len(starts) == 1:
+                raise ConnectionResetError('connection reset by peer')
+            yield CodexAppServerEvent('image', image={
+                'status': 'completed', 'result': base64.b64encode(sample_image()).decode()})
+        with patch.object(provider, '_build_codex_chat_environment', return_value={'CODEX_HOME': '.'}), \
+                patch.object(provider, 'stream_codex_app_server', stream), \
+                patch.object(provider, 'CODEX_IMAGE_BACKUP_DELAY', 5), \
+                patch.object(provider, 'CODEX_IMAGE_TIMEOUT', 0.5), \
+                patch.object(provider, 'save_generated_image', new=AsyncMock(return_value='photo.png')) as save:
+            self.assertEqual(await provider.generate_codex_image('draw'), 'photo.png')
+        self.assertEqual(len(starts), 2)
+        save.assert_awaited_once()
 
     async def test_selfie_keeps_secondary_anchor_and_missing_photo_fails(self):
         import codex_image_gen as provider

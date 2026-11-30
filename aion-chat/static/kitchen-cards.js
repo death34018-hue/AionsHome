@@ -157,7 +157,25 @@
     });
   }
   document.addEventListener('click', async event => {
-    const button = event.target.closest('[data-kitchen-action]');
+    const link = event.target?.closest?.('a.kc-updated[href], a.kc-link[href]');
+    if (link && !event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+      const href = link.getAttribute('href');
+      let opener = typeof window.openSubPage === 'function' ? window.openSubPage : null;
+      if (!opener) {
+        try {
+          if (window.parent && window.parent !== window && typeof window.parent.openSubPage === 'function') {
+            opener = url => window.parent.openSubPage(url);
+          }
+        } catch (_) {}
+      }
+      if (opener && href) {
+        event.preventDefault();
+        event.stopPropagation();
+        opener(href);
+        return;
+      }
+    }
+    const button = event.target?.closest?.('[data-kitchen-action]');
     if (!button) return;
     event.stopPropagation();
     const card = button.closest('.kitchen-card');

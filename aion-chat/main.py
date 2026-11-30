@@ -94,6 +94,7 @@ from routes import search as search_routes
 from routes import autonomy as autonomy_routes
 from routes import persona_evolution as persona_evolution_routes
 from routes import wishes as wishes_routes
+from routes import doodle_board as doodle_board_routes
 from routes import xhs_lite as xhs_lite_routes
 from routes import capabilities as capabilities_routes
 from routes import english_corner as english_corner_routes
@@ -415,6 +416,7 @@ app.include_router(search_routes.router)
 app.include_router(autonomy_routes.router)
 app.include_router(persona_evolution_routes.router)
 app.include_router(wishes_routes.router)
+app.include_router(doodle_board_routes.router)
 app.include_router(xhs_lite_routes.router)
 app.include_router(capabilities_routes.router)
 from routes import compositions as composition_routes
@@ -656,6 +658,11 @@ async def seeky_page():
 @app.get("/wishes")
 async def wishes_page():
     return FileResponse(BASE_DIR / "static" / "wishes.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+
+
+@app.get("/doodle-board")
+async def doodle_board_page():
+    return FileResponse(BASE_DIR / "static" / "doodle-board.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 @app.get("/xhs-lite")
 async def xhs_lite_page():

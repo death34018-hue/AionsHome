@@ -44,7 +44,7 @@ async def _insert_private_assistant_message(db, *, msg_id: str, conv_id: str, co
             (msg_id, conv_id, "assistant", content, created_at, attachments_json, reasoning_content),
         )
 from reply_timing import model_started
-from generation_control import (current_generation, cancellable, cancel_generation, generation_status, GenerationQueue, spawn_generation_task)
+from generation_control import (current_generation, cancellable, cancel_generation, generation_status, GenerationQueue, spawn_generation_task, stream_generation_queue)
 from cancelled_reply import save_cancelled_replies
 from active_window_state import record_aion_private_active
 from ai_providers import stream_ai, CLI_STATUS_PREFIX, with_current_device_context, model_chat_idle_timeout
@@ -138,7 +138,7 @@ _SYSTEM_MSG_CONTEXT_KEYWORDS = ('查看了监控', '搜索了', '点歌', '点�
 from context_builder import (
     fetch_merged_timeline, render_merged_timeline, with_family_dynamics, build_health_summary,
     build_ability_block, WISH_CMD_PATTERN, _build_recall_query, strip_tool_commands,
-    BAND_VIBRATE_CMD_PATTERN,
+    BAND_VIBRATE_CMD_PATTERN, collect_user_reference_images,
 )
 from music import search_songs, get_audio_url
 from schedule import (
@@ -228,6 +228,7 @@ async def _insert_private_ability_block(
         profile_query=next((m.get('content', '') for m in reversed(history)
                             if m.get('role') == 'user' and m.get('_timeline_source') != 'peer_dm'), ''),
         include_kitchen=True,
+        include_web_cards=True,
     )
     if ability_block:
         history.insert(cap_idx + inject_offset, {"role": "user", "content": ability_block})
@@ -699,8 +700,16 @@ def _dedupe_attachments(items: list) -> list:
     return out
 
 
-async def _with_link_previews(content: str, attachments: list | None) -> list:
+async def _with_link_previews(content: str, attachments: list | None, *, resolve_xhs: bool = False) -> list:
     att_list = _dedupe_attachments(list(attachments or []))
+    if resolve_xhs:
+        try:
+            import xhs_lite
+            xhs_cards = await xhs_lite.build_xhs_share_attachments(content, att_list, shared_by="user")
+            if xhs_cards:
+                att_list = _dedupe_attachments(att_list + xhs_cards)
+        except Exception as exc:
+            print(f"[xhs_lite] private share resolve failed: {exc}")
     previews = await build_link_preview_attachments(content, att_list)
     return _dedupe_attachments(att_list + previews)
 
@@ -1461,8 +1470,9 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
     # ── 合并私聊 + 群聊消息为统一时间线 ──
     merged = await fetch_merged_timeline("aion", body.context_limit, conv_id=conv_id)
     history = render_merged_timeline(await with_family_dynamics(merged), "aion")
+    user_ref_images = collect_user_reference_images(history)
 
-    # 图片保留最近两轮用户上下文 + 语音消息处理
+    # 图片保留最近一轮用户上下文 + 语音消息处理
     _process_voice_attachments_in_history(history)
 
     actual_recent = [m for m in history if m["role"] in ("user", "assistant")
@@ -1783,7 +1793,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                         await manager.broadcast(mt_data)
                         if expect:
                             from routes.moments import _trigger_ai_replies
-                            spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author="aion"))
+                            spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author="aion"), background=True)
 
             memory_matches = MEMORY_CMD_PATTERN.findall(full_text)
             if memory_matches:
@@ -1891,13 +1901,13 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
                 await _q.put(cam_data)
                 await manager.broadcast({"type": "cam_check", "data": cam_data})
-                spawn_generation_task(_delayed_cam_check(conv_id, model_key))
+                spawn_generation_task(_delayed_cam_check(conv_id, model_key), background=True)
 
             if poi_matches:
                 poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
                 await _q.put(poi_data)
                 await manager.broadcast({"type": "poi_search", "data": poi_data})
-                spawn_generation_task(perform_poi_check(conv_id, model_key, poi_matches))
+                spawn_generation_task(perform_poi_check(conv_id, model_key, poi_matches), background=True)
 
             if web_search_matches or web_extract_matches:
                 web_data = {
@@ -1910,19 +1920,19 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 await _q.put(web_data)
                 await manager.broadcast({"type": "web_search", "data": web_data})
                 await _web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches))
+                spawn_generation_task(perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches), background=True)
 
             if activity_n > 0:
                 activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
                 await _q.put(activity_data)
                 await manager.broadcast({"type": "activity_check", "data": activity_data})
-                spawn_generation_task(perform_activity_check(conv_id, model_key, activity_n))
+                spawn_generation_task(perform_activity_check(conv_id, model_key, activity_n), background=True)
 
             if video_call_triggered:
                 vc_data = {'type': 'video_call_incoming', 'conv_id': conv_id, 'msg_id': ai_msg_id}
                 await _q.put(vc_data)
                 await _video_call_incoming_sys_msg(conv_id)
-                spawn_generation_task(_delayed_video_call(vc_data))
+                spawn_generation_task(_delayed_video_call(vc_data), background=True)
 
             if music_cards:
                 music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards}
@@ -1931,16 +1941,13 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 await _music_sys_msg(conv_id, music_cards)
 
             if image_gen_prompt:
-                ig_data = {'type': 'image_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id, 'is_selfie': image_gen_is_selfie}
-                await _q.put(ig_data)
-                await manager.broadcast({"type": "image_gen_start", "data": ig_data})
-                spawn_generation_task(_do_image_gen(conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie))
+                spawn_generation_task(_do_image_gen(conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie, user_references=user_ref_images), background=True)
 
             if song_gen_prompt:
                 sg_data = {'type': 'song_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id}
                 await _q.put(sg_data)
                 await manager.broadcast({"type": "song_gen_start", "data": sg_data})
-                spawn_generation_task(_do_song_gen(conv_id, ai_msg_id, song_gen_prompt))
+                spawn_generation_task(_do_song_gen(conv_id, ai_msg_id, song_gen_prompt), background=True)
 
             debug_data = {
                 "type": "debug",
@@ -1974,14 +1981,11 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
 
     spawn_generation_task(_bg_generate())
 
-    async def generate():
-        while True:
-            data = await _q.get()
-            if data.get("type") == "done":
-                break
-            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(generate(), media_type="text/event-stream")
+    return StreamingResponse(
+        stream_generation_queue(_q),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 # ── 发送消息 + AI 回复（SSE 流式） ────────────────
 @router.post("/api/conversations/{conv_id}/send")
@@ -2002,7 +2006,9 @@ async def send_message(conv_id: str, body: MsgCreate):
         body.content = user_msg["content"]
         duplicate_msg = None
     else:
-        user_atts = await _with_link_previews(body.content, body.attachments)
+        user_atts = await _with_link_previews(body.content, body.attachments, resolve_xhs=True)
+        import xhs_lite
+        saved_user_content = xhs_lite.strip_xhs_share_text(body.content, user_atts)
         if body.theater_session_id:
             user_atts.append({'type':'kitchen_excluded'})
         att_json = json.dumps(user_atts, ensure_ascii=False) if user_atts else "[]"
@@ -2042,7 +2048,7 @@ async def send_message(conv_id: str, body: MsgCreate):
             if not duplicate_msg:
                 await db.execute(
                     "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-                    (msg_id, conv_id, "user", body.content, now, att_json)
+                    (msg_id, conv_id, "user", saved_user_content, now, att_json)
                 )
                 await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
             await db.commit()
@@ -2054,7 +2060,7 @@ async def send_message(conv_id: str, body: MsgCreate):
         return _done_streaming_response()
 
     if not body.rps_event_id:
-        user_msg = {"id": msg_id, "conv_id": conv_id, "role": "user", "content": body.content,
+        user_msg = {"id": msg_id, "conv_id": conv_id, "role": "user", "content": saved_user_content,
                     "created_at": now, "attachments": user_atts}
         user_msg, _ = await attach_to_message('private', conv_id, user_msg, body.rps_round_id)
         user_atts = user_msg['attachments']
@@ -2096,8 +2102,9 @@ async def send_message(conv_id: str, body: MsgCreate):
     # ── 合并私聊 + 群聊消息为统一时间线 ──
     merged = await fetch_merged_timeline("aion", body.context_limit, conv_id=conv_id)
     history = render_merged_timeline(await with_family_dynamics(merged), "aion")
+    user_ref_images = collect_user_reference_images(history)
 
-    # 图片保留发图当轮和后续一轮用户上下文
+    # 图片保留最近一轮用户上下文
     # 语音消息处理：历史语音消息用转写文本替代音频文件，当前消息保留音频原件
     _process_voice_attachments_in_history(history)
 
@@ -2511,7 +2518,7 @@ async def send_message(conv_id: str, body: MsgCreate):
                         await manager.broadcast(mt_data)
                         if expect:
                             from routes.moments import _trigger_ai_replies
-                            spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author="aion"))
+                            spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author="aion"), background=True)
 
             # 检测 [MEMORY:xxx] 记忆录入指令
             memory_matches = MEMORY_CMD_PATTERN.findall(full_text)
@@ -2665,14 +2672,14 @@ async def send_message(conv_id: str, body: MsgCreate):
                 cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
                 await _q.put(cam_data)
                 await manager.broadcast({"type": "cam_check", "data": cam_data})
-                spawn_generation_task(_delayed_cam_check(conv_id, model_key))
+                spawn_generation_task(_delayed_cam_check(conv_id, model_key), background=True)
 
             # [POI_SEARCH] 搜索周边 → 携带结果自动追加一轮 Core 回复
             if poi_matches:
                 poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
                 await _q.put(poi_data)
                 await manager.broadcast({"type": "poi_search", "data": poi_data})
-                spawn_generation_task(perform_poi_check(conv_id, model_key, poi_matches))
+                spawn_generation_task(perform_poi_check(conv_id, model_key, poi_matches), background=True)
 
             if web_search_matches or web_extract_matches:
                 web_data = {
@@ -2685,21 +2692,21 @@ async def send_message(conv_id: str, body: MsgCreate):
                 await _q.put(web_data)
                 await manager.broadcast({"type": "web_search", "data": web_data})
                 await _web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches))
+                spawn_generation_task(perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches), background=True)
 
             # [查看动态:n] 查看设备活动摘要 → 携带摘要自动追加一轮 Core 回复
             if activity_n > 0:
                 activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
                 await _q.put(activity_data)
                 await manager.broadcast({"type": "activity_check", "data": activity_data})
-                spawn_generation_task(perform_activity_check(conv_id, model_key, activity_n))
+                spawn_generation_task(perform_activity_check(conv_id, model_key, activity_n), background=True)
 
             # [视频电话] 延迟 10 秒后定向推送到最后发消息的客户端
             if video_call_triggered:
                 vc_data = {'type': 'video_call_incoming', 'conv_id': conv_id, 'msg_id': ai_msg_id}
                 await _q.put(vc_data)
                 await _video_call_incoming_sys_msg(conv_id)
-                spawn_generation_task(_delayed_video_call(vc_data))
+                spawn_generation_task(_delayed_video_call(vc_data), background=True)
 
             # 推送音乐卡片
             if music_cards:
@@ -2709,16 +2716,13 @@ async def send_message(conv_id: str, body: MsgCreate):
                 await _music_sys_msg(conv_id, music_cards)
 
             if image_gen_prompt:
-                ig_data = {'type': 'image_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id, 'is_selfie': image_gen_is_selfie}
-                await _q.put(ig_data)
-                await manager.broadcast({"type": "image_gen_start", "data": ig_data})
-                spawn_generation_task(_do_image_gen(conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie))
+                spawn_generation_task(_do_image_gen(conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie, user_references=user_ref_images), background=True)
 
             if song_gen_prompt:
                 sg_data = {'type': 'song_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id}
                 await _q.put(sg_data)
                 await manager.broadcast({"type": "song_gen_start", "data": sg_data})
-                spawn_generation_task(_do_song_gen(conv_id, ai_msg_id, song_gen_prompt))
+                spawn_generation_task(_do_song_gen(conv_id, ai_msg_id, song_gen_prompt), background=True)
 
             debug_data = {
                 "type": "debug",
@@ -2762,51 +2766,17 @@ async def send_message(conv_id: str, body: MsgCreate):
     finally:
         reply_round_id.reset(token)
 
-    async def generate():
-        """SSE 转发：从队列读取事件转发给客户端。客户端断开时生成器关闭，后台任务不受影响。"""
-        while True:
-            data = await _q.get()
-            if data.get("type") == "done":
-                break
-            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(generate(), media_type="text/event-stream")
+    return StreamingResponse(
+        stream_generation_queue(_q),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 # ── 异步生图任务 ─────────────────────────────────
-async def _do_image_gen(conv_id: str, trigger_msg_id: str, prompt: str, is_selfie: bool):
-    """按出场人物附带共享锚点，成功后作为图片消息保存并广播。"""
-    from image_gen import generate_chat_image, generated_image_attachment
-
-    try:
-        filename = await generate_chat_image(prompt, is_selfie=is_selfie)
-        if filename:
-            # 生成成功 → 创建新的 assistant 消息（仅含图片）
-            now = time.time()
-            img_msg_id = f"msg_{int(now*1000)}_img"
-            att_list = [generated_image_attachment(filename)]
-            att_json = json.dumps(att_list, ensure_ascii=False)
-            async with get_db() as db:
-                await db.execute(
-                    "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-                    (img_msg_id, conv_id, "assistant", "", now, att_json)
-                )
-                await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
-                await db.commit()
-            img_msg = {"id": img_msg_id, "conv_id": conv_id, "role": "assistant", "content": "", "created_at": now, "attachments": att_list}
-            await manager.broadcast({"type": "msg_created", "data": img_msg})
-            # 通知前端生图完成（移除占位）
-            await manager.broadcast({"type": "image_gen_done", "data": {"conv_id": conv_id, "trigger_msg_id": trigger_msg_id, "img_msg_id": img_msg_id}})
-            await export_conversation(conv_id)
-            print(f"[image_gen] 图片消息已创建: {img_msg_id}")
-        else:
-            # 生图失败 → 通知前端
-            await manager.broadcast({"type": "image_gen_failed", "data": {"conv_id": conv_id, "trigger_msg_id": trigger_msg_id}})
-            print("[image_gen] 生图失败，已通知前端")
-    except Exception as e:
-        print(f"[image_gen] 异步生图任务异常: {e}")
-        error = ('图片生成超时，这次没有收到图片，请稍后再试' if isinstance(e, TimeoutError)
-                 else str(e) if isinstance(e, ValueError) else '图片生成失败，请稍后重试')
-        await manager.broadcast({"type": "image_gen_failed", "data": {"conv_id": conv_id, "trigger_msg_id": trigger_msg_id, "error": error}})
+async def _do_image_gen(conv_id: str, trigger_msg_id: str, prompt: str, is_selfie: bool, user_references=None):
+    from chat_image_delivery import deliver_chat_image
+    if await deliver_chat_image(conv_id, prompt, is_selfie, user_references=user_references):
+        await export_conversation(conv_id)
 
 
 # ── 服务端延迟触发监控查看（不再依赖前端 API 调用） ─────
@@ -3670,8 +3640,9 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
     # ── 合并私聊 + 群聊消息为统一时间线 ──
     merged = await fetch_merged_timeline("aion", context_limit, conv_id=conv_id)
     history = render_merged_timeline(await with_family_dynamics(merged), "aion")
+    user_ref_images = collect_user_reference_images(history)
 
-    # 图片保留最近两轮用户上下文 + 语音消息处理（与 send_message 一致）
+    # 图片保留最近一轮用户上下文 + 语音消息处理（与 send_message 一致）
     last_user_idx = -1
     for i in range(len(history) - 1, -1, -1):
         if history[i]["role"] == "user":
@@ -4024,7 +3995,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                         await manager.broadcast(mt_data)
                         if expect:
                             from routes.moments import _trigger_ai_replies
-                            spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author="aion"))
+                            spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author="aion"), background=True)
 
             # 检测 [MEMORY:xxx] 记忆录入指令
             memory_matches = MEMORY_CMD_PATTERN.findall(full_text)
@@ -4130,14 +4101,14 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 cam_data = build_monitor_alert_data('监控查看', type='cam_check', conv_id=conv_id, model_key=model_key, msg_id=ai_msg_id)
                 await _q.put(cam_data)
                 await manager.broadcast({"type": "cam_check", "data": cam_data})
-                spawn_generation_task(_delayed_cam_check(conv_id, model_key))
+                spawn_generation_task(_delayed_cam_check(conv_id, model_key), background=True)
 
             # [POI_SEARCH] 搜索周边 → 携带结果自动追加一轮 Core 回复
             if poi_matches:
                 poi_data = {'type': 'poi_search', 'conv_id': conv_id, 'categories': poi_matches, 'msg_id': ai_msg_id}
                 await _q.put(poi_data)
                 await manager.broadcast({"type": "poi_search", "data": poi_data})
-                spawn_generation_task(perform_poi_check(conv_id, model_key, poi_matches))
+                spawn_generation_task(perform_poi_check(conv_id, model_key, poi_matches), background=True)
 
             if web_search_matches or web_extract_matches:
                 web_data = {
@@ -4150,21 +4121,21 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 await _q.put(web_data)
                 await manager.broadcast({"type": "web_search", "data": web_data})
                 await _web_search_sys_msg(conv_id, web_search_matches, web_extract_matches, after_msg_id=ai_msg_id)
-                spawn_generation_task(perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches))
+                spawn_generation_task(perform_web_search_check(conv_id, model_key, web_search_matches, web_extract_matches), background=True)
 
             # [查看动态:n] 查看设备活动摘要 → 携带摘要自动追加一轮 Core 回复
             if activity_n > 0:
                 activity_data = {'type': 'activity_check', 'conv_id': conv_id, 'n': activity_n, 'msg_id': ai_msg_id}
                 await _q.put(activity_data)
                 await manager.broadcast({"type": "activity_check", "data": activity_data})
-                spawn_generation_task(perform_activity_check(conv_id, model_key, activity_n))
+                spawn_generation_task(perform_activity_check(conv_id, model_key, activity_n), background=True)
 
             # [视频电话] 延迟 10 秒后定向推送到最后发消息的客户端
             if video_call_triggered:
                 vc_data = {'type': 'video_call_incoming', 'conv_id': conv_id, 'msg_id': ai_msg_id}
                 await _q.put(vc_data)
                 await _video_call_incoming_sys_msg(conv_id)
-                spawn_generation_task(_delayed_video_call(vc_data))
+                spawn_generation_task(_delayed_video_call(vc_data), background=True)
 
             # 推送音乐卡片
             if music_cards:
@@ -4174,16 +4145,13 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 await _music_sys_msg(conv_id, music_cards)
 
             if image_gen_prompt:
-                ig_data = {'type': 'image_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id, 'is_selfie': image_gen_is_selfie}
-                await _q.put(ig_data)
-                await manager.broadcast({"type": "image_gen_start", "data": ig_data})
-                spawn_generation_task(_do_image_gen(conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie))
+                spawn_generation_task(_do_image_gen(conv_id, ai_msg_id, image_gen_prompt, image_gen_is_selfie, user_references=user_ref_images), background=True)
 
             if song_gen_prompt:
                 sg_data = {'type': 'song_gen_start', 'conv_id': conv_id, 'msg_id': ai_msg_id}
                 await _q.put(sg_data)
                 await manager.broadcast({"type": "song_gen_start", "data": sg_data})
-                spawn_generation_task(_do_song_gen(conv_id, ai_msg_id, song_gen_prompt))
+                spawn_generation_task(_do_song_gen(conv_id, ai_msg_id, song_gen_prompt), background=True)
 
             debug_data = {
                 "type": "debug",
@@ -4217,12 +4185,8 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
 
     spawn_generation_task(_bg_generate())
 
-    async def generate():
-        """SSE 转发：从队列读取事件转发给客户端。客户端断开时生成器关闭，后台任务不受影响。"""
-        while True:
-            data = await _q.get()
-            if data.get("type") == "done":
-                break
-            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(generate(), media_type="text/event-stream")
+    return StreamingResponse(
+        stream_generation_queue(_q),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

@@ -18,6 +18,7 @@ public final class MiBandPreferences {
     public static final String KEY_FULL_ACTIVITY_SYNCED = "full_activity_synced_v1";
     public static final String KEY_RECONNECT_FAILURES = "reconnect_failures";
     public static final String KEY_NEXT_RECONNECT_AT = "next_reconnect_at";
+    public static final String KEY_DISCONNECTED_SINCE = "disconnected_since_ms";
     private static final Pattern CLOCK = Pattern.compile("^[0-2][0-9]:[0-5][0-9]$");
 
     private MiBandPreferences() {}

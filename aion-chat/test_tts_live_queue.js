@@ -12,7 +12,7 @@ test('remote TTS off stops queued speech and updates playback presence', () => {
     crTtsEnabled: true, crTtsAionVoice: 'a', crTtsConnorVoice: 'c',
     crTtsAcceptAfter: 0, crTtsPlaybackActiveAt: 0,
     chatroomModel: 'a', chatroomConnorModel: 'c', chatroomReplyOrder: 'random', currentRoom: null,
-    applyChatroomNames() {}, crApplyAmbientVoiceConfig() {}, updateHeaderActions() {}, renderRoomList() {},
+    applyChatroomNames() {}, crApplyRandomModelConfig() {}, crApplyAmbientVoiceConfig() {}, updateHeaderActions() {}, renderRoomList() {},
     document: {getElementById: () => ({classList: {contains: () => false}})},
     crStopTTS: () => calls.push('stop'), crSendTTSState: () => calls.push('sync'),
   });
@@ -260,4 +260,388 @@ test('expressive buttons toggle off and switch immediately on both chat surfaces
     voice.play(second);
     assert.equal(queued.length, 4, 'completed audio can be replayed');
   }
+});
+
+function createFakeTimers() {
+  let nextId = 1;
+  const tasks = new Map();
+  return {
+    tasks,
+    setTimeout(fn, delay) {
+      const id = nextId++;
+      tasks.set(id, { id, fn, delay });
+      return id;
+    },
+    clearTimeout(id) {
+      tasks.delete(id);
+    },
+    runAllMatching(minDelay = 0) {
+      for (const task of Array.from(tasks.values())) {
+        if (task.delay >= minDelay && tasks.has(task.id)) {
+          tasks.delete(task.id);
+          task.fn();
+        }
+      }
+    },
+  };
+}
+
+test('missing segment or tts_done times out after 60s and unblocks next message', async () => {
+  for (const room of [false, true]) {
+    const timers = createFakeTimers();
+    const played = [];
+    const suppressed = new Set();
+    const audio = {
+      paused: true,
+      ended: false,
+      src: '',
+      beginSpeech() { this.held = true; },
+      endSpeech() { this.held = false; },
+      play() {
+        this.paused = false;
+        played.push(this.src);
+        this.onplaying?.();
+        return Promise.resolve();
+      },
+      pause() { this.paused = true; },
+    };
+    const context = vm.createContext({
+      setTimeout: timers.setTimeout,
+      clearTimeout: timers.clearTimeout,
+      ttsEnabled: true, ttsPlaying: false, ttsChunkQueues: {}, ttsPlayOrder: [],
+      ttsAudio: audio, ttsManualStop: false, ttsSuppressedMsgIds: suppressed,
+      ttsAcceptAfter: 0, _clientId: 'phone', voiceInCall: false, window: {},
+      shouldAcceptTTSMsg: id => !suppressed.has(id),
+      suppressTTSMsg: id => suppressed.add(id),
+      clearTTSResumeTimer() {},
+      _notifyVoiceCallPrivateTTSStart() {}, _notifyVoiceCallPrivateTTSEnd() {},
+      crCreateHiddenAudio: () => audio, crGetParentAudio: () => null,
+      crSuppressedTTSMsgIds: suppressed,
+      crSuppressTTSMsg: id => suppressed.add(id),
+      crAmbientPauseForTts() {}, crAmbientResumeAfterTts() {},
+      crNotifyVoiceCallTTSStart() {}, crNotifyVoiceCallTTSChunkEnd() {}, crNotifyVoiceCallTTSEnd() {},
+    });
+    const source = fs.readFileSync(path.join(__dirname, 'static', room ? 'chatroom.js' : 'chat.js'), 'utf8');
+    const start = source.indexOf(room ? 'const _ttsEngine = (function()' : 'function enqueueTTSChunk(');
+    const end = source.indexOf(room ? 'let crTtsAudio' : '// 重听 TTS 音频', start);
+    vm.runInContext(source.slice(start, end), context);
+
+    const enqueue = room
+      ? (...args) => vm.runInContext('_ttsEngine', context).enqueue(...args)
+      : (...args) => context.enqueueTTSChunk(...args);
+
+    // Head message has seq=0 played, but never receives seq=1 or tts_done.
+    enqueue('stuck-msg', 0, '/stuck-0');
+    audio.onended();
+    enqueue('next-msg', 0, '/next-0');
+    assert.deepEqual(played, ['/stuck-0'], room ? 'room waits on head' : 'private waits on head');
+    const waitTimers = Array.from(timers.tasks.values());
+    assert.equal(waitTimers.length, 1);
+    assert.equal(waitTimers[0].delay, 60000);
+
+    // Another message arriving behind must not reset the existing 60s timer.
+    enqueue('third-msg', 0, '/third-0');
+    assert.equal(timers.tasks.size, 1);
+    assert.equal(Array.from(timers.tasks.values())[0].id, waitTimers[0].id);
+
+    timers.runAllMatching(60000);
+    await Promise.resolve();
+    assert.deepEqual(played, ['/stuck-0', '/next-0']);
+    assert.ok(suppressed.has('stuck-msg'));
+  }
+});
+
+test('stalled playback start times out after 60s and advances to next message', async () => {
+  for (const room of [false, true]) {
+    const timers = createFakeTimers();
+    const played = [];
+    const suppressed = new Set();
+    let failFirst = true;
+    const audio = {
+      paused: true,
+      ended: false,
+      src: '',
+      beginSpeech() { this.held = true; },
+      endSpeech() { this.held = false; },
+      play() {
+        played.push(this.src);
+        if (failFirst) {
+          failFirst = false;
+          return Promise.reject(new Error('stalled'));
+        }
+        this.paused = false;
+        this.onplaying?.();
+        return Promise.resolve();
+      },
+      pause() { this.paused = true; },
+    };
+    const context = vm.createContext({
+      setTimeout: timers.setTimeout,
+      clearTimeout: timers.clearTimeout,
+      ttsEnabled: true, ttsPlaying: false, ttsChunkQueues: {}, ttsPlayOrder: [],
+      ttsAudio: audio, ttsManualStop: false, ttsSuppressedMsgIds: suppressed,
+      ttsAcceptAfter: 0, _clientId: 'phone', voiceInCall: false, window: {},
+      shouldAcceptTTSMsg: id => !suppressed.has(id),
+      suppressTTSMsg: id => suppressed.add(id),
+      clearTTSResumeTimer() {},
+      scheduleTTSResume() {},
+      _notifyVoiceCallPrivateTTSStart() {}, _notifyVoiceCallPrivateTTSEnd() {},
+      crCreateHiddenAudio: () => audio, crGetParentAudio: () => null,
+      crSuppressedTTSMsgIds: suppressed,
+      crSuppressTTSMsg: id => suppressed.add(id),
+      crReportAudioPlayFailure() {},
+      crAmbientPauseForTts() {}, crAmbientResumeAfterTts() {},
+      crNotifyVoiceCallTTSStart() {}, crNotifyVoiceCallTTSChunkEnd() {}, crNotifyVoiceCallTTSEnd() {},
+    });
+    const source = fs.readFileSync(path.join(__dirname, 'static', room ? 'chatroom.js' : 'chat.js'), 'utf8');
+    const start = source.indexOf(room ? 'const _ttsEngine = (function()' : 'function enqueueTTSChunk(');
+    const end = source.indexOf(room ? 'let crTtsAudio' : '// 重听 TTS 音频', start);
+    vm.runInContext(source.slice(start, end), context);
+
+    const enqueue = room
+      ? (...args) => vm.runInContext('_ttsEngine', context).enqueue(...args)
+      : (...args) => context.enqueueTTSChunk(...args);
+
+    enqueue('bad-play', 0, '/bad-0');
+    enqueue('good-play', 0, '/good-0');
+    await Promise.resolve();
+    assert.deepEqual(played, ['/bad-0']);
+    timers.runAllMatching(60000);
+    await Promise.resolve();
+    assert.deepEqual(played, ['/bad-0', '/good-0']);
+    assert.ok(suppressed.has('bad-play'));
+  }
+});
+
+test('brief minimize keeps active TTS playing while long background discards stale queue', async () => {
+  for (const room of [false, true]) {
+    const source = fs.readFileSync(path.join(__dirname, 'static', room ? 'chatroom.js' : 'chat.js'), 'utf8');
+    const sliceStart = source.indexOf(room ? 'const _ttsEngine = (function()' : 'function enqueueTTSChunk(');
+    const sliceEnd = source.indexOf(room ? 'let crTtsAudio' : '// 重听 TTS 音频', sliceStart);
+    const fgStart = source.indexOf('window.onAionAppForegroundChanged =');
+    const fgEnd = source.indexOf(room ? '\nfunction crCurrentTTSVoice(' : '\ndocument.addEventListener(\'visibilitychange\'', fgStart);
+
+    // 1) Brief minimize / app-switch (< 60s): s0 and s1 keep playing seamlessly, and wedged head without tts_done does not block later messages.
+    {
+      let nowMs = 100000;
+      let stoppedNative = 0;
+      let pausedAudio = 0;
+      let foreground = true;
+      const played = [];
+      const suppressed = new Set();
+      const audio = {
+        paused: true,
+        ended: false,
+        src: '',
+        beginSpeech() { this.held = true; },
+        endSpeech() { this.held = false; },
+        play() {
+          this.paused = false;
+          played.push(this.src);
+          this.onplaying?.();
+          return Promise.resolve();
+        },
+        pause() { this.paused = true; pausedAudio++; },
+      };
+      const context = vm.createContext({
+        Date: { now: () => nowMs },
+        window: { AionTtsAudio: { isForeground: () => foreground, stopAutoPlayback: () => { stoppedNative++; } } },
+        document: { hidden: false },
+        _aionAppForeground: true,
+        crAppForeground: true,
+        ttsEnabled: true, ttsPlaying: false, ttsChunkQueues: {}, ttsPlayOrder: [],
+        ttsAudio: audio, ttsManualStop: false, ttsSuppressedMsgIds: suppressed,
+        ttsAcceptAfter: 0, _clientId: 'phone', voiceInCall: false,
+        crTtsAcceptAfter: 0,
+        persistentSubPageFrames: new Map(),
+        activeSubPageFrame: null,
+        shouldAcceptTTSMsg: id => !suppressed.has(id),
+        suppressTTSMsg: id => suppressed.add(id),
+        clearTTSResumeTimer() {},
+        reportPhoneHomePage() {},
+        _sendTTSState() {},
+        notifySubPageLifecycle() {},
+        _notifyVoiceCallPrivateTTSStart() {}, _notifyVoiceCallPrivateTTSEnd() {},
+        crCreateHiddenAudio: () => audio, crGetParentAudio: () => null,
+        crSuppressedTTSMsgIds: suppressed,
+        crSuppressTTSMsg: id => suppressed.add(id),
+        crAmbientPauseForTts() {}, crAmbientResumeAfterTts() {},
+        crNotifyVoiceCallTTSStart() {}, crNotifyVoiceCallTTSChunkEnd() {}, crNotifyVoiceCallTTSEnd() {},
+        crSendTTSState() {}, crAmbientSyncRunning: () => Promise.resolve(),
+      });
+      vm.runInContext(source.slice(sliceStart, sliceEnd) + '\n' + source.slice(fgStart, fgEnd), context);
+
+      const enqueue = room
+        ? (...args) => vm.runInContext('_ttsEngine', context).enqueue(...args)
+        : (...args) => context.enqueueTTSChunk(...args);
+
+      enqueue('m1', 0, '/m1-s0');
+      enqueue('m1', 1, '/m1-s1');
+      assert.deepEqual(played, ['/m1-s0']);
+
+      // Minimize app while s0 is playing and s1 is queued; switch to another app for 10s.
+      foreground = false;
+      context.window.onAionAppForegroundChanged(false);
+      assert.equal(pausedAudio, 0, 'backgrounding must not pause active speech');
+      assert.equal(stoppedNative, 0, 'backgrounding must not stop native service');
+
+      nowMs += 10000;
+      audio.onended();
+      await Promise.resolve();
+      assert.deepEqual(played, ['/m1-s0', '/m1-s1'], 'queued s1 still plays during brief minimize');
+
+      // Return after 15s (< 60s): active playback continues undisturbed, and m1 won't wedge later messages.
+      nowMs += 5000;
+      foreground = true;
+      context.window.onAionAppForegroundChanged(true);
+      assert.equal(pausedAudio, 0, 'returning quickly must not cut off active speech');
+      assert.equal(stoppedNative, 0, 'returning quickly must not kill native audio');
+      audio.onended();
+      await Promise.resolve();
+
+      enqueue('m2', 0, '/m2-s0');
+      assert.deepEqual(played, ['/m1-s0', '/m1-s1', '/m2-s0'], 'm1 without tts_done must not block m2');
+    }
+
+    // 2) Long background (>= 60s): stale unplayed queue is discarded instead of catch-up replaying.
+    {
+      let nowMs = 200000;
+      let foreground = true;
+      const played = [];
+      const suppressed = new Set();
+      const audio = {
+        paused: true,
+        ended: false,
+        src: '',
+        beginSpeech() { this.held = true; },
+        endSpeech() { this.held = false; },
+        play() {
+          this.paused = false;
+          played.push(this.src);
+          this.onplaying?.();
+          return Promise.resolve();
+        },
+        pause() { this.paused = true; },
+      };
+      const context = vm.createContext({
+        Date: { now: () => nowMs },
+        window: { AionTtsAudio: { isForeground: () => foreground, stopAutoPlayback() {} } },
+        document: { hidden: false },
+        _aionAppForeground: true,
+        crAppForeground: true,
+        ttsEnabled: true, ttsPlaying: false, ttsChunkQueues: {}, ttsPlayOrder: [],
+        ttsAudio: audio, ttsManualStop: false, ttsSuppressedMsgIds: suppressed,
+        ttsAcceptAfter: 0, _clientId: 'phone', voiceInCall: false,
+        crTtsAcceptAfter: 0,
+        persistentSubPageFrames: new Map(),
+        activeSubPageFrame: null,
+        shouldAcceptTTSMsg: id => !suppressed.has(id),
+        suppressTTSMsg: id => suppressed.add(id),
+        clearTTSResumeTimer() {},
+        reportPhoneHomePage() {},
+        _sendTTSState() {},
+        notifySubPageLifecycle() {},
+        _notifyVoiceCallPrivateTTSStart() {}, _notifyVoiceCallPrivateTTSEnd() {},
+        crCreateHiddenAudio: () => audio, crGetParentAudio: () => null,
+        crSuppressedTTSMsgIds: suppressed,
+        crSuppressTTSMsg: id => suppressed.add(id),
+        crAmbientPauseForTts() {}, crAmbientResumeAfterTts() {},
+        crNotifyVoiceCallTTSStart() {}, crNotifyVoiceCallTTSChunkEnd() {}, crNotifyVoiceCallTTSEnd() {},
+        crSendTTSState() {}, crAmbientSyncRunning: () => Promise.resolve(),
+      });
+      vm.runInContext(source.slice(sliceStart, sliceEnd) + '\n' + source.slice(fgStart, fgEnd), context);
+
+      const enqueue = room
+        ? (...args) => vm.runInContext('_ttsEngine', context).enqueue(...args)
+        : (...args) => context.enqueueTTSChunk(...args);
+
+      enqueue('stale-msg', 0, '/stale-0');
+      enqueue('stale-msg', 1, '/stale-1');
+      assert.deepEqual(played, ['/stale-0']);
+
+      foreground = false;
+      context.window.onAionAppForegroundChanged(false);
+      nowMs += 61000;
+      foreground = true;
+      context.window.onAionAppForegroundChanged(true);
+
+      // Even if a postponed onended fires right after WebView wakes up, stale-1 must NOT replay.
+      audio.onended();
+      await Promise.resolve();
+      assert.deepEqual(played, ['/stale-0'], 'stale queued chunks must not replay after >= 60s background');
+      assert.ok(suppressed.has('stale-msg'));
+    }
+  }
+});
+
+test('clicking kitchen card links opens subpage instead of unloading chat TTS', async () => {
+  const source = fs.readFileSync(path.join(__dirname, 'static/kitchen-cards.js'), 'utf8');
+
+  function mountKitchenCards(win) {
+    let clickHandler = null;
+    const context = vm.createContext({
+      window: win,
+      document: {
+        readyState: 'loading',
+        addEventListener(type, fn) { if (type === 'click') clickHandler = fn; },
+      },
+    });
+    win.addEventListener = () => {};
+    vm.runInContext(source, context);
+    return clickHandler;
+  }
+
+  function makeClickEvent(selectorMatch, href, overrides = {}) {
+    const link = { getAttribute: name => (name === 'href' ? href : null) };
+    const event = {
+      defaultPrevented: false,
+      button: 0,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      prevented: false,
+      stopped: false,
+      target: { closest: selector => (selector === selectorMatch ? link : null) },
+      preventDefault() { this.prevented = true; },
+      stopPropagation() { this.stopped = true; },
+      ...overrides,
+    };
+    return event;
+  }
+
+  // Private chat shell: routes directly through window.openSubPage
+  const openedPrivate = [];
+  const privateWin = { openSubPage: url => openedPrivate.push(url) };
+  privateWin.parent = privateWin;
+  const privateClick = mountKitchenCards(privateWin);
+  const updatedEvent = makeClickEvent('a.kc-updated[href], a.kc-link[href]', '/kitchen');
+  await privateClick(updatedEvent);
+  assert.deepEqual(openedPrivate, ['/kitchen']);
+  assert.equal(updatedEvent.prevented, true);
+  assert.equal(updatedEvent.stopped, true);
+
+  // Modifier click keeps browser default (e.g. open in new tab)
+  const modEvent = makeClickEvent('a.kc-updated[href], a.kc-link[href]', '/kitchen', { ctrlKey: true });
+  await privateClick(modEvent);
+  assert.equal(modEvent.prevented, false);
+  assert.deepEqual(openedPrivate, ['/kitchen']);
+
+  // Embedded chatroom iframe: routes through window.parent.openSubPage
+  const openedParent = [];
+  const parentWin = { openSubPage: url => openedParent.push(url) };
+  const childWin = { parent: parentWin };
+  const childClick = mountKitchenCards(childWin);
+  const linkEvent = makeClickEvent('a.kc-updated[href], a.kc-link[href]', '/kitchen');
+  await childClick(linkEvent);
+  assert.deepEqual(openedParent, ['/kitchen']);
+  assert.equal(linkEvent.prevented, true);
+
+  // Standalone tab without subpage shell keeps normal link navigation
+  const standaloneWin = {};
+  standaloneWin.parent = standaloneWin;
+  const standaloneClick = mountKitchenCards(standaloneWin);
+  const plainEvent = makeClickEvent('a.kc-updated[href], a.kc-link[href]', '/kitchen');
+  await standaloneClick(plainEvent);
+  assert.equal(plainEvent.prevented, false);
 });

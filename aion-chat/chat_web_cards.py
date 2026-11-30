@@ -205,9 +205,8 @@ async def chat_stream(messages, generate, *, actor, scope, parent_id, query, que
     enabled = is_capability_enabled('web_cards')
     if enabled:
         extra = await revision_context(scope, parent_id, query, actor)
-        messages = [{'role':'system','content':PROMPT}, *messages]
         if extra:
-            messages.append({'role':'user','content':extra})
+            messages = [*messages, {'role':'user','content':extra}]
     attachments = []
     async def on_open(order):
         await queue.put({'type': 'cli_status' if scope == 'private' else actor + '_status',

@@ -55,6 +55,7 @@ dialog::backdrop { background:rgba(8,12,26,.76); }
 .photo-card.selected .selection-mark { background:var(--accent); }
 .photo-card.selected .photo-image::after { content:''; position:absolute; inset:0; border:3px solid var(--accent); pointer-events:none; }
 .selection-bar { flex-shrink:0; display:flex; align-items:center; justify-content:space-between; gap:16px; padding:12px max(16px,calc((100vw - 1212px)/2)) max(12px,env(safe-area-inset-bottom)); background:var(--surface); border-top:1px solid var(--border); box-shadow:0 -4px 20px #0001; font-size:14px; }
+.selection-actions { display:flex; align-items:center; gap:8px; flex-shrink:0; }
 #selectButton { flex-shrink:0; }
 .load-more { display:block; margin:24px auto; }
 .storage-note { text-align:center; color:var(--text3); font-size:11px; margin-top:24px; }
@@ -100,7 +101,7 @@ dialog.photo-dialog {
 .small-dialog p { font-size:13px; line-height:1.8; color:var(--text2); margin:12px 0 20px; }
 .small-dialog label { margin-top:20px; }
 .small-dialog .hint { font-size:11px; }
-.small-dialog #detailMessage:empty { display:none; }
+.small-dialog #detailMessage:empty,.small-dialog #batchDeleteMessage:empty { display:none; }
 .prompt-section { margin-top:22px; padding-top:18px; border-top:1px solid var(--border); }
 .prompt-section h3 { margin:0 0 10px; font-size:13px; font-weight:500; color:var(--text2); }
 .prompt-section pre { margin:0; max-height:32dvh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-size:13px; line-height:1.8; color:var(--text); user-select:text; -webkit-user-select:text; }

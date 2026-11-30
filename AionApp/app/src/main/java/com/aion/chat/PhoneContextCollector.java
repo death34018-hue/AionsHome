@@ -7,12 +7,16 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 
 import org.json.JSONObject;
 
 /** Screen-aware, low-rate sensor owner. Network delivery is delegated to the push service. */
 public final class PhoneContextCollector implements SensorEventListener {
     public interface Sink { void onSnapshot(JSONObject snapshot); }
+
+    private static final String TAG = "PhoneContextCollector";
+    public static final int TYPE_REAR_LIGHT = 66606;
 
     private static final int SAMPLE_US = 150_000;
     private static final int BATCH_US = 1_000_000;
@@ -27,13 +31,22 @@ public final class PhoneContextCollector implements SensorEventListener {
     private final Sensor accelerometer;
     private final Sensor linearAcceleration;
     private final Sensor lightSensor;
+    private final Sensor rearLightSensor;
     private final Sensor proximitySensor;
     private final float[] gravityEstimate = new float[3];
     private boolean running;
     private boolean closed;
     private boolean uploadPending;
+    private boolean rearLightLoggedOnce;
 
     private final Runnable emitRunnable = this::emitNow;
+    private final Runnable lightSettleRunnable = () -> {
+        if (closed) return;
+        long now = System.currentTimeMillis();
+        if (classifier.flushPendingLight(now) || classifier.shouldEmit(now)) {
+            scheduleEmit(0L);
+        }
+    };
 
     private void emitNow() {
         uploadPending = false;
@@ -59,11 +72,29 @@ public final class PhoneContextCollector implements SensorEventListener {
         accelerometer = sensor(Sensor.TYPE_ACCELEROMETER);
         linearAcceleration = sensor(Sensor.TYPE_LINEAR_ACCELERATION);
         lightSensor = sensor(Sensor.TYPE_LIGHT);
+        rearLightSensor = findRearLightSensor();
         proximitySensor = sensor(Sensor.TYPE_PROXIMITY);
     }
 
     private Sensor sensor(int type) {
         return sensors == null ? null : sensors.getDefaultSensor(type);
+    }
+
+    private Sensor findRearLightSensor() {
+        if (sensors == null) return null;
+        try {
+            Sensor direct = sensors.getDefaultSensor(TYPE_REAR_LIGHT);
+            if (direct != null) return direct;
+            for (Sensor candidate : sensors.getSensorList(Sensor.TYPE_ALL)) {
+                String st = candidate.getStringType();
+                if (st != null && st.toLowerCase().contains("rear_light")) {
+                    return candidate;
+                }
+            }
+        } catch (Throwable error) {
+            Log.d(TAG, "rear light lookup skipped: " + error.getMessage());
+        }
+        return null;
     }
 
     public void startForScreenOn() {
@@ -74,6 +105,7 @@ public final class PhoneContextCollector implements SensorEventListener {
             register(gravitySensor != null ? gravitySensor : accelerometer);
             if (linearAcceleration != null) register(linearAcceleration);
             register(lightSensor);
+            registerRearLight();
             register(proximitySensor);
             handler.removeCallbacks(heartbeatRunnable);
             handler.postDelayed(heartbeatRunnable, HEARTBEAT_MS);
@@ -81,8 +113,22 @@ public final class PhoneContextCollector implements SensorEventListener {
         scheduleEmit(COALESCE_MS);
     }
 
+    private void registerRearLight() {
+        if (rearLightSensor == null || sensors == null) {
+            Log.i(TAG, "rear_light sensor not present");
+            return;
+        }
+        try {
+            boolean ok = sensors.registerListener(this, rearLightSensor, SAMPLE_US, BATCH_US);
+            Log.i(TAG, "rear_light register=" + ok + " type=" + rearLightSensor.getType());
+        } catch (Throwable error) {
+            Log.w(TAG, "rear_light register failed: " + error.getMessage());
+        }
+    }
+
     public void onScreenOff() {
         classifier.updateScreen(false, System.currentTimeMillis());
+        handler.removeCallbacks(lightSettleRunnable);
         scheduleEmit(0L);
         handler.postDelayed(this::stopContinuousMotion, 5_000L);
     }
@@ -92,6 +138,7 @@ public final class PhoneContextCollector implements SensorEventListener {
         sensors.unregisterListener(this);
         running = false;
         handler.removeCallbacks(heartbeatRunnable);
+        handler.removeCallbacks(lightSettleRunnable);
     }
 
     public void setForegroundApp(String packageName) {
@@ -107,6 +154,14 @@ public final class PhoneContextCollector implements SensorEventListener {
         if (closed || uploadPending) return;
         uploadPending = true;
         handler.postDelayed(emitRunnable, delayMs);
+    }
+
+    private void scheduleLightSettleIfNeeded(long now) {
+        long remaining = classifier.pendingLightRemainingMs(now);
+        handler.removeCallbacks(lightSettleRunnable);
+        if (remaining >= 0L) {
+            handler.postDelayed(lightSettleRunnable, remaining + 50L);
+        }
     }
 
     @Override public void onSensorChanged(SensorEvent event) {
@@ -125,9 +180,17 @@ public final class PhoneContextCollector implements SensorEventListener {
                         event.values[1] - gravityEstimate[1],
                         event.values[2] - gravityEstimate[2]), now);
             }
-        } else if (type == Sensor.TYPE_LIGHT) {
+        } else if (type == Sensor.TYPE_LIGHT && event.values.length >= 1) {
             classifier.updateLight(event.values[0], now);
-        } else if (type == Sensor.TYPE_PROXIMITY) {
+            scheduleLightSettleIfNeeded(now);
+        } else if (rearLightSensor != null && type == rearLightSensor.getType() && event.values.length >= 1) {
+            if (!rearLightLoggedOnce) {
+                rearLightLoggedOnce = true;
+                Log.i(TAG, "rear_light first reading lux=" + event.values[0]);
+            }
+            classifier.updateRearLight(event.values[0], now);
+            scheduleLightSettleIfNeeded(now);
+        } else if (type == Sensor.TYPE_PROXIMITY && event.values.length >= 1) {
             classifier.updateProximity(event.values[0], event.sensor.getMaximumRange(), now);
         }
         if (classifier.shouldEmit(now)) scheduleEmit(COALESCE_MS);

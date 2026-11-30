@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>相册</title>
   <link rel="icon" href="/public/album-icon.png" type="image/png">
-  <link rel="stylesheet" href="/static/album.css">
+  <link rel="stylesheet" href="/static/album.css?v=20261124-delete">
   <link rel="stylesheet" href="/static/theme.css">
 <link rel="stylesheet" href="/static/image-viewer.css?v=20261024">
 <script src="/static/image-viewer.js?v=20261024"></script>
@@ -41,13 +41,16 @@
       <button id="emptyUploadButton" type="button">上传第一张照片</button>
     </div>
     <button id="loadMoreButton" class="load-more" type="button" hidden>查看更多照片</button>
-    <p class="storage-note">原图独立保存在本机 · 移出相册不删除文件</p>
+    <p class="storage-note">原图独立保存在本机 · 删除照片会同步删除本机文件</p>
     </div>
   </main>
 
   <div id="selectionBar" class="selection-bar" hidden>
     <span id="selectionCount" role="status" aria-live="polite">已选 0 张</span>
-    <button id="moveButton" class="primary" type="button" disabled>移动到…</button>
+    <div class="selection-actions">
+      <button id="moveButton" class="primary" type="button" disabled>移动到…</button>
+      <button id="batchDeleteButton" class="danger" type="button" disabled>删除</button>
+    </div>
   </div>
   <dialog id="moveDialog" class="small-dialog" aria-labelledby="moveHeading">
     <form id="moveForm">
@@ -57,6 +60,15 @@
       <p class="hint">只修改分类，原图、日期、标题和生成提示词都会保留。</p>
       <p id="moveMessage" role="status" aria-live="polite"></p>
       <div class="dialog-actions"><button id="cancelMoveButton" type="button">取消</button><button id="confirmMoveButton" class="primary" type="submit">确认移动</button></div>
+    </form>
+  </dialog>
+  <dialog id="batchDeleteDialog" class="small-dialog" aria-labelledby="batchDeleteHeading">
+    <form id="batchDeleteForm">
+      <h2 id="batchDeleteHeading">彻底删除选中照片？</h2>
+      <p id="batchDeleteSummary"></p>
+      <p class="hint">将同步删除这些照片的本机原图和缩略图文件，无法恢复。如果聊天记录或礼物引用过它们，也会无法加载。</p>
+      <p id="batchDeleteMessage" role="status" aria-live="polite"></p>
+      <div class="dialog-actions"><button id="cancelBatchDeleteButton" type="button">取消</button><button id="confirmBatchDeleteButton" class="danger" type="submit">确认删除</button></div>
     </form>
   </dialog>
   <dialog id="photoDialog" class="photo-dialog" aria-label="照片大图" aria-describedby="viewerHelp">
@@ -69,7 +81,7 @@
         <button id="nextButton" class="photo-nav next" type="button" aria-label="下一张">›</button>
         <div class="viewer-bottom">
           <p id="viewerMessage" role="status"></p>
-          <div class="viewer-actions"><button id="favoriteButton" type="button" aria-label="收藏照片" aria-pressed="false">♡</button><button id="detailsButton" type="button">详情</button><a id="downloadLink">下载</a><button id="removeButton" type="button">移出相册</button></div>
+          <div class="viewer-actions"><button id="favoriteButton" type="button" aria-label="收藏照片" aria-pressed="false">♡</button><button id="detailsButton" type="button">详情</button><a id="downloadLink">下载</a><button id="removeButton" type="button">删除</button></div>
         </div>
       </div>
     </section>
@@ -104,10 +116,10 @@
     </form>
   </dialog>
   <dialog id="removeDialog" class="small-dialog" aria-labelledby="removeHeading">
-    <h2 id="removeHeading">移出相册？</h2><p>这张照片将不再出现在相册中。本机图片文件和聊天里的图片都会保留，也不会自动重新入册。</p>
-    <div class="dialog-actions"><button id="cancelRemoveButton" type="button">取消</button><button id="confirmRemoveButton" class="danger" type="button">确认移出</button></div>
+    <h2 id="removeHeading">彻底删除这张照片？</h2><p>将从相册删除记录，并同步删除本机原图和缩略图文件，无法恢复。如果聊天记录或礼物引用过它，也会无法加载。</p>
+    <div class="dialog-actions"><button id="cancelRemoveButton" type="button">取消</button><button id="confirmRemoveButton" class="danger" type="button">确认删除</button></div>
   </dialog>
   <script src="/static/theme.js"></script>
-  <script src="/static/album.js?v=20261024-images"></script>
+  <script src="/static/album.js?v=20261124-delete"></script>
 </body>
 </html>

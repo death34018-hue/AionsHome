@@ -543,6 +543,7 @@ async def build_capability_prompt_items(
     include_image_gen: bool = True,
     who: str = "aion",
     include_kitchen: bool = False,
+    include_web_cards: bool = False,
     excluded_capabilities: set[str] | None = None,
 ) -> list[str]:
     import toy_profiles
@@ -569,6 +570,10 @@ async def build_capability_prompt_items(
     if "compose_music" not in excluded_capabilities and is_capability_enabled("compose_music"):
         from compositions import COMPOSE_PROMPT
         abilities.append(COMPOSE_PROMPT)
+
+    if include_web_cards and "web_cards" not in excluded_capabilities and is_capability_enabled("web_cards"):
+        from chat_web_cards import PROMPT as WEB_CARD_PROMPT
+        abilities.append(WEB_CARD_PROMPT)
 
     if is_capability_enabled("cam_check"):
         abilities.append(

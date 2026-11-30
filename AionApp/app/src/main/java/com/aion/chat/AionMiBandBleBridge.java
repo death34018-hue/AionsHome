@@ -63,6 +63,7 @@ public final class AionMiBandBleBridge implements MiBandRuntime.Listener, MiBand
 
     @JavascriptInterface public void connect() { runtime.connectSaved(); }
     @JavascriptInterface public void manualReconnect() { runtime.manualReconnect(); }
+    @JavascriptInterface public void nudgeReconnect() { runtime.nudgeReconnectFromPage(); }
     @JavascriptInterface public void disconnect() { runtime.disconnect(); }
     @JavascriptInterface public void syncNow() { runtime.syncNow(); }
 

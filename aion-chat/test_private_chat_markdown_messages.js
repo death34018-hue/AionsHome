@@ -126,6 +126,14 @@ test('private AI markdown renders without a bubble below one identity header', (
   assert.ok(html.indexOf('class="private-message-header"') < html.indexOf('class="private-ai-message-content'));
 });
 
+test('private AI renders bold labels ending in colon followed immediately by digits in lists', () => {
+  const html = loadPrivateMessageRenderer()({
+    id: 'private-ai-colon-digits', role: 'assistant', created_at: 1, attachments: [],
+    content: '- **12:00 ~ 12:30 第一顿：**35 ~ 45克蛋白质',
+  });
+  assert.match(html, /<li><strong>12:00 ~ 12:30 第一顿：<\/strong>35 ~ 45克蛋白质<\/li>/);
+});
+
 test('private user lines and heading become separate right-aligned bubbles below one header', () => {
   const html = loadPrivateMessageRenderer()({
     id: 'private-user-1', role: 'user', created_at: 1, attachments: [],

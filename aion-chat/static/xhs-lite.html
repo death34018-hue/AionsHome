@@ -25,17 +25,17 @@ body.sub-page {
 .wrap {
   width:min(1040px, 100%);
   margin:0 auto;
-  padding:18px 14px 34px;
+  padding:10px 10px 22px;
   display:flex;
   flex-direction:column;
 }
 .panel {
   border:1px solid var(--xhs-line);
-  border-radius:22px;
+  border-radius:16px;
   background:rgba(255,255,255,.76);
-  padding:16px;
-  margin-bottom:14px;
-  box-shadow:0 14px 36px rgba(140,72,49,.10);
+  padding:12px;
+  margin-bottom:10px;
+  box-shadow:0 10px 26px rgba(140,72,49,.09);
   backdrop-filter:blur(14px) saturate(1.2);
   -webkit-backdrop-filter:blur(14px) saturate(1.2);
 }
@@ -43,7 +43,7 @@ body.sub-page {
   order:0;
   display:grid;
   grid-template-columns:minmax(0, 1fr) auto;
-  gap:14px;
+  gap:8px;
   align-items:center;
   overflow:hidden;
   position:relative;
@@ -52,102 +52,103 @@ body.sub-page {
 .title-row,
 .section-head {
   display:flex;
-  align-items:flex-start;
+  align-items:center;
   justify-content:space-between;
-  gap:12px;
+  gap:8px;
 }
 h1 {
-  font-size:25px;
+  font-size:20px;
   line-height:1.18;
-  margin:0 0 7px;
+  margin:0 0 4px;
   letter-spacing:-.02em;
 }
 h2 {
-  font-size:17px;
-  line-height:1.3;
+  font-size:15px;
+  line-height:1.25;
   margin:0;
   color:var(--text);
 }
 .eyebrow {
-  margin:0 0 4px;
+  margin:0 0 2px;
   color:var(--xhs-accent);
-  font-size:12px;
+  font-size:11px;
   font-weight:800;
   letter-spacing:.08em;
 }
 .hint {
   color:var(--text3);
   font-size:12px;
-  line-height:1.6;
+  line-height:1.45;
 }
 .subtitle {
   max-width:720px;
   color:var(--text2);
-  font-size:13px;
-  line-height:1.65;
+  font-size:12px;
+  line-height:1.45;
 }
 .grid {
   display:grid;
   grid-template-columns:repeat(auto-fit,minmax(250px,1fr));
-  gap:12px;
+  gap:8px;
 }
 .compact-grid {
   display:grid;
-  grid-template-columns:repeat(auto-fit,minmax(180px,1fr));
-  gap:10px;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:8px;
 }
 .row {
   display:flex;
   align-items:center;
-  gap:8px;
+  gap:6px;
   flex-wrap:wrap;
 }
 label {
   display:block;
-  font-size:12px;
+  font-size:11px;
   color:var(--text3);
-  margin:7px 0 4px;
+  margin:5px 0 3px;
 }
 input,
 textarea,
 select {
   width:100%;
   border:1px solid var(--xhs-line);
-  border-radius:13px;
+  border-radius:10px;
   background:rgba(255,255,255,.72);
   color:var(--text);
-  padding:10px 11px;
+  padding:7px 9px;
   outline:none;
-  font-size:14px;
+  font-size:13px;
   transition:border-color .18s, box-shadow .18s, background .18s;
 }
 input:focus,
 textarea:focus,
 select:focus {
   border-color:rgba(255,107,127,.72);
-  box-shadow:0 0 0 4px rgba(255,107,127,.12);
+  box-shadow:0 0 0 3px rgba(255,107,127,.12);
   background:#fff;
 }
 textarea {
-  min-height:72px;
+  min-height:50px;
   resize:vertical;
   font-family:ui-monospace, SFMono-Regular, Consolas, monospace;
-  line-height:1.55;
+  line-height:1.45;
 }
 button {
   border:0;
   border-radius:999px;
   background:linear-gradient(135deg, var(--xhs-accent), var(--xhs-accent-2));
   color:white;
-  padding:9px 14px;
+  padding:7px 12px;
+  font-size:13px;
   font-weight:800;
   cursor:pointer;
-  box-shadow:0 8px 18px rgba(255,107,127,.20);
+  box-shadow:0 6px 14px rgba(255,107,127,.18);
   transition:transform .16s, opacity .16s, box-shadow .16s;
 }
 button:hover:not(:disabled) {
   transform:translateY(-1px);
-  box-shadow:0 10px 24px rgba(255,107,127,.26);
+  box-shadow:0 8px 18px rgba(255,107,127,.24);
 }
 button.secondary {
   background:rgba(125,125,125,.13);
@@ -161,7 +162,7 @@ button.ghost {
   border:1px solid var(--xhs-line);
 }
 button.small {
-  padding:7px 11px;
+  padding:5px 10px;
   font-size:12px;
 }
 button:disabled {
@@ -171,40 +172,80 @@ button:disabled {
 }
 .toggle-grid {
   display:grid;
-  grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
-  gap:10px;
-  margin-top:14px;
+  grid-template-columns:1fr;
+  gap:6px;
+  margin-top:8px;
 }
 .config-toggle-grid {
-  margin-top:10px;
+  margin-top:8px;
 }
 .action-layout {
   display:grid;
-  grid-template-columns:minmax(280px,.85fr) minmax(320px,1.15fr);
-  gap:12px;
-  margin-top:10px;
+  grid-template-columns:minmax(260px,.85fr) minmax(300px,1.15fr);
+  gap:8px;
+  margin-top:8px;
 }
 .action-panel textarea {
-  min-height:92px;
+  min-height:58px;
 }
 .panel-actions {
   display:flex;
   align-items:center;
   justify-content:space-between;
-  gap:10px;
+  gap:8px;
   flex-wrap:wrap;
-  margin-top:14px;
+  margin-top:10px;
+}
+.section-tools {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+}
+.action-actor-grid {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:10px;
+  margin-top:10px;
+}
+.action-actor-col {
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  min-width:0;
+}
+.action-actor-name {
+  font-size:12px;
+  font-weight:800;
+  color:var(--text2);
+  padding:0 4px;
+}
+.action-peer-btn {
+  width:100%;
+  padding:6px 10px;
+  font-size:12.5px;
+  font-weight:700;
+  border-radius:999px;
+  background:rgba(255,107,127,.10);
+  color:var(--text);
+  border:1px solid rgba(255,107,127,.20);
+  box-shadow:none;
+}
+.action-peer-btn:hover:not(:disabled) {
+  background:linear-gradient(135deg, var(--xhs-accent), var(--xhs-accent-2));
+  color:#fff;
+  border-color:transparent;
 }
 .switch-card {
   position:relative;
   display:flex;
   align-items:center;
-  gap:12px;
-  min-height:74px;
+  gap:10px;
+  min-height:0;
   border:1px solid var(--xhs-line);
-  border-radius:18px;
+  border-radius:11px;
   background:rgba(255,255,255,.62);
-  padding:12px;
+  padding:7px 10px;
   cursor:pointer;
   margin:0;
 }
@@ -216,8 +257,8 @@ button:disabled {
 }
 .switch-knob {
   position:relative;
-  width:46px;
-  height:26px;
+  width:38px;
+  height:22px;
   border-radius:999px;
   background:rgba(125,125,125,.20);
   flex:0 0 auto;
@@ -228,62 +269,72 @@ button:disabled {
   position:absolute;
   left:3px;
   top:3px;
-  width:20px;
-  height:20px;
+  width:16px;
+  height:16px;
   border-radius:50%;
   background:#fff;
-  box-shadow:0 2px 8px rgba(0,0,0,.16);
+  box-shadow:0 2px 6px rgba(0,0,0,.16);
   transition:transform .18s;
 }
 .switch-card input:checked + .switch-knob {
   background:linear-gradient(135deg, var(--xhs-accent), var(--xhs-accent-2));
 }
 .switch-card input:checked + .switch-knob::after {
-  transform:translateX(20px);
+  transform:translateX(16px);
+}
+.switch-copy {
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:8px;
+  flex:1;
+  min-width:0;
 }
 .switch-copy strong {
   display:block;
   color:var(--text);
-  font-size:14px;
-  margin-bottom:3px;
+  font-size:13px;
+  margin-bottom:0;
+  white-space:nowrap;
 }
 .switch-copy span {
   display:block;
   color:var(--text3);
-  font-size:12px;
-  line-height:1.45;
+  font-size:11px;
+  line-height:1.3;
+  text-align:right;
 }
 .actor-grid {
   display:grid;
-  grid-template-columns:repeat(auto-fit,minmax(260px,1fr));
-  gap:12px;
-  margin-top:12px;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:8px;
+  margin-top:8px;
 }
 .actor-card {
   border:1px solid rgba(255,107,127,.18);
-  border-radius:20px;
+  border-radius:12px;
   background:rgba(255,255,255,.70);
-  padding:14px;
+  padding:8px 10px;
 }
 .actor-top {
   display:flex;
   align-items:center;
   justify-content:space-between;
-  gap:10px;
-  margin-bottom:10px;
+  gap:6px;
+  margin-bottom:0;
 }
 .actor-name {
   font-weight:900;
   color:var(--text);
-  font-size:15px;
+  font-size:14px;
 }
 .check {
   display:flex;
   align-items:center;
-  gap:7px;
+  gap:6px;
   margin:0;
   color:var(--text2);
-  font-size:13px;
+  font-size:12px;
   cursor:pointer;
 }
 .check input {
@@ -302,14 +353,57 @@ button:disabled {
 .status-panel {
   order:3;
 }
+.mentions-panel {
+  order:2;
+}
+.mention-list {
+  display:grid;
+  gap:8px;
+  margin-top:8px;
+}
+.mention-card {
+  border:1px solid var(--xhs-line);
+  border-radius:13px;
+  background:rgba(255,255,255,.68);
+  padding:10px;
+  display:grid;
+  gap:6px;
+}
+.mention-head {
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.mention-title {
+  font-weight:800;
+  color:var(--text);
+  font-size:13px;
+}
+.mention-quote {
+  padding:7px 9px;
+  border-radius:10px;
+  background:var(--xhs-soft);
+  color:var(--text);
+  font-size:13px;
+  line-height:1.45;
+  word-break:break-word;
+}
+.adv-checks {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(200px,1fr));
+  gap:6px;
+  margin-top:8px;
+}
 .panel-summary {
   list-style:none;
   cursor:pointer;
   display:flex;
   align-items:center;
   justify-content:space-between;
-  gap:12px;
-  padding:16px;
+  gap:10px;
+  padding:11px 12px;
 }
 .panel-summary::-webkit-details-marker {
   display:none;
@@ -317,10 +411,10 @@ button:disabled {
 .summary-title {
   display:flex;
   flex-direction:column;
-  gap:3px;
+  gap:2px;
 }
 .summary-title strong {
-  font-size:17px;
+  font-size:15px;
   color:var(--text);
 }
 .summary-title span {
@@ -328,8 +422,8 @@ button:disabled {
   font-size:12px;
 }
 .summary-caret {
-  width:30px;
-  height:30px;
+  width:26px;
+  height:26px;
   display:grid;
   place-items:center;
   border-radius:50%;
@@ -342,42 +436,42 @@ details[open] .summary-caret {
 }
 .config-body {
   border-top:1px solid var(--xhs-line);
-  padding:0 16px 16px;
+  padding:0 12px 12px;
 }
 .mini-note {
-  padding:9px 10px;
-  border-radius:14px;
+  padding:7px 9px;
+  border-radius:10px;
   background:var(--xhs-soft);
   color:var(--text2);
   font-size:12px;
-  line-height:1.5;
-  margin-top:8px;
+  line-height:1.45;
+  margin-top:6px;
 }
 .inline-card {
   border:1px solid var(--xhs-line);
-  border-radius:16px;
+  border-radius:13px;
   background:rgba(255,255,255,.56);
-  padding:12px;
+  padding:10px;
 }
 .status-card {
   display:grid;
   grid-template-columns:auto minmax(0,1fr);
-  gap:12px;
+  gap:10px;
   border:1px solid var(--xhs-line);
-  border-radius:18px;
+  border-radius:14px;
   background:rgba(255,255,255,.68);
-  padding:13px;
-  margin-top:12px;
+  padding:10px;
+  margin-top:8px;
 }
 .status-icon {
-  width:38px;
-  height:38px;
-  border-radius:15px;
+  width:32px;
+  height:32px;
+  border-radius:11px;
   display:grid;
   place-items:center;
   background:var(--xhs-soft);
   color:var(--xhs-accent);
-  font-size:19px;
+  font-size:16px;
 }
 .status-card.ok .status-icon { background:rgba(36,138,82,.10); color:#248a52; }
 .status-card.warn .status-icon { background:rgba(184,107,0,.12); color:#b86b00; }
@@ -454,15 +548,17 @@ pre {
   word-break:break-word;
 }
 @media (max-width:720px) {
-  .wrap { padding:12px 10px 28px; }
-  .hero { grid-template-columns:1fr; }
+  .wrap { padding:8px 8px 18px; }
+  .hero { grid-template-columns:minmax(0, 1fr) auto; align-items:start; }
   .action-layout { grid-template-columns:1fr; }
   .title-row,
   .section-head {
-    flex-direction:column;
-    align-items:stretch;
+    flex-direction:row;
+    align-items:center;
+    flex-wrap:wrap;
   }
-  .section-head .row {
+  .section-head .row,
+  .section-tools {
     justify-content:flex-start;
   }
 }
@@ -484,6 +580,10 @@ pre {
       <div>
         <p class="eyebrow">ACTION</p>
         <h2>本次行动</h2>
+      </div>
+      <div class="section-tools">
+        <button class="ghost small" type="button" id="previewMentionsBtn" onclick="previewMentions()">只读预览我的 @</button>
+        <button class="secondary small" type="button" onclick="saveConfig()">保存</button>
       </div>
     </div>
 
@@ -509,14 +609,37 @@ pre {
       </div>
     </div>
 
-    <div class="panel-actions">
-      <div class="row">
-        <button type="button" onclick="saveConfig()">保存</button>
-        <button class="secondary" type="button" id="runPrimaryBtn" onclick="runOnce('aion')">让主AI跑一次</button>
-        <button class="secondary" type="button" id="runSecondaryBtn" onclick="runOnce('connor')">让第二AI跑一次</button>
+    <div class="action-actor-grid">
+      <div class="action-actor-col">
+        <div class="action-actor-name" id="actionPrimaryName">主AI</div>
+        <button class="action-peer-btn" type="button" id="runMentionPrimaryBtn" onclick="runMention('aion')">查 @ 并回复</button>
+        <button class="action-peer-btn" type="button" id="runPrimaryBtn" onclick="runOnce('aion', 'profile')">逛主页</button>
+        <button class="action-peer-btn" type="button" id="runFreePrimaryBtn" onclick="runOnce('aion', 'free')">自由逛</button>
       </div>
-      <div class="hint">运行时会先保存当前目标和说明。</div>
+      <div class="action-actor-col">
+        <div class="action-actor-name" id="actionSecondaryName">第二AI</div>
+        <button class="action-peer-btn" type="button" id="runMentionSecondaryBtn" onclick="runMention('connor')">查 @ 并回复</button>
+        <button class="action-peer-btn" type="button" id="runSecondaryBtn" onclick="runOnce('connor', 'profile')">逛主页</button>
+        <button class="action-peer-btn" type="button" id="runFreeSecondaryBtn" onclick="runOnce('connor', 'free')">自由逛</button>
+      </div>
     </div>
+    <div class="mini-note" id="riskStatusBanner" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:10px">
+      <div class="row" id="riskStatusPills"></div>
+      <button class="ghost small" type="button" id="clearRiskBtn" onclick="clearRiskCooldown()" hidden>解除熔断</button>
+    </div>
+    <div class="hint" style="margin-top:8px">运行时会先保存当前目标和说明；所有请求均通过纯 JS 签名接口串行执行，并附带随机防风控延迟。</div>
+  </section>
+
+  <section class="panel mentions-panel" id="mentionsPanel" hidden>
+    <div class="section-head">
+      <div>
+        <p class="eyebrow">MENTIONS</p>
+        <h2>收到的 @ 与回复</h2>
+      </div>
+      <button class="ghost small" type="button" onclick="$('mentionsPanel').hidden = true">收起</button>
+    </div>
+    <div class="hint" id="mentionsHint" style="margin-top:6px"></div>
+    <div class="mention-list" id="mentionsList"></div>
   </section>
 
   <details class="panel config-panel" id="configDetails">
@@ -528,14 +651,14 @@ pre {
       <span class="summary-caret">›</span>
     </summary>
     <div class="config-body">
-      <div class="grid" style="margin-top:14px">
+      <div class="grid" style="margin-top:10px">
         <div class="inline-card">
           <h2>操作账号</h2>
           <label>Cookie（共享的小红书操作账号）</label>
           <textarea id="cookieInput" placeholder="a1=...; web_session=...（保存后不会回显原文；留空保存不会覆盖）"></textarea>
           <div class="mini-note" id="cookieHint">读取中...</div>
           <div class="hint" id="accountHint" style="margin-top:6px"></div>
-          <div class="row" style="margin-top:10px">
+          <div class="row" style="margin-top:8px">
             <button class="secondary" type="button" onclick="checkLogin()">测试登录</button>
             <label class="check"><input type="checkbox" id="clearCookieInput"> 清空已保存 cookie</label>
           </div>
@@ -566,34 +689,40 @@ pre {
       <div class="actor-grid">
         <article class="actor-card">
           <div class="actor-top">
-            <div>
-              <div class="actor-name" id="actorPrimaryLabel">主AI</div>
-              <div class="hint">角色启用状态</div>
-            </div>
+            <div class="actor-name" id="actorPrimaryLabel">主AI</div>
             <label class="check"><input type="checkbox" id="actorPrimaryInput"> 启用</label>
           </div>
         </article>
         <article class="actor-card">
           <div class="actor-top">
-            <div>
-              <div class="actor-name" id="actorSecondaryLabel">第二AI</div>
-              <div class="hint">角色启用状态</div>
-            </div>
+            <div class="actor-name" id="actorSecondaryLabel">第二AI</div>
             <label class="check"><input type="checkbox" id="actorSecondaryInput"> 启用</label>
           </div>
         </article>
       </div>
 
-      <details style="margin-top:12px">
+      <details style="margin-top:8px">
         <summary>高级参数</summary>
-        <div class="compact-grid" style="margin-top:10px">
+        <div class="compact-grid" style="margin-top:8px">
           <div>
-            <label>防反爬等待秒数</label>
-            <input id="delayInput" type="number" min="5" step="1" value="5">
+            <label>写评论基础等待秒数（实际随机延长）</label>
+            <input id="delayInput" type="number" min="8" step="1" value="8">
+          </div>
+          <div>
+            <label>每次读操作随机延迟下限（秒）</label>
+            <input id="readDelayMinInput" type="number" min="1.5" max="30" step="0.5" value="2.5">
+          </div>
+          <div>
+            <label>每次读操作随机延迟上限（秒）</label>
+            <input id="readDelayMaxInput" type="number" min="2.5" max="60" step="0.5" value="6.5">
           </div>
           <div>
             <label>塞给模型的评论数上限</label>
             <input id="maxCommentsInput" type="number" min="5" max="50" step="1" value="20">
+          </div>
+          <div>
+            <label>塞给模型的图片数上限（0=不看图）</label>
+            <input id="maxImagesInput" type="number" min="0" max="6" step="1" value="3">
           </div>
           <div>
             <label>评论签名模板</label>
@@ -603,10 +732,35 @@ pre {
             <label>xsec_token</label>
             <input id="targetXsecInput" autocomplete="off" placeholder="可选，通常不用填">
           </div>
+          <div>
+            <label>自动巡游最小间隔（分钟）</label>
+            <input id="minAutoIntervalInput" type="number" min="5" max="1440" step="1" value="30">
+          </div>
+          <div>
+            <label>每日自动巡游上限</label>
+            <input id="maxAutoRoamsInput" type="number" min="1" max="30" step="1" value="10">
+          </div>
+          <div>
+            <label>每日评论/回复写入上限</label>
+            <input id="maxWritesInput" type="number" min="1" max="30" step="1" value="10">
+          </div>
+          <div>
+            <label>风控熔断冷却（分钟）</label>
+            <input id="riskCooldownInput" type="number" min="10" max="1440" step="1" value="120">
+          </div>
         </div>
+        <div class="adv-checks">
+          <label class="check"><input type="checkbox" id="freeRoamEnabledInput"> 闲时允许自由全站搜感兴趣话题（只读）</label>
+          <label class="check"><input type="checkbox" id="shareInterestingInput"> 刷到有趣帖子顺手分享进聊天</label>
+          <label class="check"><input type="checkbox" id="parseUserSharedLinksInput"> 自动解析聊天里发来的小红书链接</label>
+          <label class="check"><input type="checkbox" id="mentionIncludeRepliesInput"> 也处理你回复我们评论的通知</label>
+          <label class="check"><input type="checkbox" id="noProxyInput"> 直连小红书忽略系统代理（防 300012）</label>
+          <label class="check"><input type="checkbox" id="mentionInAutoRoamInput"> 闲时巡游优先查 @</label>
+        </div>
+        <div class="hint" id="resolvedTargetHint" style="margin-top:6px"></div>
       </details>
 
-      <div class="row" style="margin-top:14px">
+      <div class="row" style="margin-top:10px">
         <button type="button" onclick="saveConfig()">保存基础配置</button>
         <button class="ghost" type="button" onclick="$('configDetails').open = false">收起</button>
       </div>
@@ -640,6 +794,7 @@ pre {
 <script>
 const $ = id => document.getElementById(id);
 let currentConfig = null;
+let lastMentionsPreview = null;
 
 async function api(method, url, body) {
   const opts = { method, headers: {'Content-Type': 'application/json'} };
@@ -669,14 +824,26 @@ function statusName(status) {
     observed:'只观察',
     drafted:'已生成草稿',
     commented:'已评论',
-    replied:'已回复'
+    replied:'已回复',
+    browsed:'只读逛帖',
+    shared:'逛帖并分享',
+    blocked:'风控拦截',
+    failed:'执行失败',
+    no_mentions:'暂无新@'
   }[status] || (status || '完成');
 }
 function statusTone(status, ok = true) {
-  if (!ok) return 'error';
-  if (status === 'drafted' || status === 'observed') return 'warn';
-  if (status === 'commented' || status === 'replied') return 'ok';
+  if (!ok || status === 'blocked' || status === 'failed') return 'error';
+  if (status === 'drafted' || status === 'observed' || status === 'no_mentions') return 'warn';
+  if (status === 'commented' || status === 'replied' || status === 'browsed' || status === 'shared') return 'ok';
   return 'ok';
+}
+function fmtMentionTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts * 1000);
+  return (d.getMonth() + 1) + '/' + d.getDate() + ' '
+    + String(d.getHours()).padStart(2, '0') + ':'
+    + String(d.getMinutes()).padStart(2, '0');
 }
 function actorName(actor) {
   return (currentConfig && currentConfig.actor_labels && currentConfig.actor_labels[actor]) || (actor === 'aion' ? '主AI' : '第二AI');
@@ -687,7 +854,7 @@ function updateOverview() {
   if (summary) {
     const parts = [
       currentConfig.enabled ? '模块已启用' : '模块未启用',
-      currentConfig.cookie_configured ? 'Cookie 已保存' : 'Cookie 未配置',
+      currentConfig.cookie_configured ? 'Cookie 已保存' : '尚未保存 Cookie',
       currentConfig.allow_write_comments ? '允许真实写入' : '仅草稿/观察'
     ];
     summary.textContent = parts.join(' · ');
@@ -727,10 +894,20 @@ function summarizeObject(value) {
       ? result.actor_name + '：' + statusName(status)
       : '操作完成';
     const lines = [];
-    if (target.nickname || target.user_id) lines.push('目标：' + (target.nickname || target.user_id));
-    if (note.title || note.note_id) lines.push('帖子：' + (note.title || note.note_id));
-    if (result.comment_text) lines.push('评论：' + brief(result.comment_text, 180));
-    else if (decision.reason || result.error) lines.push('说明：' + brief(decision.reason || result.error, 180));
+    if (status === 'no_mentions') {
+      lines.push('没有找到新的未处理 @ 通知（共拉取 ' + (result.mentions_total || 0) + ' 条，匹配到你的 ' + (result.matched_count || 0) + ' 条）。');
+    } else if (result.mode === 'free_search') {
+      if (result.keyword) lines.push('搜索关键词：' + result.keyword);
+      if (note.title || note.note_id) lines.push('帖子：' + (note.title || note.note_id) + (note.author ? '（作者：' + note.author + '）' : ''));
+      if (result.reflection) lines.push('感想：' + brief(result.reflection, 180));
+      if (result.share_message) lines.push('已分享到聊天：' + brief(result.share_message, 140));
+    } else {
+      if (target.nickname || target.user_id) lines.push('目标：' + (target.nickname || target.user_id));
+      if (note.title || note.note_id) lines.push('帖子：' + (note.title || note.note_id) + (note.author ? '（作者：' + note.author + '）' : ''));
+      if (result.mention && result.mention.comment_content) lines.push('原话：' + brief(result.mention.comment_content, 160));
+      if (result.comment_text) lines.push('评论：' + brief(result.comment_text, 180));
+      else if (decision.reason || result.error) lines.push('说明：' + brief(decision.reason || result.error, 180));
+    }
     renderStatus({
       title,
       text:lines.join('\n') || '操作已完成。',
@@ -738,6 +915,7 @@ function summarizeObject(value) {
       icon:tone === 'ok' ? '✓' : '·',
       meta:[
         {text:statusName(status), cls:tone},
+        result.images_seen > 0 ? {text:'看了 ' + result.images_seen + ' 张图', cls:'neutral'} : null,
         result.elapsed_seconds ? {text:result.elapsed_seconds + ' 秒', cls:'neutral'} : null,
         result.write_enabled === false ? {text:'写入关闭', cls:'warn'} : null,
         result.manual ? {text:'手动测试', cls:'neutral'} : null
@@ -763,6 +941,30 @@ function setStatus(value, tone) {
 }
 function updateTargetSummary() {
 }
+function renderRiskStatus(cfg) {
+  const pillsBox = $('riskStatusPills');
+  const clearBtn = $('clearRiskBtn');
+  if (!pillsBox) return;
+  const risk = (cfg && cfg.risk_status) || {};
+  const pills = [];
+  pills.push(pill(risk.cookie_configured || (cfg && cfg.cookie_configured) ? 'Cookie 已配置' : '未配置 Cookie', (risk.cookie_configured || (cfg && cfg.cookie_configured)) ? 'ok' : 'warn'));
+  pills.push(pill('纯 JS API · 随机延迟防风控', 'neutral'));
+  pills.push(pill('今日巡游 ' + (risk.auto_roams_today || 0) + '/' + (risk.max_auto_roams_per_day || 10)));
+  pills.push(pill('今日写入 ' + (risk.writes_today || 0) + '/' + (risk.max_writes_per_day || 10)));
+  if (risk.circuit_breaker_active) {
+    if (risk.circuit_breaker_code === 'LOGIN_EXPIRED') {
+      pills.push(pill('登录已失效（已暂停自动巡游，更新 Cookie 后恢复）', 'warn'));
+    } else {
+      const mins = Math.max(1, Math.ceil((risk.cooldown_remaining_seconds || 60) / 60));
+      pills.push(pill('风控熔断中（' + (risk.circuit_breaker_code || 'RISK') + '，约 ' + mins + ' 分钟）', 'error'));
+    }
+    if (clearBtn) clearBtn.hidden = false;
+  } else {
+    pills.push(pill('风控状态正常', 'ok'));
+    if (clearBtn) clearBtn.hidden = true;
+  }
+  pillsBox.innerHTML = pills.join('');
+}
 async function loadConfig(options = {}) {
   currentConfig = await api('GET', '/api/xhs-lite/config');
   $('enabledInput').checked = !!currentConfig.enabled;
@@ -773,16 +975,34 @@ async function loadConfig(options = {}) {
   $('targetXsecInput').value = currentConfig.target_xsec_token || '';
   updateTargetSummary();
   $('taskInstructionInput').value = currentConfig.task_instruction || '';
-  $('delayInput').value = currentConfig.write_delay_seconds || 5;
+  $('delayInput').value = currentConfig.write_delay_seconds ?? 8;
+  $('readDelayMinInput').value = currentConfig.read_delay_min_seconds ?? 2.5;
+  $('readDelayMaxInput').value = currentConfig.read_delay_max_seconds ?? 6.5;
   $('maxCommentsInput').value = currentConfig.max_comments_for_prompt || 20;
+  $('maxImagesInput').value = currentConfig.max_images_for_prompt ?? 3;
   $('signatureInput').value = currentConfig.comment_signature_template || ' ——{actor_name}';
+  $('minAutoIntervalInput').value = currentConfig.min_auto_roam_interval_minutes ?? 30;
+  $('maxAutoRoamsInput').value = currentConfig.max_auto_roams_per_day ?? 10;
+  $('maxWritesInput').value = currentConfig.max_writes_per_day ?? 10;
+  $('riskCooldownInput').value = currentConfig.risk_cooldown_minutes ?? 120;
+  $('freeRoamEnabledInput').checked = currentConfig.free_roam_enabled !== false;
+  $('shareInterestingInput').checked = currentConfig.share_interesting_to_chat !== false;
+  $('parseUserSharedLinksInput').checked = currentConfig.parse_user_shared_links !== false;
+  $('mentionIncludeRepliesInput').checked = currentConfig.mention_include_comment_replies !== false;
+  $('noProxyInput').checked = currentConfig.no_proxy !== false;
+  $('mentionInAutoRoamInput').checked = !!currentConfig.mention_in_auto_roam;
+  $('resolvedTargetHint').textContent = currentConfig.target_resolved_user_id
+    ? ('已自动解析的目标内部 user_id：' + currentConfig.target_resolved_user_id)
+    : '尚未解析 24 位内部 user_id（首次查 @ 或跑巡游时会自动解析并缓存）';
   $('actorPrimaryInput').checked = !currentConfig.actors || !currentConfig.actors.aion || currentConfig.actors.aion.enabled !== false;
   $('actorSecondaryInput').checked = !currentConfig.actors || !currentConfig.actors.connor || currentConfig.actors.connor.enabled !== false;
   $('actorPrimaryLabel').textContent = actorName('aion');
   $('actorSecondaryLabel').textContent = actorName('connor');
-  $('runPrimaryBtn').textContent = '让' + actorName('aion') + '跑一次';
-  $('runSecondaryBtn').textContent = '让' + actorName('connor') + '跑一次';
-  $('cookieHint').textContent = currentConfig.cookie_configured ? ('已保存：' + currentConfig.cookie_masked) : '尚未保存 cookie';
+  if ($('actionPrimaryName')) $('actionPrimaryName').textContent = actorName('aion');
+  if ($('actionSecondaryName')) $('actionSecondaryName').textContent = actorName('connor');
+  $('cookieHint').textContent = currentConfig.cookie_configured
+    ? ('已保存：' + currentConfig.cookie_masked)
+    : '尚未保存 cookie';
   const accountBits = [];
   if (currentConfig.logged_in_nickname) accountBits.push('昵称：' + currentConfig.logged_in_nickname);
   if (currentConfig.logged_in_user_id) accountBits.push('user_id：' + currentConfig.logged_in_user_id);
@@ -790,6 +1010,7 @@ async function loadConfig(options = {}) {
   let accountText = accountBits.length ? ('操作账号（cookie 对应账号）：' + accountBits.join('，')) : '测试登录成功后会显示操作账号昵称和 ID';
   $('accountHint').textContent = accountText;
   $('configDetails').open = !currentConfig.cookie_configured;
+  renderRiskStatus(currentConfig);
   updateOverview();
   if (!options.silent) setStatus('设置已加载。');
 }
@@ -798,6 +1019,13 @@ function collectPayload() {
   const payload = {
     enabled: $('enabledInput').checked,
     auto_enabled: $('autoEnabledInput').checked,
+    free_roam_enabled: $('freeRoamEnabledInput').checked,
+    share_interesting_to_chat: $('shareInterestingInput').checked,
+    parse_user_shared_links: $('parseUserSharedLinksInput').checked,
+    min_auto_roam_interval_minutes: parseInt($('minAutoIntervalInput').value || '30', 10),
+    max_auto_roams_per_day: parseInt($('maxAutoRoamsInput').value || '10', 10),
+    max_writes_per_day: parseInt($('maxWritesInput').value || '10', 10),
+    risk_cooldown_minutes: parseInt($('riskCooldownInput').value || '120', 10),
     allow_write_comments: $('writeInput').checked,
     use_following_list: false,
     clear_cookie: $('clearCookieInput').checked,
@@ -805,9 +1033,15 @@ function collectPayload() {
     target_nickname: $('targetNicknameInput').value.trim(),
     target_xsec_token: $('targetXsecInput').value.trim(),
     task_instruction: $('taskInstructionInput').value.trim(),
-    write_delay_seconds: parseFloat($('delayInput').value || '5'),
+    write_delay_seconds: parseFloat($('delayInput').value || '8'),
+    read_delay_min_seconds: parseFloat($('readDelayMinInput').value || '2.5'),
+    read_delay_max_seconds: parseFloat($('readDelayMaxInput').value || '6.5'),
     max_comments_for_prompt: parseInt($('maxCommentsInput').value || '20', 10),
+    max_images_for_prompt: parseInt($('maxImagesInput').value === '' ? '3' : $('maxImagesInput').value, 10),
     comment_signature_template: $('signatureInput').value || ' ——{actor_name}',
+    mention_include_comment_replies: $('mentionIncludeRepliesInput').checked,
+    no_proxy: $('noProxyInput').checked,
+    mention_in_auto_roam: $('mentionInAutoRoamInput').checked,
     actors: {
       aion: { enabled: $('actorPrimaryInput').checked },
       connor: { enabled: $('actorSecondaryInput').checked }
@@ -873,23 +1107,148 @@ async function checkLogin() {
     setStatus(res);
   }
 }
-async function runOnce(actor) {
-  $('runPrimaryBtn').disabled = true;
-  $('runSecondaryBtn').disabled = true;
+async function clearRiskCooldown() {
+  const res = await api('POST', '/api/xhs-lite/clear-risk-cooldown');
+  await loadConfig({ silent: true });
+  setStatus(res.ok ? '已解除风控冷却。' : res);
+}
+function setActionButtonsDisabled(disabled) {
+  ['runMentionPrimaryBtn','runMentionSecondaryBtn','previewMentionsBtn','runPrimaryBtn','runSecondaryBtn','runFreePrimaryBtn','runFreeSecondaryBtn'].forEach(id => {
+    const el = $(id);
+    if (el) el.disabled = disabled;
+  });
+  document.querySelectorAll('#mentionsList button[data-mention-actor]').forEach(btn => {
+    btn.disabled = disabled;
+  });
+}
+function renderMentionsList(data) {
+  const panel = $('mentionsPanel');
+  const hint = $('mentionsHint');
+  const box = $('mentionsList');
+  const items = (Array.isArray(data && data.matched) ? data.matched : []).slice(0, 10);
+  const totalMatched = Number((data && data.total_matched) ?? items.length);
+  panel.hidden = false;
+  const countText = totalMatched > items.length
+    ? '仅显示近 ' + items.length + ' 条（共匹配 ' + totalMatched + ' 条）'
+    : '共匹配 ' + totalMatched + ' 条（最多显示近 10 条）';
+  hint.textContent = countText
+    + (data && data.resolved_target_user_id ? ' · 目标 ID：' + data.resolved_target_user_id : '');
+  if (!items.length) {
+    box.innerHTML = '<div class="mini-note">没有找到目标账号发来的 @ 或回复通知。</div>';
+    return;
+  }
+  box.innerHTML = items.map(item => {
+    const note = item.note || {};
+    const comment = item.comment || {};
+    const handled = Array.isArray(item.handled_by) ? item.handled_by : [];
+    const handledPills = handled.length
+      ? handled.map(a => pill(actorName(a) + ' 已处理', 'ok')).join('')
+      : pill('未处理', 'warn');
+    const typeText = item.type === 'comment/comment' ? '回复了评论' : (item.title || '评论 / @');
+    return '<article class="mention-card">'
+      + '<div class="mention-head">'
+      + '<div class="mention-title">' + esc(note.title || note.note_id || '无标题帖子')
+      + (note.author ? ' · 作者 ' + esc(note.author) : '') + '</div>'
+      + '<div class="row">' + pill(typeText) + pill(fmtMentionTime(item.time)) + handledPills + '</div>'
+      + '</div>'
+      + '<div class="mention-quote">' + esc(comment.content || '（无内容）') + '</div>'
+      + '<div class="row">'
+      + '<button class="small" type="button" data-mention-actor="aion" data-message-id="' + esc(item.message_id || '') + '">让' + esc(actorName('aion')) + '回</button>'
+      + '<button class="secondary small" type="button" data-mention-actor="connor" data-message-id="' + esc(item.message_id || '') + '">让' + esc(actorName('connor')) + '回</button>'
+      + '</div>'
+      + '</article>';
+  }).join('');
+}
+async function previewMentions() {
+  setActionButtonsDisabled(true);
   try {
     const saved = await saveConfig({ quiet:true });
     if (!saved) return;
-    setStatus(actorName(actor) + ' 正在巡游小红书...', 'busy');
-    const res = await api('POST', '/api/xhs-lite/run-once', { actor: actor });
+    setStatus('正在静默拉取小红书 @ 通知（只读）...', 'busy');
+    const res = await api('POST', '/api/xhs-lite/check-mentions');
+    if (res.ok === false) {
+      setStatus(res);
+      return;
+    }
+    lastMentionsPreview = res;
+    renderMentionsList(res);
+    const shownCount = Math.min(10, (res.matched || []).length);
+    const totalMatched = Number(res.total_matched ?? (res.matched || []).length);
+    renderStatus({
+      title:'@ 通知预览完成',
+      text:'共拉取 ' + (res.total_fetched || 0) + ' 条通知，命中目标账号 ' + totalMatched + ' 条，已截取显示近 ' + shownCount + ' 条。',
+      tone:'ok',
+      icon:'✓',
+      meta:[{text:'只读预览', cls:'ok'}],
+      raw:JSON.stringify(res, null, 2)
+    });
+  } catch (err) {
+    setStatus({ ok:false, error:err.message || String(err) });
+  } finally {
+    setActionButtonsDisabled(false);
+  }
+}
+function markLocalMentionPreviewHandled(messageId, actor) {
+  if (!lastMentionsPreview || !Array.isArray(lastMentionsPreview.matched) || !messageId) return false;
+  let updated = false;
+  for (const item of lastMentionsPreview.matched) {
+    if (String(item.message_id || '') === String(messageId)) {
+      const handled = Array.isArray(item.handled_by) ? item.handled_by : [];
+      if (!handled.includes(actor)) {
+        item.handled_by = [...handled, actor];
+      }
+      updated = true;
+    }
+  }
+  return updated;
+}
+async function runMention(actor, messageId = '') {
+  setActionButtonsDisabled(true);
+  try {
+    const saved = await saveConfig({ quiet:true });
+    if (!saved) return;
+    setStatus(actorName(actor) + ' 正在查看你的 @ 并看帖回复...', 'busy');
+    const res = await api('POST', '/api/xhs-lite/run-mention', { actor: actor, message_id: messageId || '' });
+    setStatus(res);
+    const result = res && res.result;
+    if (
+      res && res.ok && result && !result.error
+      && result.status !== 'drafted' && result.status !== 'no_mentions'
+    ) {
+      const handledMid = (result.mention && result.mention.message_id) || messageId || '';
+      if (markLocalMentionPreviewHandled(handledMid, actor) && !$('mentionsPanel').hidden) {
+        renderMentionsList(lastMentionsPreview);
+      }
+    }
+  } catch (err) {
+    setStatus({ ok:false, error:err.message || String(err) });
+  } finally {
+    setActionButtonsDisabled(false);
+  }
+}
+async function runOnce(actor, mode = 'profile') {
+  setActionButtonsDisabled(true);
+  try {
+    const saved = await saveConfig({ quiet:true });
+    if (!saved) return;
+    setStatus(actorName(actor) + (mode === 'free' ? ' 正在自由逛小红书（只读）...' : ' 正在查看你的小红书主页...'), 'busy');
+    const res = await api('POST', '/api/xhs-lite/run-once', { actor: actor, mode: mode });
+    await loadConfig({ silent: true });
     setStatus(res);
   } catch (err) {
     setStatus({ ok:false, error:err.message || String(err) });
   } finally {
-    $('runPrimaryBtn').disabled = false;
-    $('runSecondaryBtn').disabled = false;
+    setActionButtonsDisabled(false);
   }
 }
 loadConfig().catch(err => setStatus({ ok:false, error:'加载失败：' + err.message }));
+$('mentionsList')?.addEventListener('click', (event) => {
+  const btn = event.target?.closest?.('button[data-mention-actor]');
+  if (!btn) return;
+  const actor = btn.getAttribute('data-mention-actor');
+  const messageId = btn.getAttribute('data-message-id') || '';
+  if (actor) runMention(actor, messageId);
+});
 $('targetUserIdInput')?.addEventListener('input', updateTargetSummary);
 $('targetNicknameInput')?.addEventListener('input', updateTargetSummary);
 ['enabledInput','autoEnabledInput','writeInput','actorPrimaryInput','actorSecondaryInput'].forEach(id => {

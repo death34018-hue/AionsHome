@@ -55,32 +55,66 @@
         defaultBreak(tokens, index, options, env, renderer)
         + (env.indentLineBreaks ? '<span class="line-indent" aria-hidden="true"></span>' : '');
     }
-    // CommonMark rejects 。**汉字 and 汉字**“ as emphasis boundaries.
-    // Relax only these Han/punctuation boundaries for double stars, leaving
-    // pairing, nested formatting, code and escapes to markdown-it.
+    const CJK_TEXT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+    const isMdWhiteSpace = ch => !ch || parser.utils.isWhiteSpace(ch.codePointAt(0));
+    const isMdPunct = ch => Boolean(ch)
+      && (parser.utils.isMdAsciiPunct(ch.codePointAt(0)) || parser.utils.isPunctChar(ch));
+    const isNonAsciiPunct = ch => isMdPunct(ch) && ch.codePointAt(0) > 0x7F;
+    const isWordChar = ch => Boolean(ch) && !isMdWhiteSpace(ch) && !isMdPunct(ch);
+
+    function charBefore(src, pos) {
+      if (pos <= 0) return '';
+      const low = src.charCodeAt(pos - 1);
+      if ((low & 0xFC00) === 0xDC00 && pos >= 2) {
+        const high = src.charCodeAt(pos - 2);
+        if ((high & 0xFC00) === 0xD800) return src.slice(pos - 2, pos);
+      }
+      return src[pos - 1];
+    }
+
+    function charAfter(src, pos, posMax) {
+      if (pos >= posMax) return '';
+      const high = src.charCodeAt(pos);
+      if ((high & 0xFC00) === 0xD800 && pos + 1 < posMax) {
+        const low = src.charCodeAt(pos + 1);
+        if ((low & 0xFC00) === 0xDC00) return src.slice(pos, pos + 2);
+      }
+      return src[pos];
+    }
+
+    // CommonMark rejects emphasis boundaries where punctuation/symbols touch
+    // non-whitespace text (e.g. **第一顿：**35, 2026**（重要）**, 价格**$100**).
+    // Relax these CJK/fullwidth/symbol boundaries while leaving pairing, nested
+    // formatting, code, escapes, and ASCII math expressions to markdown-it.
     parser.inline.ruler.before('emphasis', 'chinese_strong', (state, silent) => {
       if (silent || state.src.charCodeAt(state.pos) !== 0x2A) return false;
       const scanned = state.scanDelims(state.pos, true);
-      if (scanned.length !== 2) return false;
-      const before = state.src.slice(0, state.pos).match(/.$/u)?.[0] || '';
-      const after = String.fromCodePoint(state.src.codePointAt(state.pos + 2) || 0);
-      const opens = /\p{Script=Han}/u.test(before) && /\p{P}/u.test(after);
-      const closes = /\p{P}/u.test(before) && /\p{Script=Han}/u.test(after);
+      const before = charBefore(state.src, state.pos);
+      const after = charAfter(state.src, state.pos + scanned.length, state.posMax);
+      const opens = !scanned.can_open
+        && isWordChar(before)
+        && (isNonAsciiPunct(after) || (scanned.length >= 2 && CJK_TEXT_RE.test(before) && isMdPunct(after)));
+      const closes = !scanned.can_close
+        && isWordChar(after)
+        && (
+          isNonAsciiPunct(before)
+          || (scanned.length >= 2 && isMdPunct(before) && (CJK_TEXT_RE.test(after) || before === ':'))
+        );
       if (!opens && !closes) return false;
 
-      for (let index = 0; index < 2; index += 1) {
+      for (let index = 0; index < scanned.length; index += 1) {
         const token = state.push('text', '', 0);
         token.content = '*';
         state.delimiters.push({
           marker: 0x2A,
-          length: 2,
+          length: scanned.length,
           token: state.tokens.length - 1,
           end: -1,
           open: scanned.can_open || opens,
           close: scanned.can_close || closes,
         });
       }
-      state.pos += 2;
+      state.pos += scanned.length;
       return true;
     });
 

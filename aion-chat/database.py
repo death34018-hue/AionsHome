@@ -1076,6 +1076,8 @@ async def init_db():
                 updated_at REAL NOT NULL
             )
         """)
+        from chat_image_delivery import recover_interrupted_drawings
+        await recover_interrupted_drawings(db)
         await _recover_lounge_runtime_state(db)
         await db.commit()
 

@@ -19,6 +19,8 @@ if str(ROOT) not in sys.path:
 import image_gen
 from album import AlbumStore
 from test_album import sample_image
+from test_chat_image_delivery import setup_drawing_history
+from database import get_db
 from routes import chatroom as chatroom_routes
 
 
@@ -336,6 +338,15 @@ class ImageGenerationModelTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.delivery_events = await setup_drawing_history(self)
+
+    async def retry_inputs(self, message):
+        async with get_db() as db:
+            row = await (await db.execute('SELECT snapshot FROM chatroom_image_retries WHERE message_id=?',
+                                          (message['id'],))).fetchone()
+        return row[0]
+
     async def test_api_rejection_shows_reason_without_response_secrets(self):
         for code, visible in (('moderation_blocked', '内容审核拒绝'), ('invalid_value', 'invalid_value')):
             with self.subTest(code=code):
@@ -350,16 +361,16 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
                     }, clear=True),
                     patch('image_gen.httpx.AsyncClient', return_value=client),
                     patch('image_anchors.resolve_chat_references', AsyncMock(return_value=('Blink slowly.', []))),
-                    patch.object(chatroom_routes, '_save_msg', new=AsyncMock()) as save,
                     patch('builtins.print') as output,
                     patch('system_logs._publish', new=AsyncMock()) as publish,
                 ):
                     await chatroom_routes._chatroom_image_gen('room', 'aion', 'format=gif | Blink slowly.', False)
 
-                message = save.call_args.args[2]
+                delivered = self.delivery_events.await_args.args[0]['data']
+                message = delivered['content']
                 self.assertIn('HTTP 400', message)
                 self.assertIn(visible, message)
-                self.assertIn('retry_inputs', save.call_args.kwargs)
+                self.assertTrue(await self.retry_inputs(delivered))
                 diagnostics = message + str(output.call_args_list) + publish.call_args.args[0]['error_text']
                 self.assertNotIn('private prompt', diagnostics)
                 self.assertNotIn('secret-test-key', diagnostics)
@@ -387,16 +398,16 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
                 }, clear=True),
                 patch('image_gen.httpx.AsyncClient', new=client_factory),
                 patch('image_anchors.resolve_chat_references', AsyncMock(return_value=('Blink slowly.', []))),
-                patch.object(chatroom_routes, '_save_msg', new=AsyncMock()) as save,
             ):
                 await chatroom_routes._chatroom_image_gen('room', 'connor', prefix + 'Blink slowly.', False)
 
                 # GIF 走普通请求等 10 分钟；静图走流式，90 秒没有数据即重试一次。
                 wait, attempts = (600, 1) if prefix else (90, 2)
-                self.assertEqual(save.call_args.args[2], '图片生成超时')
+                delivered = self.delivery_events.await_args.args[0]['data']
+                self.assertEqual(delivered['content'], '图片生成超时')
                 self.assertEqual(requests[-1].extensions['timeout']['read'], wait)
                 self.assertEqual(len(requests), attempts)
-                payload = save.call_args.kwargs['retry_inputs']
+                payload = await self.retry_inputs(delivered)
                 with self.assertRaisesRegex(TimeoutError, str(wait)):
                     await retry.generate(payload)
                 requests.clear()
@@ -413,8 +424,7 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
             return None
 
         with patch.dict(image_gen.SETTINGS, {'image_gen_provider': 'existing'}), \
-                patch("image_gen.generate_image", new=fake_generate_image), \
-                patch.object(chatroom_routes, '_save_msg', new=AsyncMock()):
+                patch("image_gen.generate_image", new=fake_generate_image):
             await chatroom_routes._chatroom_image_gen(
                 "room-1",
                 "connor",
@@ -427,6 +437,157 @@ class ChatroomImageGenerationTests(unittest.IsolatedAsyncioTestCase):
             "is_selfie": True,
             "source_identity": "connor",
         }])
+
+    async def test_user_reference_keeps_distinct_bytes_and_labels_across_providers(self):
+        import codex_image_gen
+        import flowai_image_gen
+        import grok_image_gen
+        from contextlib import asynccontextmanager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            store = AlbumStore(root / 'album')
+            selfie_ref = root / 'selfie.jpg'
+            user_ref = root / 'pose.jpg'
+            selfie_ref.write_bytes(b'selfie-face-bytes')
+            user_ref.write_bytes(b'user-pose-bytes')
+            user_refs = [{'kind': 'user_ref', 'name': '', 'purpose': 'pose only', 'path': str(user_ref)}]
+
+            # 1. OpenAI /v1/images/edits
+            openai_requests = []
+            def openai_respond(request):
+                openai_requests.append(request)
+                return httpx.Response(200, json={'data': [{'b64_json': base64.b64encode(sample_image()).decode('ascii')}]})
+
+            client = httpx.AsyncClient(transport=httpx.MockTransport(openai_respond))
+            with (
+                patch.dict(image_gen.SETTINGS, image_gen_provider='existing',
+                           image_gen_base_url='https://relay.invalid/v1',
+                           image_gen_api_key='test-key', image_gen_model='gpt-image-2.6-flare'),
+                patch('image_gen.httpx.AsyncClient', return_value=client),
+                patch('album.get_album_store', return_value=store),
+                patch('image_gen.SECONDARY_REFERENCE_IMAGE_PATH', selfie_ref),
+            ):
+                await image_gen.generate_image('kneeling', is_selfie=True, source_identity='connor', references=user_refs)
+
+            mime = BytesParser(policy=default).parsebytes(
+                ('Content-Type: ' + openai_requests[0].headers['content-type'] + '\r\n\r\n').encode()
+                + openai_requests[0].content
+            )
+            fields, images = {}, []
+            for part in mime.iter_parts():
+                name = part.get_param('name', header='content-disposition')
+                val = part.get_payload(decode=True)
+                if part.get_filename():
+                    images.append(val)
+                else:
+                    fields[name] = val.decode('utf-8')
+            self.assertEqual(images, [b'selfie-face-bytes', b'user-pose-bytes'])
+            self.assertIn('用户参考图', fields['prompt'])
+            self.assertIn('pose only', fields['prompt'])
+
+            # 1b. OpenAI /v1/chat/completions
+            chat_requests = []
+            def chat_respond(request):
+                chat_requests.append(request)
+                b64 = base64.b64encode(sample_image()).decode('ascii')
+                return httpx.Response(200, json={'choices': [{'message': {'content': f'![img](data:image/png;base64,{b64})'}}]})
+            chat_client = httpx.AsyncClient(transport=httpx.MockTransport(chat_respond))
+            with (
+                patch.dict(image_gen.SETTINGS, image_gen_provider='existing',
+                           image_gen_base_url='https://relay.invalid/v1/chat/completions',
+                           image_gen_api_key='test-key', image_gen_model='gemini-image'),
+                patch('image_gen.httpx.AsyncClient', return_value=chat_client),
+                patch('album.get_album_store', return_value=store),
+                patch('image_gen.SECONDARY_REFERENCE_IMAGE_PATH', selfie_ref),
+            ):
+                await image_gen.generate_image('kneeling', is_selfie=True, source_identity='connor', references=user_refs)
+            msg_content = json.loads(chat_requests[0].content)['messages'][0]['content']
+            img_urls = [p['image_url']['url'] for p in msg_content if p.get('type') == 'image_url']
+            self.assertEqual(
+                [base64.b64decode(u.split(',', 1)[1]) for u in img_urls],
+                [b'selfie-face-bytes', b'user-pose-bytes'],
+            )
+            self.assertTrue(any('pose only' in p.get('text', '') for p in msg_content if p.get('type') == 'text'))
+
+            # 2. Gemini native
+            gemini_clients = []
+            def client_factory(*args, **kwargs):
+                c = FakeAsyncClient(*args, **kwargs)
+                gemini_clients.append(c)
+                return c
+            with (
+                patch.dict(image_gen.SETTINGS, {}, clear=True),
+                patch('image_gen.get_key', return_value='test-key'),
+                patch('album.get_album_store', return_value=store),
+                patch('image_gen.SECONDARY_REFERENCE_IMAGE_PATH', selfie_ref),
+                patch('image_gen.httpx.AsyncClient', new=client_factory),
+            ):
+                await image_gen.generate_image('kneeling', is_selfie=True, source_identity='connor', references=user_refs)
+            parts = gemini_clients[0].calls[0][1]['json']['contents'][0]['parts']
+            inline_blobs = [base64.b64decode(p['inlineData']['data']) for p in parts if 'inlineData' in p]
+            self.assertEqual(inline_blobs, [b'selfie-face-bytes', b'user-pose-bytes'])
+            self.assertTrue(any('pose only' in p.get('text', '') for p in parts))
+
+            # 3. FlowAI / Codex / Grok prepend selfie anchor instead of overwriting user_ref
+            call = AsyncMock(side_effect=[
+                {'generation_id': 'job-1'},
+                {'status': 'completed', 'urls': ['https://www.flowwall.ai/out.jpg']},
+            ])
+            @asynccontextmanager
+            async def flow_session():
+                yield call
+            with (
+                patch('image_gen.SECONDARY_REFERENCE_IMAGE_PATH', selfie_ref),
+                patch.object(flowai_image_gen, '_flow_session', flow_session),
+                patch.object(flowai_image_gen, '_upload_references', AsyncMock(return_value=['u1', 'u2'])) as up,
+                patch.object(flowai_image_gen, '_download_image', AsyncMock(return_value=sample_image())),
+                patch.object(flowai_image_gen, 'save_generated_image', AsyncMock(return_value='album/f.png')),
+            ):
+                await flowai_image_gen.generate_flowai_image(
+                    'kneeling', True, 'connor', model='gpt_image2_5_flare', references=user_refs,
+                )
+            self.assertEqual(len(up.call_args.args[2]), 2)
+            req_prompt = call.await_args_list[0].args[1]['prompt']
+            self.assertIn('自拍主角', req_prompt)
+            self.assertIn('pose only', req_prompt)
+
+            from codex_app_server import CodexAppServerEvent
+            codex_captured = {}
+            async def fake_stream(*args, prompt, image_paths, **kwargs):
+                codex_captured['prompt'] = prompt
+                codex_captured['image_paths'] = image_paths
+                yield CodexAppServerEvent('image', image={'status': 'completed', 'result': base64.b64encode(sample_image()).decode()})
+            with (
+                patch('image_gen.SECONDARY_REFERENCE_IMAGE_PATH', selfie_ref),
+                patch.object(codex_image_gen, '_CODEX_SCRIPT', 'codex'),
+                patch.object(codex_image_gen, '_build_codex_chat_environment', return_value={'CODEX_HOME': str(root)}),
+                patch.object(codex_image_gen, 'stream_codex_app_server', fake_stream),
+                patch.object(codex_image_gen, 'save_generated_image', AsyncMock(return_value='album/c.png')),
+            ):
+                await codex_image_gen.generate_codex_image('kneeling', True, 'connor', references=user_refs)
+            self.assertEqual([Path(p).resolve() for p in codex_captured['image_paths']], [selfie_ref.resolve(), user_ref.resolve()])
+            self.assertIn('pose only', codex_captured['prompt'])
+
+            with (
+                patch('image_gen.SECONDARY_REFERENCE_IMAGE_PATH', selfie_ref),
+                patch.object(grok_image_gen, '_generate_bytes', AsyncMock(return_value=sample_image())) as grok_gen,
+                patch.object(grok_image_gen, 'save_generated_image', AsyncMock(return_value='album/g.png')),
+            ):
+                await grok_image_gen.generate_grok_image('kneeling', True, 'connor', references=user_refs)
+            grok_req, grok_paths = grok_gen.call_args.args
+            self.assertEqual([Path(p).resolve() for p in grok_paths], [selfie_ref.resolve(), user_ref.resolve()])
+            self.assertIn('pose only', grok_req['prompt'])
+
+    async def test_private_and_chatroom_routes_forward_user_references(self):
+        from routes import chat as chat_routes
+        with (
+            patch('image_gen.generate_chat_image', AsyncMock(return_value=None)) as gen,
+        ):
+            await chat_routes._do_image_gen('conv-1', 'msg-1', 'ref=pose | Scene', False, user_references=['/uploads/p.png'])
+            await chatroom_routes._chatroom_image_gen('room-1', 'aion', 'ref=scene | Scene', True, user_references=['/cr-uploads/s.png'])
+        self.assertEqual(gen.await_args_list[0].kwargs['user_references'], ['/uploads/p.png'])
+        self.assertEqual(gen.await_args_list[1].kwargs['user_references'], ['/cr-uploads/s.png'])
 
 
 if __name__ == "__main__":

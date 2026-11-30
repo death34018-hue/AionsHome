@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>小家涂鸦板</title>
+<link rel="stylesheet" href="/static/common.css">
+<link rel="stylesheet" href="/static/doodle-board.css?v=20261129-4">
+<script src="/static/common.js"></script>
+</head>
+<body class="doodle-page-body">
+<div class="doodle-shell">
+  <header class="doodle-topbar">
+    <button class="doodle-icon-btn" id="backBtn" type="button" title="返回桌面" aria-label="返回桌面">←</button>
+    <div class="doodle-title-wrap">
+      <input id="boardTitleInput" class="doodle-title-input" type="text" maxlength="40" value="今日冰箱门" aria-label="画布标题">
+      <span id="wsStatusDot" class="ws-dot" title="实时同步"></span>
+    </div>
+    <button class="doodle-icon-btn" id="openDrawerBtn" type="button" title="工具箱" aria-label="工具箱">☰</button>
+    <button class="doodle-pill-btn primary" id="archiveNewBtn" type="button">存墙</button>
+    <button class="doodle-pill-btn" id="wallBtn" type="button">
+      纪念墙 <span class="wall-badge" id="wallCountBadge">0</span>
+    </button>
+  </header>
+
+  <main class="doodle-stage-wrap">
+    <div class="doodle-canvas-slot" id="canvasSlot">
+      <div class="doodle-frame" id="boardFrame" data-theme-surface="cream-fridge">
+        <div class="frame-pin frame-pin-left" aria-hidden="true"></div>
+        <div class="frame-pin frame-pin-right" aria-hidden="true"></div>
+
+        <canvas id="doodleCanvas" width="900" height="1200"></canvas>
+
+        <div class="selection-bar hidden" id="selectionBar">
+          <span class="sel-label" id="selectionLabel">已选中</span>
+          <button type="button" class="sel-btn" id="selRotateLeftBtn" title="左转">↺</button>
+          <button type="button" class="sel-btn" id="selRotateRightBtn" title="右转">↻</button>
+          <button type="button" class="sel-btn hidden" id="selEditBtn">改字</button>
+          <button type="button" class="sel-btn danger" id="selDeleteBtn">删掉</button>
+        </div>
+      </div>
+    </div>
+
+    <button type="button" class="comment-strip" id="commentStrip" title="点击查看全部涂鸦动态">
+      <span class="comment-badge" id="commentBadge">留言</span>
+      <span class="comment-text" id="commentText">欢迎一起来涂鸦～</span>
+      <span class="comment-more">动态 ›</span>
+    </button>
+  </main>
+
+  <footer class="doodle-dock">
+    <div class="summon-prompt-row hidden" id="summonPromptRow">
+      <input id="summonPromptInput" class="summon-input" type="text" maxlength="140" placeholder="喊他们画点什么？（留空也可以自由发挥）">
+    </div>
+
+    <div class="summon-row">
+      <button type="button" class="prompt-toggle-btn" id="togglePromptBtn" title="附带一句话" aria-label="附带一句话">💬</button>
+      <button type="button" class="summon-btn aion" id="summonAionBtn">喊 Aion 画</button>
+      <button type="button" class="summon-btn connor" id="summonConnorBtn">喊 Connor 画</button>
+      <button type="button" class="summon-btn both" id="summonBothBtn">一起喊</button>
+    </div>
+
+    <div class="main-tool-row">
+      <button type="button" class="tool-btn active" id="modeDrawBtn" data-mode="draw">
+        <span class="tool-color-dot" id="toolColorDot"></span>
+        <span>画笔</span>
+      </button>
+      <button type="button" class="tool-btn" id="modeEraseBtn" data-mode="erase">
+        <span>🧽</span>
+        <span>橡皮</span>
+      </button>
+      <button type="button" class="tool-btn" id="modeMagnetBtn" data-mode="magnet">
+        <span>🧲</span>
+        <span>磁贴</span>
+      </button>
+      <button type="button" class="tool-btn" id="modeNoteBtn" data-mode="note">
+        <span>🗒️</span>
+        <span>便签</span>
+      </button>
+      <button type="button" class="tool-btn" id="modeMoveBtn" data-mode="move">
+        <span>✋</span>
+        <span>移动</span>
+      </button>
+      <button type="button" class="tool-btn" id="undoBtn">
+        <span>↩️</span>
+        <span>撤销</span>
+      </button>
+      <button type="button" class="tool-btn" id="redoBtn" disabled>
+        <span>↪️</span>
+        <span>重做</span>
+      </button>
+    </div>
+  </footer>
+</div>
+
+<!-- 右侧滑出工具抽屉 -->
+<div class="drawer-backdrop hidden" id="toolDrawerBackdrop">
+  <aside class="tool-drawer" id="toolDrawer" aria-label="涂鸦工具箱">
+    <div class="drawer-header">
+      <h3>🎨 涂鸦工具箱</h3>
+      <button type="button" class="modal-close" id="closeDrawerBtn" aria-label="关闭工具箱">×</button>
+    </div>
+    <div class="drawer-body">
+      <section class="drawer-section" id="drawerBrushSection">
+        <div class="drawer-section-title">画笔样式</div>
+        <div class="drawer-grid-2">
+          <button type="button" class="brush-chip active" data-brush="wobbly">扭曲手绘</button>
+          <button type="button" class="brush-chip" data-brush="marker">马克笔</button>
+          <button type="button" class="brush-chip" data-brush="crayon">蜡笔</button>
+          <button type="button" class="brush-chip" data-brush="highlighter">荧光笔</button>
+        </div>
+      </section>
+
+      <section class="drawer-section" id="drawerColorSection">
+        <div class="drawer-section-title">画笔颜色 & 粗细</div>
+        <div class="drawer-swatches" id="strokeColorSwatches">
+          <button type="button" class="swatch active" data-color="#3d312a" style="background:#3d312a" aria-label="深咖"></button>
+          <button type="button" class="swatch" data-color="#e85d52" style="background:#e85d52" aria-label="番茄红"></button>
+          <button type="button" class="swatch" data-color="#f2994a" style="background:#f2994a" aria-label="暖橘"></button>
+          <button type="button" class="swatch" data-color="#4b8f68" style="background:#4b8f68" aria-label="森林绿"></button>
+          <button type="button" class="swatch" data-color="#4b7bec" style="background:#4b7bec" aria-label="海盐蓝"></button>
+          <button type="button" class="swatch" data-color="#9b6bcc" style="background:#9b6bcc" aria-label="香芋紫"></button>
+          <button type="button" class="swatch" data-color="#fff8eb" style="background:#fff8eb" aria-label="粉笔白"></button>
+          <label class="color-picker-chip" title="自定义颜色">
+            <span>+</span>
+            <input type="color" id="customStrokeColor" value="#3d312a">
+          </label>
+        </div>
+        <div class="drawer-thickness-row">
+          <span class="thickness-label">笔触/橡皮粗细</span>
+          <input type="range" id="strokeWidthRange" min="2" max="44" value="7">
+          <span class="thickness-preview-wrap"><span class="thickness-preview" id="thicknessPreview"></span></span>
+        </div>
+      </section>
+
+      <section class="drawer-section" id="drawerMagnetSection">
+        <div class="drawer-section-title">像素磁贴盒</div>
+        <div class="magnet-grid" id="magnetQuickStrip"></div>
+        <button type="button" class="drawer-full-btn primary" id="openPixelStudioBtn">＋ 自制 16×16 像素磁贴</button>
+      </section>
+
+      <section class="drawer-section" id="drawerThemeSection">
+        <div class="drawer-section-title">画板材质</div>
+        <div class="drawer-grid-2" id="themeCardGrid">
+          <button type="button" class="theme-card active" data-theme-key="cream-fridge">
+            <span class="theme-dot" style="background:#fdf7ee"></span>奶油冰箱门
+          </button>
+          <button type="button" class="theme-card" data-theme-key="warm-cork">
+            <span class="theme-dot" style="background:#dfba8c"></span>暖木软木板
+          </button>
+          <button type="button" class="theme-card" data-theme-key="linen-note">
+            <span class="theme-dot" style="background:#f8f4ea"></span>方格手账纸
+          </button>
+          <button type="button" class="theme-card" data-theme-key="chalk-green">
+            <span class="theme-dot" style="background:#2b4238"></span>复古小黑板
+          </button>
+        </div>
+      </section>
+
+      <section class="drawer-section">
+        <div class="drawer-section-title">画布操作</div>
+        <button type="button" class="drawer-full-btn danger" id="clearBtn">清空当前画布</button>
+      </section>
+    </div>
+  </aside>
+</div>
+
+<!-- 涂鸦动态与留言记录弹窗 -->
+<div class="modal-backdrop hidden" id="activityModal">
+  <div class="modal-card">
+    <div class="modal-header">
+      <h3>📝 涂鸦动态 & 留言</h3>
+      <button type="button" class="modal-close" data-close-modal="activityModal">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="activity-list" id="activityList"></div>
+    </div>
+  </div>
+</div>
+
+<!-- 像素磁贴工坊弹窗 -->
+<div class="modal-backdrop hidden" id="pixelStudioModal">
+  <div class="modal-card pixel-modal-card">
+    <div class="modal-header">
+      <h3>16×16 像素磁贴工坊</h3>
+      <button type="button" class="modal-close" data-close-modal="pixelStudioModal">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="studio-top-row">
+        <input type="text" id="pixelTitleInput" class="form-input" maxlength="24" placeholder="给小磁贴起个名字（如：晚安奶猫）">
+      </div>
+      <div class="pixel-grid-wrap">
+        <div id="pixelEditorGrid" class="pixel-editor-grid"></div>
+      </div>
+      <div class="pixel-palette-row" id="pixelPaletteRow"></div>
+      <div class="pixel-studio-actions">
+        <button type="button" class="btn-cancel" id="pixelEraserBtn">橡皮擦</button>
+        <button type="button" class="btn-cancel" id="pixelClearBtn">清空格子</button>
+        <button type="button" class="btn-save" id="pixelSaveAndStickBtn">存进磁贴盒并贴上板</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 手写便签弹窗 -->
+<div class="modal-backdrop hidden" id="noteModal">
+  <div class="modal-card">
+    <div class="modal-header">
+      <h3 id="noteModalTitle">贴一张手写便签</h3>
+      <button type="button" class="modal-close" data-close-modal="noteModal">×</button>
+    </div>
+    <div class="modal-body">
+      <label class="form-label">便签内容</label>
+      <textarea id="noteTextInput" class="form-input" rows="3" maxlength="160" placeholder="写点小记号、留言或吐槽…"></textarea>
+      <label class="form-label">样式</label>
+      <div class="chip-row" id="noteStyleRow">
+        <button type="button" class="choice-chip active" data-note-style="sticky">纸胶带便利贴</button>
+        <button type="button" class="choice-chip" data-note-style="tape">和纸贴条</button>
+        <button type="button" class="choice-chip" data-note-style="ink">直接手写字</button>
+      </div>
+      <label class="form-label">纸张底色</label>
+      <div class="chip-row" id="notePaperRow">
+        <button type="button" class="swatch active" data-paper="#fff3b8" style="background:#fff3b8"></button>
+        <button type="button" class="swatch" data-paper="#ffdce5" style="background:#ffdce5"></button>
+        <button type="button" class="swatch" data-paper="#e3f1ff" style="background:#e3f1ff"></button>
+        <button type="button" class="swatch" data-paper="#e5f6df" style="background:#e5f6df"></button>
+        <button type="button" class="swatch" data-paper="#f9e6d4" style="background:#f9e6d4"></button>
+      </div>
+      <div class="btn-row">
+        <button type="button" class="btn-cancel" data-close-modal="noteModal">取消</button>
+        <button type="button" class="btn-save" id="noteConfirmBtn">贴上画板</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 存进纪念墙并开新画布弹窗 -->
+<div class="modal-backdrop hidden" id="archiveModal">
+  <div class="modal-card">
+    <div class="modal-header">
+      <h3>存进纪念墙并开新画布</h3>
+      <button type="button" class="modal-close" data-close-modal="archiveModal">×</button>
+    </div>
+    <div class="modal-body">
+      <label class="form-label">这张旧画布的纪念名称</label>
+      <input type="text" id="archiveTitleInput" class="form-input" maxlength="40" placeholder="例如：周日晚上的冰箱门">
+      <label class="form-label">留一句纪念附言（可选）</label>
+      <input type="text" id="archiveNoteInput" class="form-input" maxlength="160" placeholder="记下今天画画的小心情…">
+      <label class="form-label">新画布名称</label>
+      <input type="text" id="newBoardTitleInput" class="form-input" maxlength="40" value="新的涂鸦板">
+      <label class="form-label">新画布材质</label>
+      <select id="newBoardThemeSelect" class="form-input">
+        <option value="cream-fridge">奶油冰箱门</option>
+        <option value="warm-cork">暖木软木板</option>
+        <option value="linen-note">方格手账纸</option>
+        <option value="chalk-green">复古小黑板</option>
+      </select>
+      <div class="btn-row">
+        <button type="button" class="btn-cancel" data-close-modal="archiveModal">再画一会儿</button>
+        <button type="button" class="btn-save" id="confirmArchiveBtn">存墙并开新画布</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 纪念墙弹窗 -->
+<div class="modal-backdrop hidden" id="wallModal">
+  <div class="modal-card wall-modal-card">
+    <div class="modal-header">
+      <h3>🏠 小家涂鸦纪念墙</h3>
+      <button type="button" class="modal-close" data-close-modal="wallModal">×</button>
+    </div>
+    <div class="modal-body wall-modal-body">
+      <div id="wallGallery" class="wall-gallery"></div>
+    </div>
+  </div>
+</div>
+
+<div class="doodle-toast hidden" id="doodleToast"></div>
+
+<script src="/static/doodle-board.js?v=20261129-4"></script>
+</body>
+</html>

@@ -54,8 +54,12 @@ MOTION_TEXT = {
     "strong": "明显晃动",
 }
 LIGHT_TEXT = {
-    "dark": "环境黑暗",
-    "dim": "环境较暗",
+    "pitch_dark": "环境极暗",
+    "dark": "环境昏暗",
+    "dim": "室内偏暗",
+    "indoor_soft": "室内灯光柔和",
+    "indoor_bright": "室内明亮",
+    "outdoor": "日光充足",
     "normal": "环境光线正常",
     "bright": "环境明亮",
 }
@@ -301,7 +305,7 @@ class DeviceContextStore:
             possible_bed = (
                 phone_active
                 and posture in {"landscape_left", "landscape_right", "landscape"}
-                and light in {"dark", "dim"}
+                and light in {"pitch_dark", "dark", "dim"}
                 and pc.get("input_state") in {"idle", "unavailable", "unknown"}
             )
             if possible_bed:
@@ -313,7 +317,11 @@ class DeviceContextStore:
                         _number((phone.get("posture") or {}).get("since"), now),
                         _number((phone.get("motion") or {}).get("since"), now),
                     ),
-                    "evidence": ["手机横屏并有轻微移动", "环境较暗", "电脑没有近期输入"],
+                    "evidence": [
+                        "手机横屏并有轻微移动",
+                        LIGHT_TEXT.get(light, "室内偏暗"),
+                        "电脑没有近期输入",
+                    ],
                 }
             elif phone_active:
                 label = f"正在使用手机（{_clean_text(app, 40)}）" if app else "正在使用手机"
@@ -376,6 +384,27 @@ class DeviceContextStore:
         return f"电脑：{'，'.join(parts)}。" if parts else ""
 
     @staticmethod
+    def _format_light_observation(light_slot: dict) -> str:
+        text = LIGHT_TEXT.get(str(light_slot.get("value") or ""))
+        if not text:
+            return ""
+        details = []
+        raw_lux = light_slot.get("lux")
+        if raw_lux is not None and not isinstance(raw_lux, bool):
+            lux = _number(raw_lux, -1.0)
+            if isfinite(lux) and lux >= 0:
+                if lux < 10:
+                    lux_text = f"{lux:.1f}".rstrip("0").rstrip(".")
+                else:
+                    lux_text = str(int(round(lux)))
+                details.append(f"约{lux_text} lux")
+        if light_slot.get("occluded"):
+            details.append("传感器可能被遮挡")
+        if details:
+            return f"{text}（{'，'.join(details)}）"
+        return text
+
+    @staticmethod
     def _phone_observation_line(phone: dict[str, dict]) -> str:
         def value(key: str) -> str:
             return str((phone.get(key) or {}).get("value") or "")
@@ -385,11 +414,14 @@ class DeviceContextStore:
             ("screen", SCREEN_TEXT),
             ("posture", POSTURE_TEXT),
             ("motion", MOTION_TEXT),
-            ("light", LIGHT_TEXT),
         ):
             text = mapping.get(value(key))
             if text:
                 parts.append(text)
+
+        light_text = DeviceContextStore._format_light_observation(phone.get("light") or {})
+        if light_text:
+            parts.append(light_text)
 
         if value("proximity") == "near":
             parts.append("顶部被遮挡或贴近物体")

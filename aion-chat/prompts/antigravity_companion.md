@@ -13,6 +13,7 @@ skills: []
 rules: []
 plugins: []
 agents: []
+hooks: []
 ---
 
 # System Prompt

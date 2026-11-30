@@ -10,10 +10,16 @@ import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanFilter;
+import android.bluetooth.le.ScanResult;
+import android.bluetooth.le.ScanSettings;
 import android.content.Context;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
 import java.security.GeneralSecurityException;
@@ -22,14 +28,19 @@ import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.CRC32;
 
 @SuppressLint("MissingPermission")
 public final class MiBandGattSession {
+    private static final String TAG = "AionMiBand";
+    private static final long PROBE_SCAN_TIMEOUT_MS = 4_000L;
     private static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     private static final int HEART_RATE_COMMAND = 0x04;
     private static final int HEART_RATE_MODE_STOP = 0x00;
@@ -58,14 +69,14 @@ public final class MiBandGattSession {
     private BluetoothGattCharacteristic fetchData;
     private BluetoothGattCharacteristic heartRateMeasurement;
     private BluetoothGattCharacteristic batteryLevel;
-    private CountDownLatch serviceLatch;
-    private CountDownLatch descriptorLatch;
-    private CountDownLatch authLatch;
-    private CountDownLatch configLatch;
-    private CountDownLatch readLatch;
-    private CountDownLatch fetchLatch;
-    private CountDownLatch mtuLatch;
-    private CountDownLatch characteristicWriteLatch;
+    private volatile CountDownLatch serviceLatch;
+    private volatile CountDownLatch descriptorLatch;
+    private volatile CountDownLatch authLatch;
+    private volatile CountDownLatch configLatch;
+    private volatile CountDownLatch readLatch;
+    private volatile CountDownLatch fetchLatch;
+    private volatile CountDownLatch mtuLatch;
+    private volatile CountDownLatch characteristicWriteLatch;
     private volatile int characteristicWriteStatus = BluetoothGatt.GATT_SUCCESS;
     private volatile Exception operationError;
     private volatile int battery = -1;
@@ -106,26 +117,130 @@ public final class MiBandGattSession {
     public boolean isRealtime() { return realtime; }
 
     public void connect(String address, byte[] configuredAuthKey, long timeoutMillis) throws Exception {
+        connect(address, configuredAuthKey, timeoutMillis, false);
+    }
+
+    public void connect(String address, byte[] configuredAuthKey, long timeoutMillis,
+                        boolean probeByScanFirst) throws Exception {
         close();
-        authKey = Arrays.copyOf(configuredAuthKey, configuredAuthKey.length);
-        decoder = new MiBandProtocol.ChunkDecoder();
-        serviceLatch = new CountDownLatch(1);
-        operationError = null;
         BluetoothManager manager = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
         BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
         if (adapter == null || !adapter.isEnabled()) throw new IllegalStateException("蓝牙未开启");
-        BluetoothDevice device = adapter.getRemoteDevice(address);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE);
+
+        BluetoothDevice device;
+        long effectiveTimeout = timeoutMillis;
+        if (probeByScanFirst) {
+            ProbeOutcome outcome = probeDeviceByAddress(adapter, address, PROBE_SCAN_TIMEOUT_MS);
+            if (outcome.device != null) {
+                device = outcome.device;
+            } else if (outcome.scanCompletedCleanly) {
+                Log.i(TAG, "probe scan found no advertisement for saved band");
+                throw new IllegalStateException("未检测到手环蓝牙广播");
+            } else {
+                device = adapter.getRemoteDevice(address);
+                effectiveTimeout = Math.min(timeoutMillis, 12_000L);
+            }
         } else {
-            gatt = device.connectGatt(context, false, callback);
+            device = adapter.getRemoteDevice(address);
         }
-        await(serviceLatch, timeoutMillis, "连接或发现服务超时");
-        if (operationError != null) throw operationError;
-        negotiateMtu();
-        enableNotification(chunkRead, true, 5_000L);
-        authenticate(12_000L);
-        applyLowPowerHeartSettings();
+
+        try {
+            authKey = Arrays.copyOf(configuredAuthKey, configuredAuthKey.length);
+            decoder = new MiBandProtocol.ChunkDecoder();
+            serviceLatch = new CountDownLatch(1);
+            operationError = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE);
+            } else {
+                gatt = device.connectGatt(context, false, callback);
+            }
+            if (gatt == null) throw new IllegalStateException("无法发起 BLE 连接");
+            await(serviceLatch, effectiveTimeout, "连接或发现服务超时");
+            if (operationError != null) throw operationError;
+            if (!connected || gatt == null) throw new IllegalStateException("蓝牙连接未就绪");
+            negotiateMtu();
+            enableNotification(chunkRead, true, 5_000L);
+            authenticate(12_000L);
+            applyLowPowerHeartSettings();
+        } catch (Exception failure) {
+            close();
+            throw failure;
+        }
+    }
+
+    private static final class ProbeOutcome {
+        final BluetoothDevice device;
+        final boolean scanCompletedCleanly;
+
+        ProbeOutcome(BluetoothDevice device, boolean scanCompletedCleanly) {
+            this.device = device;
+            this.scanCompletedCleanly = scanCompletedCleanly;
+        }
+    }
+
+    private ProbeOutcome probeDeviceByAddress(BluetoothAdapter adapter, String address, long scanTimeoutMillis) {
+        String normalized = address == null ? "" : address.trim().toUpperCase(Locale.US);
+        BluetoothLeScanner scanner = adapter.getBluetoothLeScanner();
+        if (scanner == null || normalized.isEmpty()) {
+            Log.w(TAG, "probe scan unavailable, falling back to direct connect");
+            return new ProbeOutcome(null, false);
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<BluetoothDevice> matched = new AtomicReference<>();
+        AtomicBoolean scanFailed = new AtomicBoolean(false);
+        ScanCallback probeCallback = new ScanCallback() {
+            @Override public void onScanResult(int callbackType, ScanResult result) {
+                if (result != null && result.getDevice() != null) {
+                    matched.compareAndSet(null, result.getDevice());
+                    latch.countDown();
+                }
+            }
+
+            @Override public void onBatchScanResults(List<ScanResult> results) {
+                if (results == null) return;
+                for (ScanResult result : results) {
+                    if (result != null && result.getDevice() != null) {
+                        matched.compareAndSet(null, result.getDevice());
+                        latch.countDown();
+                        return;
+                    }
+                }
+            }
+
+            @Override public void onScanFailed(int errorCode) {
+                Log.w(TAG, "probe scan failed errorCode=" + errorCode);
+                scanFailed.set(true);
+                latch.countDown();
+            }
+        };
+
+        boolean started = false;
+        try {
+            List<ScanFilter> filters = Collections.singletonList(
+                    new ScanFilter.Builder().setDeviceAddress(normalized).build());
+            ScanSettings settings = new ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
+                    .build();
+            scanner.startScan(filters, settings, probeCallback);
+            started = true;
+            latch.await(scanTimeoutMillis, TimeUnit.MILLISECONDS);
+        } catch (SecurityException | IllegalStateException | IllegalArgumentException error) {
+            Log.w(TAG, "probe scan threw " + error.getClass().getSimpleName() + ": " + error.getMessage());
+            return new ProbeOutcome(null, false);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return new ProbeOutcome(null, false);
+        } finally {
+            if (started) {
+                try { scanner.stopScan(probeCallback); } catch (Exception ignored) {}
+            }
+        }
+        BluetoothDevice found = matched.get();
+        if (found != null) {
+            Log.i(TAG, "probe scan matched saved band");
+            return new ProbeOutcome(found, true);
+        }
+        return new ProbeOutcome(null, !scanFailed.get());
     }
 
     public int readBattery() throws Exception {
@@ -244,9 +359,18 @@ public final class MiBandGattSession {
             try { old.close(); } catch (Exception ignored) {}
         }
         chunkWrite = chunkRead = fetchMetadata = fetchData = heartRateMeasurement = batteryLevel = null;
-        CountDownLatch pendingWrite = characteristicWriteLatch;
-        if (pendingWrite != null) pendingWrite.countDown();
+        releaseAllLatches();
         authKey = null;
+    }
+
+    private void releaseAllLatches() {
+        CountDownLatch[] latches = {
+                serviceLatch, descriptorLatch, authLatch, configLatch,
+                readLatch, fetchLatch, mtuLatch, characteristicWriteLatch
+        };
+        for (CountDownLatch latch : latches) {
+            if (latch != null) latch.countDown();
+        }
     }
 
     private void authenticate(long timeoutMillis) throws Exception {
@@ -531,19 +655,52 @@ public final class MiBandGattSession {
             if (current != gatt) return;
             if (status == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) {
                 connected = true;
+                Log.i(TAG, "GATT connected, discovering services");
                 if (!current.discoverServices()) {
                     operationError = new IllegalStateException("无法发现手环服务");
-                    serviceLatch.countDown();
+                    CountDownLatch latch = serviceLatch;
+                    if (latch != null) latch.countDown();
                 }
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                 boolean wasConnected = connected;
-                connected = false;
-                authenticated = false;
+                boolean wasAuthenticated = authenticated;
+                Log.w(TAG, "GATT disconnected status=" + status + " newState=" + newState
+                        + " wasConnected=" + wasConnected + " wasAuthenticated=" + wasAuthenticated);
+                String reason = formatDisconnectReason(status);
+                if (operationError == null) {
+                    operationError = new IllegalStateException(reason);
+                }
                 realtime = false;
+                authenticated = false;
+                connected = false;
                 mainHandler.removeCallbacks(realtimeKeepalive);
-                if (serviceLatch != null) serviceLatch.countDown();
-                if (authLatch != null) authLatch.countDown();
-                if (wasConnected && listener != null) listener.onDisconnected("蓝牙连接已断开");
+                if (current == gatt) {
+                    gatt = null;
+                    chunkWrite = chunkRead = fetchMetadata = fetchData = heartRateMeasurement = batteryLevel = null;
+                }
+                if (newState != BluetoothProfile.STATE_DISCONNECTED) {
+                    try { current.disconnect(); } catch (Exception ignored) {}
+                }
+                try { current.close(); } catch (Exception ignored) {}
+                releaseAllLatches();
+                if (wasConnected && listener != null) listener.onDisconnected(reason);
+            }
+        }
+
+        private String formatDisconnectReason(int status) {
+            switch (status) {
+                case BluetoothGatt.GATT_SUCCESS:
+                    return "蓝牙连接已断开";
+                case 8:
+                    return "蓝牙连接超时断开 (status=8)";
+                case 19:
+                    return "手环主动断开连接 (status=19)";
+                case 22:
+                    return "手机端断开连接 (status=22)";
+                case 133:
+                    return "蓝牙底层连接异常 (status=133)";
+                default:
+                    return "蓝牙连接断开 (status=" + status + ")";
             }
         }
 

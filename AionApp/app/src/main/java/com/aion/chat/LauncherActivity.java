@@ -127,6 +127,22 @@ public class LauncherActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        com.aion.chat.supervision.AppSupervisionRuntime runtime =
+                com.aion.chat.supervision.AppSupervisionRuntime.get();
+        if (runtime != null) runtime.onAionsHomeForegroundChanged(true);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        com.aion.chat.supervision.AppSupervisionRuntime runtime =
+                com.aion.chat.supervision.AppSupervisionRuntime.get();
+        if (runtime != null) runtime.onAionsHomeForegroundChanged(false);
+    }
+
+    @Override
     public void onBackPressed() {
         if (!launchLogin.dismiss()) super.onBackPressed();
     }

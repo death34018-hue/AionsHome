@@ -7,6 +7,7 @@ import asyncio
 import contextvars
 import functools
 import inspect
+import json
 import os
 import time
 import uuid
@@ -17,6 +18,7 @@ from fastapi.responses import StreamingResponse
 from reply_timing import ReplyTiming
 
 
+SSE_KEEPALIVE_INTERVAL = 12.0
 _current = contextvars.ContextVar('chat_generation', default=None)
 _active = {}
 _stopped = OrderedDict()
@@ -40,6 +42,8 @@ class Generation:
         self.key = (surface, target, generation_id)
         self.cancelled = self.key in _stopped and _stopped[self.key] > time.monotonic() - 600
         self.tasks = set()
+        self.blocking_tasks = set()
+        self._finished_broadcast = False
         self.on_cancel = []
         self.streams = []
         self.partials = {}
@@ -49,13 +53,15 @@ class Generation:
         self.stop_task = None
         _active[self.key] = self
 
-    def start(self, coroutine):
+    def start(self, coroutine, *, background=False):
         token = _current.set(self)
         try:
             task = asyncio.create_task(coroutine)
         finally:
             _current.reset(token)
         self.tasks.add(task)
+        if not background:
+            self.blocking_tasks.add(task)
         task.add_done_callback(self._finished)
         if self.cancelled:
             task.cancel()
@@ -63,8 +69,17 @@ class Generation:
 
     def _finished(self, task):
         self.tasks.discard(task)
+        self.blocking_tasks.discard(task)
         if self.cancelled and self.stop_task is None:
             self.stop()  # An early stop may have arrived before this POST.
+        if not self.blocking_tasks and not self.cancelled and not self._finished_broadcast:
+            self._finished_broadcast = True
+            token = _current.set(None)
+            try:
+                asyncio.create_task(_broadcast_generation_finished(
+                    self.surface, self.target, self.id, self.message_ids))
+            finally:
+                _current.reset(token)
         if not self.tasks and not self.cancelled and _active.get(self.key) is self:
             _active.pop(self.key, None)
 
@@ -103,9 +118,32 @@ class Generation:
                 _active.pop(self.key, None)
 
 
-def spawn_generation_task(coroutine):
+async def _broadcast_generation_finished(surface, target, generation_id, message_ids):
+    try:
+        from ws import manager
+        await manager.broadcast({'type': 'generation_finished', 'data': {
+            'generation_id': generation_id, 'surface': surface, 'target': target,
+            'message_ids': list(message_ids),
+        }})
+    except Exception:
+        pass
+
+
+async def stream_generation_queue(queue, keepalive_interval=SSE_KEEPALIVE_INTERVAL):
+    while True:
+        try:
+            data = await asyncio.wait_for(queue.get(), timeout=keepalive_interval)
+        except TimeoutError:
+            yield ": ping\n\n"
+            continue
+        if data.get("type") == "done":
+            break
+        yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def spawn_generation_task(coroutine, *, background=False):
     scope = current_generation()
-    return scope.start(coroutine) if scope else asyncio.create_task(coroutine)
+    return scope.start(coroutine, background=background) if scope else asyncio.create_task(coroutine)
 
 
 def own_stream(stream):
@@ -143,7 +181,9 @@ def own_process(process):
 
 def generation_status(surface, target, generation_id):
     scope = _active.get((surface, target, generation_id))
-    return {'active': scope is not None, 'stopping': bool(scope and scope.cancelled),
+    active = bool(scope and (scope.blocking_tasks or scope.cancelled))
+    return {'active': active, 'stopping': bool(scope and scope.cancelled),
+            'background_active': bool(scope and scope.tasks and not scope.blocking_tasks),
             'message_ids': list(scope.message_ids) if scope else []}
 
 

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 96 96">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fde8d7"/>
+      <stop offset="100%" stop-color="#f3cdb2"/>
+    </linearGradient>
+  </defs>
+  <rect width="96" height="96" rx="26" fill="url(#bg)"/>
+  <ellipse cx="48" cy="79" rx="28" ry="4.5" fill="#8b5d3b" opacity="0.16"/>
+  <rect x="18" y="16" width="60" height="60" rx="12" fill="#b98354" stroke="#8c5c36" stroke-width="2"/>
+  <rect x="23" y="21" width="50" height="50" rx="8" fill="#fdf7ee"/>
+  <!-- tiny pixel magnet -->
+  <rect x="29" y="27" width="4" height="4" fill="#ef5350"/>
+  <rect x="33" y="27" width="4" height="4" fill="#ef5350"/>
+  <rect x="27" y="31" width="12" height="4" fill="#ef5350"/>
+  <rect x="29" y="35" width="8" height="4" fill="#ef5350"/>
+  <rect x="31" y="39" width="4" height="3" fill="#ef5350"/>
+  <!-- wobbly hand-drawn doodle -->
+  <path d="M44 35c5-6 14-5 19 1 3 4 1 11-5 12-5 1-7-5-1-7" fill="none" stroke="#4a7c59" stroke-width="3" stroke-linecap="round"/>
+  <!-- sticky note -->
+  <g transform="rotate(-5 55 56)">
+    <rect x="44" y="48" width="22" height="17" rx="3" fill="#ffe799" stroke="#d5b35d" stroke-width="1.2"/>
+    <rect x="50" y="45" width="10" height="4" rx="1" fill="#f4cfa8"/>
+    <path d="M48 55h14M48 60h10" stroke="#5b4636" stroke-width="1.8" stroke-linecap="round"/>
+  </g>
+  <!-- marker pen -->
+  <g transform="rotate(28 33 58)">
+    <rect x="29" y="45" width="7" height="22" rx="2.5" fill="#ff8359" stroke="#b54b2c" stroke-width="1.3"/>
+    <path d="M30 67l2.5 5 2.5-5z" fill="#3d312a"/>
+  </g>
+</svg>

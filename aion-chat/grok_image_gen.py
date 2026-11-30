@@ -124,20 +124,25 @@ async def _generate_bytes(request, paths, *, workspace=IMAGE_WORKSPACE):
 
 
 async def generate_grok_image(prompt, is_selfie=False, source_identity='', *, references=None):
+    from image_anchors import format_reference_label
     refs = list(references or [])
     reference_bytes = None
-    if is_selfie and not refs:
+    has_character_ref = any(r.get('kind') != 'user_ref' for r in refs)
+    if is_selfie and not has_character_ref:
         from image_gen import _selfie_reference_path
         path = _selfie_reference_path(source_identity)
         reference_bytes = path.read_bytes()
-        refs = [{'name': '自拍主角', 'path': path}]
+        refs.insert(0, {'name': '自拍主角', 'path': path})
     if len(refs) > REFERENCE_LIMIT:
-        raise ValueError(f'Grok 生图最多支持 {REFERENCE_LIMIT} 张人物锚点')
+        raise ValueError(f'Grok 生图最多支持 {REFERENCE_LIMIT} 张参考图')
     paths = [str(Path(ref['path']).resolve(strict=True)) for ref in refs]
-    labels = [f"参考图 {i} 对应人物：{ref['name']}。保持各自的面部特征。"
-              for i, ref in enumerate(refs, 1)]
+    labels = [label for i, ref in enumerate(refs, 1) if (label := format_reference_label(i, ref))]
     if refs:
-        labels.append('参考照片仅约束各自外貌；只画场景要求的出场人物，服饰、动作和环境按场景决定。')
+        labels.append(
+            '人物参考照片仅约束各自外貌；附带的用户参考图按其标注的参考重点执行。只画场景要求的出场人物。'
+            if any(r.get('kind') == 'user_ref' for r in refs) else
+            '参考照片仅约束各自外貌；只画场景要求的出场人物，服饰、动作和环境按场景决定。'
+        )
     request = {'prompt': '\n'.join([*labels, prompt]), 'aspect_ratio': 'auto' if paths else '1:1'}
     if paths:
         request['image'] = paths

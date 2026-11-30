@@ -3,8 +3,14 @@ package com.aion.chat.miband;
 import java.util.Calendar;
 
 public final class MiBandSyncSchedule {
+    public static final long LONG_OUTAGE_THRESHOLD_MILLIS = 6L * 60L * 60L * 1000L;
+    public static final long LONG_OUTAGE_RECONNECT_DELAY_MILLIS = 60L * 60L * 1000L;
+    public static final long SCREEN_WAKE_MIN_OFF_MILLIS = 15L * 60L * 1000L;
+    public static final long PAGE_NUDGE_MIN_INTERVAL_MILLIS = 60_000L;
+    public static final int SCAN_PROBE_FAILURE_THRESHOLD = 4;
+
     private static final long[] RECONNECT_DELAYS = {
-            5_000L, 15_000L, 30_000L, 60_000L, 3_600_000L
+            5_000L, 15_000L, 30_000L, 120_000L, 300_000L, 900_000L, 1_800_000L
     };
 
     private MiBandSyncSchedule() {}
@@ -29,6 +35,25 @@ public final class MiBandSyncSchedule {
     public static long reconnectDelayMillis(int failureIndex) {
         int index = Math.max(0, Math.min(failureIndex, RECONNECT_DELAYS.length - 1));
         return RECONNECT_DELAYS[index];
+    }
+
+    public static long reconnectDelayMillis(int failureIndex, long disconnectedDurationMillis) {
+        if (disconnectedDurationMillis >= LONG_OUTAGE_THRESHOLD_MILLIS) {
+            return LONG_OUTAGE_RECONNECT_DELAY_MILLIS;
+        }
+        return reconnectDelayMillis(failureIndex);
+    }
+
+    public static boolean shouldProbeByScanFirst(int reconnectFailures) {
+        return reconnectFailures >= SCAN_PROBE_FAILURE_THRESHOLD;
+    }
+
+    public static boolean shouldReconnectOnScreenOn(long screenOffDurationMillis) {
+        return screenOffDurationMillis >= SCREEN_WAKE_MIN_OFF_MILLIS;
+    }
+
+    public static boolean shouldAllowPageNudge(long nowMillis, long lastAttemptAtMillis) {
+        return lastAttemptAtMillis <= 0L || (nowMillis - lastAttemptAtMillis) >= PAGE_NUDGE_MIN_INTERVAL_MILLIS;
     }
 
     private static boolean isNight(int minute, MiBandPreferences.Settings settings) {

@@ -121,19 +121,21 @@ async def _download_image(client, url):
 
 async def generate_flowai_image(prompt, is_selfie, source_identity, *, model, references=None,
                                 flow_job_id=None, on_flow_job=None):
+    from image_anchors import format_reference_label
     limit = REFERENCE_LIMITS.get(model)
     if limit is None and not (flow_job_id and model == 'jimeng_imgref_v4.5'):
         raise ValueError('请选择支持的 Flow AI 生图模型')
     refs = list(references or [])
     reference_bytes = None
-    if is_selfie and not refs:
+    has_character_ref = any(r.get('kind') != 'user_ref' for r in refs)
+    if is_selfie and not has_character_ref:
         from image_gen import _selfie_reference_path
         path = _selfie_reference_path(source_identity)
         reference_bytes = path.read_bytes()
-        refs = [{'name': '自拍主角', 'path': path}]
+        refs.insert(0, {'name': '自拍主角', 'path': path})
     if not flow_job_id and len(refs) > limit:
-        raise ValueError(f'当前 Flow AI 模型最多支持 {limit} 张人物锚点')
-    labels = [f"参考图 {i} 对应人物：{r['name']}。保持各自的面部特征。" for i, r in enumerate(refs, 1)]
+        raise ValueError(f'当前 Flow AI 模型最多支持 {limit} 张参考图')
+    labels = [label for i, r in enumerate(refs, 1) if (label := format_reference_label(i, r))]
     aspect = re.search(r'(?<!\d)(21:9|16:9|3:2|4:3|1:1|3:4|2:3|9:16)(?!\d)', prompt.replace('：', ':'))
     try:
         async with asyncio.timeout(600), _flow_session() as call, httpx.AsyncClient(timeout=60) as client:

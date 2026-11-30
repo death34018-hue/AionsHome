@@ -331,7 +331,8 @@ const contextValueLabels = {
   on:'亮屏', off:'熄屏', active:'刚有输入', recent:'近期有输入', idle:'已空闲', unavailable:'不可用',
   portrait:'竖屏', portrait_upside_down:'倒竖屏', landscape_left:'左横屏', landscape_right:'右横屏',
   face_up:'正面朝上', face_down:'扣放', tilted:'倾斜', still:'静止', slight:'轻微移动',
-  moving:'移动中', strong:'明显晃动', dark:'黑暗', dim:'较暗', normal:'正常光线', bright:'明亮',
+  moving:'移动中', strong:'明显晃动', pitch_dark:'极暗/关灯', dark:'昏暗/微光', dim:'室内偏暗',
+  indoor_soft:'室内柔和', indoor_bright:'室内明亮', outdoor:'日光/强光', normal:'正常光线', bright:'明亮',
   near:'被遮挡/靠近', far:'未遮挡'
 };
 const contextFieldLabels = {
@@ -340,6 +341,19 @@ const contextFieldLabels = {
 };
 
 function contextLabel(value) { return contextValueLabels[value] || value || '未知'; }
+
+function formatPhoneSlotValue(key, slot) {
+  const base = contextLabel(slot?.display_value || slot?.value);
+  if (key !== 'light' || !slot) return base;
+  const details = [];
+  const lux = Number(slot.lux);
+  if (Number.isFinite(lux) && lux >= 0) {
+    details.push(`约 ${lux < 10 ? Number(lux.toFixed(1)) : Math.round(lux)} lux`);
+  }
+  if (slot.source === 'rear') details.push('后置光感');
+  if (slot.occluded) details.push('可能被遮挡');
+  return details.length ? `${base}（${details.join('，')}）` : base;
+}
 
 function contextAge(timestamp) {
   const seconds = Math.max(0, Date.now() / 1000 - Number(timestamp || 0));
@@ -360,7 +374,7 @@ async function loadDeviceContext() {
       pc.title ? `窗口：${pc.title}` : ''
     ].filter(Boolean);
     const phoneLines = Object.entries(phone).map(([key, slot]) =>
-      `${contextFieldLabels[key] || key}：${contextLabel(slot?.display_value || slot?.value)}（${contextAge(slot?.observed_at)}）`);
+      `${contextFieldLabels[key] || key}：${formatPhoneSlotValue(key, slot)}（${contextAge(slot?.observed_at)}）`);
     $('contextPc').textContent = pcLines.join('\n') || '暂无电脑状态';
     $('contextPhone').textContent = phoneLines.join('\n') || '暂无手机状态';
 

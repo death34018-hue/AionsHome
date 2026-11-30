@@ -78,6 +78,8 @@ public class WebViewActivity extends AppCompatActivity
     private LocalAsrBridge localAsrBridge;
     private AmbientSoundBridge ambientSoundBridge;
     private String targetUrl;
+    private String pendingSharedText;
+    private int pendingShareRetryCount = 0;
     private boolean initialPageLoadStarted = false;
     private boolean pageLoaded = false;
     private boolean activityResumed = false;
@@ -148,6 +150,7 @@ public class WebViewActivity extends AppCompatActivity
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        captureIncomingShare(getIntent());
 
         SharedPreferences launchPrefs =
                 getSharedPreferences("aion_prefs", MODE_PRIVATE);
@@ -160,6 +163,10 @@ public class WebViewActivity extends AppCompatActivity
                 launchPrefs.getBoolean("auto_connect", false),
                 launchPrefs.getString(
                         "saved_url", "http://192.168.1.100:8080/chat"));
+        if (launchUrl == null && pendingSharedText != null) {
+            launchUrl = WebViewLaunchPolicy.toShellUrl(
+                    launchPrefs.getString("saved_url", "http://192.168.1.100:8080/chat"));
+        }
         if (launchUrl == null) {
             Intent launcherIntent = new Intent(this, LauncherActivity.class);
             launcherIntent.putExtra(
@@ -507,6 +514,7 @@ public class WebViewActivity extends AppCompatActivity
                                 "window.onAionAppForegroundChanged?.(true)", null);
                     }
                     notifyClientUpdateReady();
+                    deliverPendingSharedText();
                 }
             }
 
@@ -939,9 +947,44 @@ public class WebViewActivity extends AppCompatActivity
             .show();
     }
 
+    private void captureIncomingShare(Intent intent) {
+        if (intent == null) return;
+        String shared = IncomingSharePolicy.extractSharedText(
+                intent.getAction(),
+                intent.getType(),
+                intent.getStringExtra(Intent.EXTRA_TEXT),
+                intent.getStringExtra(Intent.EXTRA_SUBJECT));
+        if (shared != null) {
+            pendingSharedText = shared;
+            pendingShareRetryCount = 0;
+            launchLogin.dismiss();
+        }
+    }
+
+    private void deliverPendingSharedText() {
+        final String text = pendingSharedText;
+        if (text == null || webView == null || !pageLoaded || isDestroyed()) return;
+        String script = IncomingSharePolicy.buildDeliverJs(text);
+        webView.evaluateJavascript(script, result -> mainHandler.post(() -> {
+            if ("true".equals(result)) {
+                if (text.equals(pendingSharedText)) {
+                    pendingSharedText = null;
+                    pendingShareRetryCount = 0;
+                }
+            } else if (text.equals(pendingSharedText) && pendingShareRetryCount < 3 && !isDestroyed()) {
+                pendingShareRetryCount++;
+                mainHandler.postDelayed(this::deliverPendingSharedText, 500);
+            }
+        }));
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        captureIncomingShare(intent);
+        if (pendingSharedText != null && webView != null && pageLoaded) {
+            deliverPendingSharedText();
+        }
         if (intent.hasExtra("url") || intent.hasExtra(AttentionCall.EXTRA_MESSAGE)) launchLogin.dismiss();
         if (!intent.hasExtra(AttentionCall.EXTRA_MESSAGE)) return;
         setIntent(intent);

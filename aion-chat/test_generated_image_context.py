@@ -130,3 +130,35 @@ class RetriedImageContextTests(unittest.IsolatedAsyncioTestCase):
                 for actor in ('aion', 'connor'):
                     merged = await context_builder.fetch_merged_timeline(actor, 3, room_id='room')
                     self.assertEqual(image_urls(context_builder.render_merged_timeline(merged, actor)), [])
+
+
+class UserReferenceCollectionTests(unittest.TestCase):
+    def test_collect_user_reference_images_tracks_only_active_user_turn(self):
+        old_user = '/uploads/old.png'
+        pose_ref = '/cr-uploads/2026-11-29/pose.jpg'
+        quoted_album = '/uploads/album/quoted.png'
+        ai_generated = '/uploads/album/ai_out.png'
+        rows = [
+            message('user', 1, [old_user]),
+            message('aion', 2),
+            message('user', 3, [pose_ref]),
+            message('user', 4, [{'type': 'image', 'url': quoted_album}]),
+            message('aion', 5, [{'type': 'image', 'url': ai_generated, 'generated_at': 5}]),
+        ]
+        with patch('ai_providers.prepare_image_context_attachment',
+                   return_value='/uploads/image-context/compressed.jpg'):
+            # Simulates second AI responder (Connor) after Aion replied in the same turn.
+            history = context_builder.render_merged_timeline(rows, 'connor')
+            collected = context_builder.collect_user_reference_images(history)
+            self.assertEqual(collected, [pose_ref, {'type': 'image', 'url': quoted_album}])
+            self.assertEqual(
+                context_builder.collect_user_reference_images(
+                    context_builder.render_merged_timeline(rows, 'connor', include_image_attachments=False)
+                ),
+                [],
+            )
+            rows.append(message('user', 6))
+            self.assertEqual(
+                context_builder.collect_user_reference_images(context_builder.render_merged_timeline(rows, 'aion')),
+                [],
+            )

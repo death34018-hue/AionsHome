@@ -79,6 +79,16 @@ async def move_photos(body: PhotoMove):
     return {"moved": moved, "skipped": len(set(body.photo_ids)) - moved}
 
 
+class PhotoBatchDelete(BaseModel):
+    photo_ids: list[str] = Field(min_length=1, max_length=1000)
+
+
+@router.post("/photos/delete")
+async def delete_photos(body: PhotoBatchDelete):
+    result = await asyncio.to_thread(get_album_store().delete_photos, body.photo_ids)
+    return {"ok": True, **result}
+
+
 class PhotoUpdate(BaseModel):
     title: str | None = Field(None, max_length=160)
     note: str | None = Field(None, max_length=5000)
@@ -100,10 +110,10 @@ async def update_photo(photo_id: str, body: PhotoUpdate):
 
 @router.delete("/photos/{photo_id}")
 async def remove_photo(photo_id: str):
-    removed = await asyncio.to_thread(get_album_store().remove_photo, photo_id)
-    if not removed:
-        raise HTTPException(404, "照片已移出相册或不存在")
-    return {"ok": True, "files_preserved": True}
+    result = await asyncio.to_thread(get_album_store().delete_photos, [photo_id])
+    if not result["deleted"]:
+        raise HTTPException(404, "照片已删除或不存在")
+    return {"ok": True, "deleted": 1, "freed_bytes": result["freed_bytes"], "files_deleted": True}
 
 
 @router.get("/photos/{photo_id}/thumbnail")

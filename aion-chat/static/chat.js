@@ -130,6 +130,9 @@ window.addEventListener('storage', e => {
 
 // ── 初始化 ──
 async function init() {
+  if (window.AionTtsAudio && isTTSPlaybackAllowed()) {
+    window.AionTtsAudio.stopAutoPlayback?.();
+  }
   const modelReady = privateModelReady = api("GET", "/api/models").then(result => {
     models = result;
     const selected = conversations.find(c => c.id === currentConvId)?.model || $("modelSelect").value;
@@ -1040,6 +1043,9 @@ function stopLiveTTSQueue() {
   window.AionTtsAudio?.stopAutoPlayback?.();
   ttsManualStop = true;
   clearTTSResumeTimer();
+  if (typeof clearTTSWaitTimer === 'function') clearTTSWaitTimer();
+  if (typeof clearTTSStartTimer === 'function') clearTTSStartTimer();
+  if (typeof bumpTTSPlayToken === 'function') bumpTTSPlayToken();
   ttsAudio.pause();
   ttsAudio.endSpeech?.();
   ttsAudio.src = '';
@@ -1108,8 +1114,10 @@ function bumpTTSPlaybackState() {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') refreshTTSPlaybackState();
-  else {
+  if (document.visibilityState === 'hidden') {
+    if (window.AionTtsAudio) markTTSBackgrounded();
+    refreshTTSPlaybackState();
+  } else {
     bumpTTSPlaybackState();
     reconcilePrivateSync();
     loadSystemLogs();
@@ -1256,11 +1264,114 @@ function enqueueTTSChunk(msgId, seq, url, createdAt, targetClientId, text = "", 
   if (!ttsPlaying) playNextTTSChunk();
 }
 
+let ttsWaitTimer = null;
+let ttsWaitKey = '';
+let ttsStartTimer = null;
+let ttsPlayToken = 0;
+let ttsBackgroundedAt = 0;
+
+function getTTSWaitTimeoutMs() {
+  return (typeof ttsWaitTimeoutMs === 'number' && ttsWaitTimeoutMs > 0) ? ttsWaitTimeoutMs : 60000;
+}
+
+function isTTSBackgroundStale() {
+  return ttsBackgroundedAt > 0 && (Date.now() - ttsBackgroundedAt >= getTTSWaitTimeoutMs());
+}
+
+function discardStaleTTSQueue() {
+  clearTTSWaitTimer();
+  clearTTSStartTimer();
+  for (const id of new Set([...Object.keys(ttsChunkQueues), ...ttsPlayOrder])) {
+    if (typeof suppressTTSMsg === 'function') suppressTTSMsg(id);
+  }
+  ttsChunkQueues = {};
+  ttsPlayOrder = [];
+  if (typeof ttsAcceptAfter === 'number') ttsAcceptAfter = Date.now() / 1000;
+  if (!ttsPlaying) {
+    ttsAudio.endSpeech?.();
+  }
+}
+
+function markTTSBackgrounded() {
+  if (!ttsBackgroundedAt) ttsBackgroundedAt = Date.now();
+  for (const queue of Object.values(ttsChunkQueues)) queue.finished = true;
+  if (!ttsPlaying) _cleanupFinishedTTS();
+}
+
+function handleTTSForegroundResume() {
+  const stale = isTTSBackgroundStale();
+  ttsBackgroundedAt = 0;
+  if (stale) discardStaleTTSQueue();
+}
+
+function bumpTTSPlayToken() {
+  ttsPlayToken++;
+}
+
+function clearTTSWaitTimer() {
+  if (ttsWaitTimer && typeof clearTimeout === 'function') {
+    clearTimeout(ttsWaitTimer);
+  }
+  ttsWaitTimer = null;
+  ttsWaitKey = '';
+}
+
+function clearTTSStartTimer() {
+  if (ttsStartTimer && typeof clearTimeout === 'function') {
+    clearTimeout(ttsStartTimer);
+  }
+  ttsStartTimer = null;
+}
+
+function scheduleTTSWaitTimeout(msgId, expectedSeq) {
+  if (typeof setTimeout !== 'function') return;
+  const key = `${msgId}:${expectedSeq}`;
+  if (ttsWaitTimer && ttsWaitKey === key) return;
+  clearTTSWaitTimer();
+  ttsWaitKey = key;
+  ttsWaitTimer = setTimeout(() => {
+    ttsWaitTimer = null;
+    ttsWaitKey = '';
+    if (ttsPlaying || ttsPlayOrder[0] !== msgId) return;
+    const q = ttsChunkQueues[msgId];
+    if (!q || q.finished || q.nextPlay !== expectedSeq || q.chunks[expectedSeq] !== undefined) return;
+    if (typeof suppressTTSMsg === 'function') suppressTTSMsg(msgId);
+    ttsAudio.endSpeech?.();
+    ttsPlayOrder.shift();
+    delete ttsChunkQueues[msgId];
+    ttsPlaying = false;
+    playNextTTSChunk();
+  }, getTTSWaitTimeoutMs());
+}
+
+function scheduleTTSStartTimeout(token, msgId, q) {
+  clearTTSStartTimer();
+  if (typeof setTimeout !== 'function') return;
+  ttsStartTimer = setTimeout(() => {
+    ttsStartTimer = null;
+    if (token !== ttsPlayToken || !ttsPlaying || ttsPlayOrder[0] !== msgId || ttsChunkQueues[msgId] !== q) return;
+    ttsPlayToken++;
+    clearTTSResumeTimer();
+    ttsAudio.pause();
+    ttsAudio.src = '';
+    if (typeof suppressTTSMsg === 'function') suppressTTSMsg(msgId);
+    ttsAudio.endSpeech?.();
+    ttsPlayOrder.shift();
+    delete ttsChunkQueues[msgId];
+    ttsPlaying = false;
+    playNextTTSChunk();
+  }, getTTSWaitTimeoutMs());
+}
+
 async function playNextTTSChunk() {
+  if (!ttsPlaying && isTTSBackgroundStale()) {
+    discardStaleTTSQueue();
+    return;
+  }
   ttsAudio.prefetchQueued?.(ttsChunkQueues, ttsPlayOrder);
   const hasChatroomTTS = ttsPlayOrder.some(id => id.startsWith('cm_'));
   const voiceCallActive = !!(window.VoiceCall && window.VoiceCall.isActive && window.VoiceCall.isActive());
-  if (!hasChatroomTTS && !ttsEnabled && !Object.values(ttsChunkQueues).some(q => q.expressive) && !voiceCallActive && !(typeof videoCall !== 'undefined' && videoCall.active)) { ttsAudio.endSpeech?.(); ttsPlaying = false; return; }
+  if (!hasChatroomTTS && !ttsEnabled && !Object.values(ttsChunkQueues).some(q => q.expressive) && !voiceCallActive && !(typeof videoCall !== 'undefined' && videoCall.active)) { clearTTSWaitTimer(); clearTTSStartTimer(); ttsAudio.endSpeech?.(); ttsPlaying = false; return; }
 
   // 找到当前应该播放的 msgId
   while (ttsPlayOrder.length > 0) {
@@ -1276,6 +1387,7 @@ async function playNextTTSChunk() {
       if (q.finished) {
         const maxSeq = Object.keys(q.chunks).length > 0 ? Math.max(...Object.keys(q.chunks).map(Number)) : -1;
         if (nextSeq > maxSeq) {
+          clearTTSWaitTimer();
           ttsAudio.endSpeech?.();
           ttsPlayOrder.shift();
           delete ttsChunkQueues[msgId];
@@ -1283,6 +1395,7 @@ async function playNextTTSChunk() {
         }
         while (q.nextPlay <= maxSeq && q.chunks[q.nextPlay] === undefined) q.nextPlay++;
         if (q.nextPlay > maxSeq) {
+          clearTTSWaitTimer();
           ttsAudio.endSpeech?.();
           ttsPlayOrder.shift();
           delete ttsChunkQueues[msgId];
@@ -1292,22 +1405,28 @@ async function playNextTTSChunk() {
         url = chunk && typeof chunk === "object" ? chunk.url : chunk;
       }
       if (url === undefined) {
-        // 下一个分段还没到，等待
+        // 下一个分段还没到，等待（超过超时时间则自动丢弃卡住的队头）
         ttsPlaying = false;
+        scheduleTTSWaitTimeout(msgId, q.nextPlay);
         return;
       }
     }
 
     // 播放这个分段
+    clearTTSWaitTimer();
     ttsPlaying = true;
     ttsManualStop = false;
     clearTTSResumeTimer();
+    const token = ++ttsPlayToken;
 	    try {
 	      ttsAudio.beginSpeech?.();
 	      ttsAudio.src = url;
 	      _notifyVoiceCallPrivateTTSStart(msgId, q.nextPlay, chunk);
 	      ttsAudio.onended = () => {
+	        if (token !== ttsPlayToken) return;
+	        ttsPlayToken++;
 	        clearTTSResumeTimer();
+	        clearTTSStartTimer();
 	        ttsPlaying = false;
 	        q.nextPlay++;
 	        if (window.VoiceCall && window.VoiceCall.handleTTSChunkEnd) {
@@ -1316,7 +1435,10 @@ async function playNextTTSChunk() {
 	        playNextTTSChunk();
 	      };
 	      ttsAudio.onerror = () => {
+	        if (token !== ttsPlayToken) return;
+	        ttsPlayToken++;
 	        clearTTSResumeTimer();
+	        clearTTSStartTimer();
 	        ttsPlaying = false;
 	        q.nextPlay++;
 	        if (window.VoiceCall && window.VoiceCall.handleTTSChunkEnd) {
@@ -1324,24 +1446,32 @@ async function playNextTTSChunk() {
 	        }
 	        playNextTTSChunk();
 	      };
-      ttsAudio.onplaying = clearTTSResumeTimer;
+      ttsAudio.onplaying = () => {
+        clearTTSResumeTimer();
+        clearTTSStartTimer();
+      };
       ttsAudio.onpause = () => {
-        if (ttsAudio.ended) return;
+        if (token !== ttsPlayToken || ttsAudio.ended) return;
         scheduleTTSResume();
       };
+      scheduleTTSStartTimeout(token, msgId, q);
       await ttsAudio.play().catch(() => {
         // 外部 App 抢占音频焦点时，play() 可能会短暂失败；保留当前分片，等待焦点恢复。
-        scheduleTTSResume();
+        if (token === ttsPlayToken) scheduleTTSResume();
       });
       return;
     } catch(e) {
       console.error('TTS chunk播放失败:', e);
+      if (token === ttsPlayToken) ttsPlayToken++;
+      clearTTSStartTimer();
       ttsPlaying = false;
       q.nextPlay++;
     }
   }
 
   // 所有消息播完
+  clearTTSWaitTimer();
+  clearTTSStartTimer();
   ttsAudio.endSpeech?.();
   ttsPlaying = false;
 	  if (voiceInCall || (typeof videoCall !== 'undefined' && videoCall.active)) {
@@ -1366,6 +1496,10 @@ function finishTTSForMsg(msgId, createdAt, targetClientId) {
 }
 
 function finishPendingTTS() {
+  if (!ttsPlaying && isTTSBackgroundStale()) {
+    discardStaleTTSQueue();
+    return;
+  }
   for (const queue of Object.values(ttsChunkQueues)) queue.finished = true;
   _cleanupFinishedTTS();
 }
@@ -1611,6 +1745,9 @@ async function reconcilePrivateSync() {
       if (!more) break;
     }
     privateSyncRetryDelay = 1000;
+    if (typeof _chatControl !== 'undefined' && (_chatControl.active || _chatControl.retryStop)) {
+      _chatControl.reconcileActive({ force: true });
+    }
     if (more) schedulePrivateSyncRetry(0);
   })().catch(e => {
     console.warn('[chat sync] reconcile failed:', e);
@@ -1633,6 +1770,7 @@ function connectWS() {
     socket.send(JSON.stringify({type:'register_client',client_id:_clientId}));
     _sendTTSState();
     reconcilePrivateSync();
+    _chatControl.reconcileActive({ force: true });
   };
   socket.onmessage = e => {
     if (ws !== socket || privateSocketRecovery.received(socket) === false) return;
@@ -1653,9 +1791,15 @@ function connectWS() {
 
 const privateSocketRecovery = createSocketRecovery({ getSocket: () => ws, connect: connectWS, onDisconnect: finishPendingTTS });
 window.aionCheckSocket = () => privateSocketRecovery.check();
-window.addEventListener('online', window.aionCheckSocket);
+window.addEventListener('online', () => {
+  window.aionCheckSocket();
+  _chatControl.reconcileActive({ force: true });
+});
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') window.aionCheckSocket();
+  if (document.visibilityState === 'visible') {
+    window.aionCheckSocket();
+    _chatControl.reconcileActive({ force: true });
+  }
 });
 
 function handleSync(msg) {
@@ -1669,6 +1813,7 @@ function handleSync(msg) {
   if (msg.type === 'rps_updated') { window.AionRps?.onUpdate(msg.data); return; }
   if (msg.type === 'chat_ambience') { window.AionAmbienceSync.receive(msg.data); return; }
   if (msg.type === 'generation_stopped') { _chatControl.remoteStop(msg.data); return; }
+  if (msg.type === 'generation_finished') { _chatControl.remoteFinish(msg.data); return; }
   if (!_chatControl.accepts(msg)) return;
   const { type, data } = msg;
 
@@ -1702,6 +1847,11 @@ function handleSync(msg) {
         streamingAiId = null;
         renderMessages();
       }
+      else if (currentMessages.find(m => m.id === data.id)?.attachments?.some(a => a?.type === 'image_generation_pending')) {
+        upsertCurrentMessage(data);
+        playRecv();
+        renderMessages();
+      }
       // 临时用户消息被真实消息替换
       else if (currentMessages.find(m => m.id === "temp_user") && data.role === "user") {
         upsertCurrentMessage(data, { replaceTempUser: true });
@@ -1715,7 +1865,6 @@ function handleSync(msg) {
         if (data.role === 'assistant' && camCheckMsgId) dismissCamCheckIndicator();
         if (data.role === 'assistant' && poiSearchMsgId) dismissPoiSearchIndicator();
         if (data.role === 'assistant' && activityCheckMsgId) dismissActivityCheckIndicator();
-        if (data.role === 'assistant' && imageGenMsgId) dismissImageGenIndicator();
         renderMessages();
         // TTS 现在由服务端流式推送 tts_chunk，不再需要前端主动合成
         // 语音通话中但 TTS 未启用时，通知语音模块 AI 说完了
@@ -1724,6 +1873,9 @@ function handleSync(msg) {
         }
       }
       scrollBottom();
+    }
+    if (data.role === 'assistant' && _chatControl.active?.target === data.conv_id) {
+      _chatControl.reconcileActive();
     }
     const ci = conversations.findIndex(c => c.id === data.conv_id);
     if (ci >= 0) {
@@ -1735,6 +1887,11 @@ function handleSync(msg) {
     if (data.conv_id === currentConvId) {
       const mi = currentMessages.findIndex(m => m.id === data.id);
       if (mi >= 0) { currentMessages[mi] = data; renderMessages(); }
+      else if (data.attachments?.some(a => a?.type === 'image_generation_pending')) {
+        upsertCurrentMessage(data);
+        renderMessages();
+        scrollBottom();
+      }
     }
   } else if (type === 'kitchen_changed') {
     window.KitchenCards?.refresh();
@@ -1793,22 +1950,6 @@ function handleSync(msg) {
       if (data.autoplay && data.cards && data.cards.length) {
         playMusicOnline(data.cards[0].id);
       }
-    }
-  } else if (type === "image_gen_start") {
-    // 通过 WebSocket 收到生图开始（语音发送时前端没有 SSE 流）
-    if (data.conv_id === currentConvId && !streamingAiId) {
-      handleImageGenStart(data);
-    }
-  } else if (type === "image_gen_done") {
-    // 生图完成 → 移除占位指示器
-    if (data.conv_id === currentConvId) {
-      dismissImageGenIndicator();
-    }
-  } else if (type === "image_gen_failed") {
-    // 生图失败 → 移除占位指示器
-    if (data.conv_id === currentConvId) {
-      dismissImageGenIndicator();
-      showToast(data.error || '图片生成失败，请稍后重试');
     }
   } else if (type === "song_gen_start") {
     if (data.conv_id === currentConvId && !streamingAiId) {
@@ -2192,6 +2333,11 @@ function renderPrivateMessageHTML(m) {
   const isUser = m.role === 'user';
   const isAssistant = m.role === 'assistant';
   const roleLabel = isUser ? (worldBook.user_name || '你') : (worldBook.ai_name || 'AI');
+  if (isAssistant && m.attachments?.some(a => a?.type === 'image_generation_pending')) {
+    return `<div class="msg-row assistant" id="m_${m.id}" data-msg-id="${m.id}">
+      <div class="image-gen-indicator" role="status">🎨 ${escHtml(roleLabel)} 正在画图<span class="ig-dots" aria-hidden="true"><span></span><span></span><span></span></span></div>
+    </div>`;
+  }
   const time = m.created_at ? fmtTime(m.created_at) : '';
   const starLabel = m.starred ? '取消星标' : '⭐ 星标';
   const actionsHtml = `${isUser ? `<button onclick="editMsg('${m.id}');closeMsgMenus()">编辑</button>` : `<button onclick="editAiMsg('${m.id}');closeMsgMenus()">编辑</button><button onclick="regenerateMsg('${m.id}');closeMsgMenus()">重新生成</button>`}<button onclick="delMsg('${m.id}');closeMsgMenus()">删除</button><button onclick="copyMsg('${m.id}');closeMsgMenus()">复制</button><button onclick="toggleStar('${m.id}');closeMsgMenus()">${starLabel}</button>`;
@@ -2342,19 +2488,6 @@ function renderMessages() {
       indicator.className = 'activity-check-indicator';
       indicator.id = 'activity_check_loading';
       indicator.innerHTML = `📊 ${escHtml(aiName)} 正在查看过去${minutes}分钟的动态<span class="activity-dots"><span></span><span></span><span></span></span>`;
-      const msgBody = row.querySelector('.msg-body');
-      (msgBody || row).appendChild(indicator);
-    }
-  }
-  // 恢复 [SELFIE/DRAW] 生图加载指示器
-  if (imageGenMsgId) {
-    const row = document.getElementById('m_' + imageGenMsgId);
-    if (row && !row.querySelector('.image-gen-indicator')) {
-      const aiName = worldBook.ai_name || 'AI';
-      const indicator = document.createElement('div');
-      indicator.className = 'image-gen-indicator';
-      indicator.id = 'image_gen_loading';
-      indicator.innerHTML = `🎨 ${escHtml(aiName)} 正在发送图片<span class="ig-dots"><span></span><span></span><span></span></span>`;
       const msgBody = row.querySelector('.msg-body');
       (msgBody || row).appendChild(indicator);
     }
@@ -3263,6 +3396,9 @@ const privateNativeMessages = window.NativeMessageSync?.create({
       if (streamingAiId === msg.id) { streamingAiId = null; _stopTypingAnim(); }
     }
     renderMessages();
+    if (msg.role === 'assistant' && _chatControl.active?.target === msg.conv_id) {
+      _chatControl.reconcileActive();
+    }
   },
 });
 window.onAionNativeMessages = () => privateNativeMessages?.drain();
@@ -3313,7 +3449,7 @@ function renameCurrent() {
 
 // ── 发送/停止按钮切换 ──
 function handleSendBtn() {
-  if (sending || _chatControl.active || _chatControl.retryStop) { stopGeneration(); } else { send(); }
+  if (sending || _chatControl.active) { stopGeneration(); } else { send(); }
 }
 
 function _showStopBtn() {
@@ -3326,7 +3462,7 @@ function _showStopBtn() {
 }
 
 function _showSendBtn() {
-  if (_chatControl.active || _chatControl.retryStop) { _showStopBtn(); return; }
+  if (_chatControl.active) { _showStopBtn(); return; }
   const btn = $("sendBtn");
   btn.classList.remove('stop-mode');
   btn.title = '发送';
@@ -3336,7 +3472,7 @@ function _showSendBtn() {
 }
 
 function _updateSendBtnState() {
-  if (sending || _chatControl.active || _chatControl.retryStop) return;
+  if (sending || _chatControl.active) return;
   const btn = $("sendBtn");
   btn.disabled = !$("input").value.trim() && !pendingAttachments.length && !window.AionRps?.pendingRoundId();
 }
@@ -3374,10 +3510,33 @@ const _chatControl = new ChatGenerationControl({
     streamingAiId = null;
     currentMessages = currentMessages.filter(m => !((generation.messageIds.has(m.id) || m.id === 'temp_edit_thinking') && m.content === '...'));
     renderMessages();
-    _showStopBtn();
-    $('sendBtn').title = '确认后台停止';
+    _showSendBtn();
   },
-  onFinish: () => _showSendBtn(),
+  onRemoteFinish(generation) {
+    (generation?.messageIds || []).forEach(id => {
+      if (ttsChunkQueues[id] && !ttsChunkQueues[id].finished) finishTTSForMsg(id);
+    });
+    sending = false;
+    _abortController = null;
+    _stopTypingAnim();
+    streamingAiId = null;
+    currentMessages = currentMessages.filter(m => !((generation.messageIds.has(m.id) || m.id === 'temp_edit_thinking') && m.content === '...'));
+    renderMessages();
+    _showSendBtn();
+    if (currentConvId === generation.target) {
+      const el = $('messages');
+      const nearBottom = !el || (el.scrollHeight - el.scrollTop - el.clientHeight < 120);
+      refreshCurrentConversationFromServer({ scroll: nearBottom });
+    }
+  },
+  onFinish(generation) {
+    _showSendBtn();
+    if (generation?.stalled && !generation?.completed && currentConvId === generation.target) {
+      const el = $('messages');
+      const nearBottom = !el || (el.scrollHeight - el.scrollTop - el.clientHeight < 120);
+      refreshCurrentConversationFromServer({ scroll: nearBottom });
+    }
+  },
   onReconcile(generation, result) {
     const ids = result.message_ids || [];
     ids.forEach(suppressTTSMsg);
@@ -3387,7 +3546,8 @@ const _chatControl = new ChatGenerationControl({
     renderMessages();
   },
   onError(message) {
-    if (!_chatControl.active) _showStopBtn();
+    if (_chatControl.active) _showStopBtn();
+    else _showSendBtn();
     $('sendBtn').title = message;
     addErrorToSystemLog(message);
   },
@@ -3441,8 +3601,8 @@ async function send() {
     await _processSSEStream(res);
 
   } catch (err) {
-    if (err.name === 'AbortError') {
-      console.log("用户中止生成");
+    if (err.name === 'AbortError' || generation.completed) {
+      if (err.name === 'AbortError' && !generation.completed) console.log("用户中止生成");
     } else {
       console.error("发送失败:", err);
       _stopTypingAnim();
@@ -3471,6 +3631,26 @@ function privateStreamAlreadyFinal(event, messageId) {
     ['start', 'cli_status', 'stream_reset', 'chunk', 'replace', 'stream_error'].includes(event.type);
 }
 
+async function _readGenerationSSEChunk(reader, generation) {
+  try {
+    return await ChatGenerationControl.readChunk(reader, 45000);
+  } catch (err) {
+    if (generation?.completed) {
+      reader.cancel().catch(() => {});
+      return { done: true, value: undefined, silent: true };
+    }
+    if (err?.code === 'SSE_STALL_TIMEOUT' && !generation?.stopped) {
+      reader.cancel().catch(() => {});
+      if (generation) generation.stalled = true;
+      const done = generation ? await _chatControl.reconcileActive({ force: true }) : false;
+      if (done || generation?.completed || generation?.lastStatus?.active) {
+        return { done: true, value: undefined, silent: true };
+      }
+    }
+    throw err;
+  }
+}
+
 async function _processSSEStream(res) {
     const generation = res.chatGeneration;
     const reader = res.body.getReader();
@@ -3478,11 +3658,15 @@ async function _processSSEStream(res) {
     let aiMsgId = null;
     let aiContent = "";
     let aiFinalAlreadyReceived = false;
+    let streamInterrupted = false;
     let buf = "";
 
     while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
+      const { done, value, silent } = await _readGenerationSSEChunk(reader, generation);
+      if (done) {
+        if (silent) streamInterrupted = true;
+        break;
+      }
       buf += decoder.decode(value, { stream: true });
       const lines = buf.split("\n");
       buf = lines.pop();
@@ -3553,18 +3737,18 @@ async function _processSSEStream(res) {
             showMemoryRecordHint(data.msg_id, data.content);
           } else if (data.type === "video_call_incoming") {
             if (typeof videoCall !== 'undefined') videoCall.handleIncomingIndicator(data);
-          } else if (data.type === "image_gen_start") {
-            handleImageGenStart(data);
           } else if (data.type === "song_gen_start") {
             handleSongGenStart(data);
           }
         } catch {}
       }
     }
-    if (aiMsgId) finishTTSForMsg(aiMsgId);
-    if (aiMsgId && !aiFinalAlreadyReceived) playRecv();
-    if ((voiceInCall || (typeof videoCall !== 'undefined' && videoCall.active)) && !ttsEnabled) {
-      notifyVoiceAiSpeaking(false);
+    if (!streamInterrupted) {
+      if (aiMsgId) finishTTSForMsg(aiMsgId);
+      if (aiMsgId && !aiFinalAlreadyReceived) playRecv();
+      if ((voiceInCall || (typeof videoCall !== 'undefined' && videoCall.active)) && !ttsEnabled) {
+        notifyVoiceAiSpeaking(false);
+      }
     }
 }
 
@@ -3670,11 +3854,15 @@ async function saveEdit(id) {
     const decoder = new TextDecoder();
     let aiMsgId = null;
     let aiContent = '';
+    let streamInterrupted = false;
     let buf = '';
 
     while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
+      const { done, value, silent } = await _readGenerationSSEChunk(reader, generation);
+      if (done) {
+        if (silent) streamInterrupted = true;
+        break;
+      }
       buf += decoder.decode(value, { stream: true });
       const lines = buf.split('\n');
       buf = lines.pop();
@@ -3745,21 +3933,21 @@ async function saveEdit(id) {
             showMemoryRecordHint(data.msg_id, data.content);
           } else if (data.type === 'video_call_incoming') {
             if (typeof videoCall !== 'undefined') videoCall.handleIncomingIndicator(data);
-          } else if (data.type === 'image_gen_start') {
-            handleImageGenStart(data);
           } else if (data.type === 'song_gen_start') {
             handleSongGenStart(data);
           }
         } catch {}
       }
     }
-    if (aiMsgId) finishTTSForMsg(aiMsgId);
-    if ((voiceInCall || (typeof videoCall !== 'undefined' && videoCall.active)) && !ttsEnabled) {
-      notifyVoiceAiSpeaking(false);
+    if (!streamInterrupted) {
+      if (aiMsgId) finishTTSForMsg(aiMsgId);
+      if ((voiceInCall || (typeof videoCall !== 'undefined' && videoCall.active)) && !ttsEnabled) {
+        notifyVoiceAiSpeaking(false);
+      }
     }
   } catch (err) {
-    if (err.name === 'AbortError') {
-      console.log("用户中止编辑重发");
+    if (err.name === 'AbortError' || generation.completed) {
+      if (err.name === 'AbortError' && !generation.completed) console.log("用户中止编辑重发");
     } else {
       console.error('编辑重发失败:', err);
       _stopTypingAnim();
@@ -3811,11 +3999,14 @@ async function regenerateMsg(aiMsgId) {
     });
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
-    let newId = null, aiContent = "", buf = "";
+    let newId = null, aiContent = "", streamInterrupted = false, buf = "";
 
     while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
+      const { done, value, silent } = await _readGenerationSSEChunk(reader, generation);
+      if (done) {
+        if (silent) streamInterrupted = true;
+        break;
+      }
       buf += decoder.decode(value, { stream: true });
       const lines = buf.split("\n");
       buf = lines.pop();
@@ -3876,8 +4067,6 @@ async function regenerateMsg(aiMsgId) {
             showMemoryRecordHint(d.msg_id, d.content);
           } else if (d.type === "video_call_incoming") {
             if (typeof videoCall !== 'undefined') videoCall.handleIncomingIndicator(d);
-          } else if (d.type === "image_gen_start") {
-            handleImageGenStart(d);
           } else if (d.type === "song_gen_start") {
             handleSongGenStart(d);
           }
@@ -3885,13 +4074,15 @@ async function regenerateMsg(aiMsgId) {
       }
     }
     // TTS 由服务端流式推送，标记该消息 TTS 分段完成
-    if (newId) finishTTSForMsg(newId);
-    if ((voiceInCall || (typeof videoCall !== 'undefined' && videoCall.active)) && !ttsEnabled) {
-      notifyVoiceAiSpeaking(false);
+    if (!streamInterrupted) {
+      if (newId) finishTTSForMsg(newId);
+      if ((voiceInCall || (typeof videoCall !== 'undefined' && videoCall.active)) && !ttsEnabled) {
+        notifyVoiceAiSpeaking(false);
+      }
     }
   } catch (err) {
-    if (err.name === 'AbortError') {
-      console.log("用户中止重新生成");
+    if (err.name === 'AbortError' || generation.completed) {
+      if (err.name === 'AbortError' && !generation.completed) console.log("用户中止重新生成");
     } else {
       console.error("重新生成失败:", err);
       _stopTypingAnim();
@@ -4058,34 +4249,6 @@ function handleActivityCheck(convId, n, msgId) {
   activityCheckSafetyTimer = setTimeout(() => dismissActivityCheckIndicator(), 30000);
 }
 
-// ── [SELFIE/DRAW] 生图处理 ──
-let imageGenMsgId = null;
-let imageGenSafetyTimer = null;
-function dismissImageGenIndicator() {
-  imageGenMsgId = null;
-  if (imageGenSafetyTimer) { clearTimeout(imageGenSafetyTimer); imageGenSafetyTimer = null; }
-  const el = document.getElementById('image_gen_loading');
-  if (el) el.remove();
-}
-function handleImageGenStart(data) {
-  const msgId = data.msg_id;
-  if (imageGenMsgId) return; // 防重复
-  imageGenMsgId = msgId;
-  const aiName = worldBook.ai_name || 'AI';
-  const msgRow = msgId ? document.getElementById('m_' + msgId) : null;
-  if (msgRow) {
-    const indicator = document.createElement('div');
-    indicator.className = 'image-gen-indicator';
-    indicator.id = 'image_gen_loading';
-    indicator.innerHTML = `🎨 ${escHtml(aiName)} 正在发送图片<span class="ig-dots"><span></span><span></span><span></span></span>`;
-    const msgBody = msgRow.querySelector('.msg-body');
-    (msgBody || msgRow).appendChild(indicator);
-    scrollBottom();
-  }
-  // 保底120秒安全超时（生图较慢）
-  imageGenSafetyTimer = setTimeout(() => dismissImageGenIndicator(), 120000);
-}
-
 let songGenMsgId = null;
 let songGenSafetyTimer = null;
 function dismissSongGenIndicator() {
@@ -4155,9 +4318,16 @@ function cancelImageLongPress() {
   imageLongPressState = null;
 }
 
+async function quoteImageToInput(url) {
+  await ChatImagePreview.quoteToAttachments(url, pendingAttachments, renderPreview, '/api/upload');
+}
+
 function showImageSaveMenu(url) {
   cancelImageLongPress();
-  ChatImagePreview.showSaveMenu(url, openImageViewer);
+  ChatImagePreview.showSaveMenu(url, openImageViewer, {
+    onQuote: quoteImageToInput,
+    onQuoted: () => $('input')?.focus(),
+  });
 }
 
 function openImageViewer(url, img) {
@@ -4728,6 +4898,8 @@ function renderAttachments(atts) {
       mediaHtml += buildDateSummaryCard(item);
     } else if (typeof item === 'object' && item.type === 'link_preview') {
       mediaHtml += buildLinkPreviewCard(item);
+    } else if (typeof item === 'object' && item.type === 'xhs_note_card') {
+      mediaHtml += window.XhsCards?.render(item) || '';
     } else if (typeof item === 'object' && item.type === 'wish_fulfillment') {
       wishHtml += buildWishFulfillmentCard(item);
     } else if (typeof item === 'object' && item.type === 'music') {
@@ -4809,7 +4981,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
 function renderPreview() {
   const area = $('previewArea');
-  if (!pendingAttachments.length) { area.className = 'preview-area'; area.innerHTML = ''; return; }
+  if (!pendingAttachments.length) {
+    area.className = 'preview-area';
+    area.innerHTML = '';
+    if (typeof _updateSendBtnState === 'function') _updateSendBtnState();
+    return;
+  }
   area.className = 'preview-area has-files';
   area.innerHTML = pendingAttachments.map((a, i) => {
     const isVid = a.type && a.type.startsWith('video/');
@@ -4818,6 +4995,7 @@ function renderPreview() {
     const status = a.uploading ? `<span style="position:absolute;bottom:0;left:0;right:0;background:#000a;color:white;font-size:11px;text-align:center" role="status">${escHtml(a.status)}</span>` : '';
     return `<div class="preview-item">${media}${status}<button class="preview-remove" onclick="removeAttachment(${i})">✕</button></div>`;
   }).join('');
+  if (typeof _updateSendBtnState === 'function') _updateSendBtnState();
 }
 
 function removeAttachment(i) {
@@ -5364,7 +5542,7 @@ async function _voiceSendMessage(audioBlob, duration, localTranscript = null, ta
     // 复用和 send() 完全相同的 SSE 处理逻辑
     await _processSSEStream(res);
   } catch (err) {
-    if (err.name !== 'AbortError') console.error('[VoiceMsg] Send error:', err);
+    if (err.name !== 'AbortError' && !generation.completed) console.error('[VoiceMsg] Send error:', err);
   } finally {
     if (_chatControl.isCurrent(generation)) {
       sending = false;
@@ -5968,10 +6146,22 @@ function notifySubPageLifecycle(frame, visible) {
 }
 
 window.onAionAppForegroundChanged = function(active) {
-  _aionAppForeground = !!active;
+  const nextActive = !!active;
+  const wasForeground = _aionAppForeground;
+  _aionAppForeground = nextActive;
+  if (window.AionTtsAudio) {
+    if (!nextActive) markTTSBackgrounded();
+    else if (!wasForeground) handleTTSForegroundResume();
+  }
   reportPhoneHomePage();
   _sendTTSState();
   notifySubPageLifecycle(activeSubPageFrame, !!activeSubPageFrame);
+  for (const frame of persistentSubPageFrames.values()) {
+    if (frame === activeSubPageFrame) continue;
+    try {
+      frame.contentWindow?.onAionAppForegroundChanged?.(_aionAppForeground);
+    } catch (e) {}
+  }
 };
 
 document.addEventListener('visibilitychange', () => {
@@ -6346,6 +6536,61 @@ window.FamilyDynamicsInline?.attach({
     ? `who=aion&limit=${parseInt($('contextSlider').value) || 30}&conv_id=${encodeURIComponent(currentConvId)}`
     : '',
 });
+// ── 接收原生系统分享（小红书/外链等） ──
+window.handleAionIncomingShare = function(rawText) {
+  const text = String(rawText || '').trim();
+  if (!text) return true;
+  let overlay = document.getElementById('xhsShareChooserOverlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'xhsShareChooserOverlay';
+    overlay.className = 'xhs-share-chooser-overlay';
+    overlay.innerHTML = `<div class="xhs-share-chooser" role="dialog" aria-modal="true" aria-label="选择发送位置">
+      <h3>要把这条分享发到哪里？</h3>
+      <div class="xhs-share-preview" id="xhsSharePreview"></div>
+      <div class="xhs-share-actions">
+        <button type="button" class="primary" id="xhsShareToPrivateBtn"></button>
+        <button type="button" class="secondary" id="xhsShareToRoomBtn">发到聊天室（群聊 / Connor）</button>
+        <button type="button" class="secondary" id="xhsShareCancelBtn">取消</button>
+      </div>
+    </div>`;
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) overlay.classList.remove('show');
+    });
+    document.body.appendChild(overlay);
+  }
+  const aiLabel = (worldBook && worldBook.ai_name) || 'Aion';
+  const preview = text.length > 80 ? text.slice(0, 80) + '…' : text;
+  overlay.querySelector('#xhsSharePreview').textContent = preview;
+  const privBtn = overlay.querySelector('#xhsShareToPrivateBtn');
+  privBtn.textContent = `发给 ${aiLabel}（私聊）`;
+  privBtn.onclick = () => {
+    overlay.classList.remove('show');
+    closeSubPage(true);
+    const input = $('input');
+    if (input) {
+      input.value = input.value.trim() ? `${input.value}\n${text}` : text;
+      autoResize(input);
+      _updateSendBtnState();
+      input.focus();
+    }
+  };
+  overlay.querySelector('#xhsShareToRoomBtn').onclick = () => {
+    overlay.classList.remove('show');
+    try { sessionStorage.setItem('aion_pending_share_text', text); } catch (_) {}
+    openSubPage('/chatroom');
+    const frame = persistentSubPageFrames.get('/chatroom');
+    try {
+      frame?.contentWindow?.postMessage({ type: 'aion-incoming-share', text }, location.origin);
+    } catch (_) {}
+  };
+  overlay.querySelector('#xhsShareCancelBtn').onclick = () => {
+    overlay.classList.remove('show');
+  };
+  overlay.classList.add('show');
+  return true;
+};
+
 startChatApp();
 
 let expressiveReplaySequence = 0;

@@ -64,6 +64,7 @@ _DOCUMENT_ROUTES = {
     "/texas-holdem": "table-games.html",
     "/seeky": "seeky.html",
     "/wishes": "wishes.html",
+    "/doodle-board": "doodle-board.html",
     "/xhs-lite": "xhs-lite.html",
     "/xhs-lite-logs": "xhs-lite-logs.html",
     "/health": "health.html",

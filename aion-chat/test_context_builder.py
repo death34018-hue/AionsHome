@@ -295,3 +295,108 @@ class FamilyDynamicsTimelineTest(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertTrue(all(set(item) == {"id", "timestamp", "kind", "title"} for item in items))
+
+
+class UserImageTurnRetentionTest(unittest.TestCase):
+    def _timeline(self, rows):
+        with (
+            patch("context_builder.load_worldbook", return_value={"ai_name": "Aion", "user_name": "Ithil"}),
+            patch("chatroom.load_chatroom_config", return_value={"connor_name": "Connor"}),
+        ):
+            return {
+                actor: render_merged_timeline(rows, actor)[1:]
+                for actor in ("aion", "connor")
+            }
+
+    def test_retains_single_turn_and_replaces_expired_turn_with_placeholder(self):
+        img_one = "/uploads/one.jpg"
+        img_two = "/uploads/two.jpg"
+        turn_one = [
+            {"source": "private", "sender": "user", "content": "", "created_at": 1, "attachments": [img_one, img_two]},
+        ]
+        rendered_one = self._timeline(turn_one)["aion"]
+        self.assertEqual(rendered_one[0]["attachments"], [img_one, img_two])
+        self.assertNotIn("[发送了", rendered_one[0]["content"])
+
+        turn_two = [
+            *turn_one,
+            {"source": "private", "sender": "assistant", "content": "看到了", "created_at": 2, "attachments": []},
+            {"source": "private", "sender": "user", "content": "继续聊别的", "created_at": 3, "attachments": []},
+        ]
+        rendered_two = self._timeline(turn_two)["aion"]
+        self.assertNotIn("attachments", rendered_two[0])
+        self.assertIn("[发送了2张图片]", rendered_two[0]["content"])
+        self.assertNotIn("attachments", rendered_two[2])
+
+    def test_consecutive_unreplied_user_messages_stay_in_one_turn(self):
+        img = "/uploads/batch.jpg"
+        rows = [
+            {"source": "group", "sender": "user", "content": "", "created_at": 1, "attachments": [img]},
+            {"source": "group", "sender": "user", "content": "帮我看看这张", "created_at": 2, "attachments": []},
+        ]
+        before_reply = self._timeline(rows)
+        for actor in ("aion", "connor"):
+            self.assertEqual(before_reply[actor][0]["attachments"], [img])
+            self.assertNotIn("[发送了", before_reply[actor][0]["content"])
+
+        # 第一位 AI 回复后，当前轮尚未出现新一轮用户发言，另一位 AI 仍应看到原图。
+        after_first_ai = [
+            *rows,
+            {"source": "group", "sender": "aion", "content": "我看完啦", "created_at": 3, "attachments": []},
+        ]
+        for_connor = self._timeline(after_first_ai)["connor"]
+        self.assertEqual(for_connor[0]["attachments"], [img])
+
+        # 下一轮用户开口后，上一轮图片附件退场并补上占位提示。
+        next_turn = [
+            *after_first_ai,
+            {"source": "group", "sender": "user", "content": "谢谢，换下一个话题", "created_at": 4, "attachments": []},
+        ]
+        after_next_user = self._timeline(next_turn)
+        for actor in ("aion", "connor"):
+            self.assertNotIn("attachments", after_next_user[actor][0])
+            self.assertIn("[发送了1张图片]", after_next_user[actor][0]["content"])
+
+    def test_system_family_and_peer_dm_do_not_split_user_turn(self):
+        img = "/uploads/keep.jpg"
+        rows = [
+            {"source": "group", "sender": "user", "content": "", "created_at": 1, "attachments": [img]},
+            {
+                "source": "group",
+                "sender": "system",
+                "content": "拍一拍提示",
+                "created_at": 2,
+                "attachments": [{"type": "system_model_context"}],
+            },
+            {"source": "family", "sender": "system", "content": "Aion发布了朋友圈", "created_at": 3, "attachments": []},
+            {"source": "peer_dm", "sender": "aion", "content": "私下聊一句", "created_at": 4, "attachments": []},
+            {"source": "group", "sender": "user", "content": "再补一句说明", "created_at": 5, "attachments": []},
+        ]
+        rendered = self._timeline(rows)
+        for actor in ("aion", "connor"):
+            self.assertEqual(rendered[actor][0]["attachments"], [img])
+            self.assertNotIn("[发送了", rendered[actor][0]["content"])
+
+    def test_requoting_image_in_next_turn_attaches_only_to_latest_turn(self):
+        img = "/uploads/photo.jpg"
+        rows = [
+            {"source": "private", "sender": "user", "content": "先发一次", "created_at": 1, "attachments": [img]},
+            {"source": "private", "sender": "assistant", "content": "刚才没看清右下角", "created_at": 2, "attachments": []},
+            {"source": "private", "sender": "user", "content": "再看一次右下角", "created_at": 3, "attachments": [img]},
+        ]
+        rendered = self._timeline(rows)["aion"]
+        self.assertNotIn("attachments", rendered[0])
+        self.assertIn("[发送了1张图片]", rendered[0]["content"])
+        self.assertEqual(rendered[2]["attachments"], [img])
+        self.assertNotIn("[发送了", rendered[2]["content"])
+
+    def test_quoted_album_image_uses_compressed_context_copy(self):
+        album_url = "/uploads/album/generated.png"
+        normal_url = "/uploads/normal.jpg"
+        rows = [
+            {"source": "private", "sender": "user", "content": "看这两张", "created_at": 1, "attachments": [album_url, normal_url]},
+        ]
+        with patch("ai_providers.prepare_image_context_attachment", return_value="/uploads/image-context/cached.jpg") as prep:
+            rendered = render_merged_timeline(rows, "aion")[1:]
+        prep.assert_called_once_with(album_url)
+        self.assertEqual(rendered[0]["attachments"], ["/uploads/image-context/cached.jpg", normal_url])

@@ -675,6 +675,78 @@ public class AppSupervisionRuntimePolicyTest {
         assertTrue(unlocked.store.loadBootScopedState("test-boot").getStates().isEmpty());
     }
 
+    @Test
+    public void appLockAndDeviceLockReturnButtonsBothRouteToAionsHome() {
+        AppSupervisionOverlay.ReturnAction appAction =
+                AppSupervisionOverlay.returnAction(false);
+        AppSupervisionOverlay.ReturnAction deviceAction =
+                AppSupervisionOverlay.returnAction(true);
+
+        assertEquals(com.aion.chat.R.string.device_lock_home_button,
+                appAction.buttonTextResId);
+        assertEquals(com.aion.chat.WebViewActivity.class,
+                appAction.targetActivityClass);
+        assertEquals(deviceAction.buttonTextResId, appAction.buttonTextResId);
+        assertEquals(deviceAction.targetActivityClass, appAction.targetActivityClass);
+    }
+
+    @Test
+    public void returningToAionsHomePostponesPendingLockGuardAndClearsWhenAionsHomeResumes() {
+        Harness harness = new Harness(true);
+        harness.runtime.debugSetLock(
+                "group-1", 60, "role-main", "稍后再用", "lock-return-home");
+        harness.runtime.onPackageForeground("com.example.main");
+        assertEquals(SupervisionOverlayDecision.Mode.APP_LOCK, harness.overlay.lastMode);
+        int evaluatedBeforeReturn = harness.overlay.evaluateCount;
+
+        harness.scheduler.advanceMillis(1_900L);
+        harness.overlay.notifyReturnHome();
+        harness.scheduler.advanceMillis(100L);
+        harness.scheduler.runDue();
+        assertEquals(evaluatedBeforeReturn, harness.overlay.evaluateCount);
+
+        harness.runtime.onAionsHomeForegroundChanged(true);
+        assertEquals(SupervisionOverlayDecision.Mode.HIDDEN, harness.overlay.lastMode);
+        harness.scheduler.advanceMillis(2_000L);
+        harness.scheduler.runDue();
+        assertEquals(evaluatedBeforeReturn, harness.overlay.evaluateCount);
+    }
+
+    @Test
+    public void returningToAionsHomeStillSelfHealsLockIfAionsHomeNeverResumes() {
+        Harness harness = new Harness(true);
+        harness.runtime.debugSetLock(
+                "group-1", 60, "role-main", "稍后再用", "lock-self-heal-after-click");
+        harness.runtime.onPackageForeground("com.example.main");
+        int evaluatedBeforeReturn = harness.overlay.evaluateCount;
+
+        harness.scheduler.advanceMillis(1_900L);
+        harness.overlay.notifyReturnHome();
+        harness.scheduler.advanceMillis(100L);
+        harness.scheduler.runDue();
+        assertEquals(evaluatedBeforeReturn, harness.overlay.evaluateCount);
+
+        harness.scheduler.advanceMillis(1_900L);
+        harness.scheduler.runDue();
+        assertTrue(harness.overlay.evaluateCount > evaluatedBeforeReturn);
+        assertEquals(SupervisionOverlayDecision.Mode.APP_LOCK, harness.overlay.lastMode);
+    }
+
+    @Test
+    public void returningToAionsHomeInvalidatesInFlightForegroundReconcile() {
+        Harness harness = new Harness(true);
+        harness.detector.deferOneShot = true;
+        harness.runtime.debugSetLock(
+                "group-1", 60, "role-main", "稍后再用", "lock-stale-reconcile");
+        harness.runtime.onPackageForeground("com.example.main");
+        harness.runtime.reconcileForegroundOnce();
+        int evaluatedBeforeReturn = harness.overlay.evaluateCount;
+
+        harness.overlay.notifyReturnHome();
+        harness.detector.pendingOneShotListener.onForegroundPackage("com.example.main");
+        assertEquals(evaluatedBeforeReturn, harness.overlay.evaluateCount);
+    }
+
     private static final class Harness {
         final AppSupervisionEngine engine;
         final FakeDetector detector = new FakeDetector();
@@ -708,12 +780,18 @@ public class AppSupervisionRuntimePolicyTest {
         int pollNowCount;
         int oneShotCount;
         String oneShotPackage;
+        boolean deferOneShot;
+        Listener pendingOneShotListener;
 
         @Override public void start(Listener listener) { startCount++; }
         @Override public void stop() { stopCount++; }
         @Override public void pollNow() { pollNowCount++; }
         @Override public void pollOnce(Listener listener) {
             oneShotCount++;
+            if (deferOneShot) {
+                pendingOneShotListener = listener;
+                return;
+            }
             if (oneShotPackage != null) listener.onForegroundPackage(oneShotPackage);
         }
     }

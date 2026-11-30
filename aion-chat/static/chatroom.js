@@ -351,13 +351,76 @@ const _ttsEngine = (function() {
   const audio = crCreateHiddenAudio();
   let _cbId = 0; // 回调去重 ID，防止 onended/onerror/catch 多次触发
   let _resumeTimer = null;
+  let _waitTimer = null;
+  let _waitKey = '';
+  let _startTimer = null;
+  let _backgroundedAt = 0;
   let _stopRequested = false;
+
+  const getWaitTimeoutMs = () => (typeof crTtsWaitTimeoutMs === 'number' && crTtsWaitTimeoutMs > 0 ? crTtsWaitTimeoutMs : 60000);
+  const isBackgroundStale = () => _backgroundedAt > 0 && (Date.now() - _backgroundedAt >= getWaitTimeoutMs());
 
   const clearResumeTimer = () => {
     if (_resumeTimer) {
       clearTimeout(_resumeTimer);
       _resumeTimer = null;
     }
+  };
+
+  const clearWaitTimer = () => {
+    if (_waitTimer && typeof clearTimeout === 'function') {
+      clearTimeout(_waitTimer);
+    }
+    _waitTimer = null;
+    _waitKey = '';
+  };
+
+  const clearStartTimer = () => {
+    if (_startTimer && typeof clearTimeout === 'function') {
+      clearTimeout(_startTimer);
+    }
+    _startTimer = null;
+  };
+
+  const scheduleWaitTimeout = (msgId, expectedSeq) => {
+    if (typeof setTimeout !== 'function') return;
+    const key = `${msgId}:${expectedSeq}`;
+    if (_waitTimer && _waitKey === key) return;
+    clearWaitTimer();
+    _waitKey = key;
+    _waitTimer = setTimeout(() => {
+      _waitTimer = null;
+      _waitKey = '';
+      if (eng.playing || eng.playOrder[0] !== msgId) return;
+      const q = eng.chunkQueues[msgId];
+      if (!q || q.finished || q.nextPlay !== expectedSeq || q.chunks[expectedSeq] !== undefined) return;
+      if (typeof crSuppressTTSMsg === 'function') crSuppressTTSMsg(msgId);
+      eng.audio.endSpeech?.();
+      eng.playOrder.shift();
+      delete eng.chunkQueues[msgId];
+      eng.playing = false;
+      eng._next();
+    }, getWaitTimeoutMs());
+  };
+
+  const scheduleStartTimeout = (myId, msgId, q) => {
+    clearStartTimer();
+    if (typeof setTimeout !== 'function') return;
+    _startTimer = setTimeout(() => {
+      _startTimer = null;
+      if (myId !== _cbId || !eng.playing || eng.playOrder[0] !== msgId || eng.chunkQueues[msgId] !== q) return;
+      _cbId++;
+      clearResumeTimer();
+      eng.audio.pause();
+      eng.audio.src = '';
+      if (typeof crSuppressTTSMsg === 'function') crSuppressTTSMsg(msgId);
+      eng.audio.endSpeech?.();
+      eng.playOrder.shift();
+      delete eng.chunkQueues[msgId];
+      eng.playing = false;
+      crAmbientResumeAfterTts();
+      eng._next();
+    }, getWaitTimeoutMs());
   };
 
   const scheduleResume = () => {
@@ -372,12 +435,33 @@ const _ttsEngine = (function() {
     }, 1500);
   };
 
+  const discardStaleQueue = () => {
+    clearResumeTimer();
+    clearWaitTimer();
+    clearStartTimer();
+    const clearedIds = Array.from(new Set([...Object.keys(eng.chunkQueues), ...eng.playOrder]));
+    if (typeof crSuppressTTSMsg === 'function') {
+      clearedIds.forEach(id => crSuppressTTSMsg(id));
+    }
+    eng.chunkQueues = {};
+    eng.playOrder = [];
+    if (!eng.playing) {
+      eng.audio.endSpeech?.();
+      crAmbientResumeAfterTts();
+      crNotifyVoiceCallTTSEnd();
+    }
+  };
+
   const eng = {
     audio: audio,
     playing: false,
     chunkQueues: {},
     playOrder: [],
     _next() {
+      if (!eng.playing && isBackgroundStale()) {
+        discardStaleQueue();
+        return;
+      }
       eng.audio.prefetchQueued?.(eng.chunkQueues, eng.playOrder);
       while (eng.playOrder.length > 0) {
         const msgId = eng.playOrder[0];
@@ -388,18 +472,20 @@ const _ttsEngine = (function() {
         if (url === undefined) {
           if (q.finished) {
             const maxSeq = Object.keys(q.chunks).length > 0 ? Math.max(...Object.keys(q.chunks).map(Number)) : -1;
-            if (q.nextPlay > maxSeq) { eng.audio.endSpeech?.(); eng.playOrder.shift(); delete eng.chunkQueues[msgId]; continue; }
+            if (q.nextPlay > maxSeq) { clearWaitTimer(); eng.audio.endSpeech?.(); eng.playOrder.shift(); delete eng.chunkQueues[msgId]; continue; }
             while (q.nextPlay <= maxSeq && q.chunks[q.nextPlay] === undefined) q.nextPlay++;
-            if (q.nextPlay > maxSeq) { eng.audio.endSpeech?.(); eng.playOrder.shift(); delete eng.chunkQueues[msgId]; continue; }
+            if (q.nextPlay > maxSeq) { clearWaitTimer(); eng.audio.endSpeech?.(); eng.playOrder.shift(); delete eng.chunkQueues[msgId]; continue; }
             item = q.chunks[q.nextPlay];
             url = item && typeof item === "object" ? item.url : item;
           }
           if (url === undefined) {
             eng.playing = false;
             crAmbientResumeAfterTts();
+            scheduleWaitTimeout(msgId, q.nextPlay);
             return;
           }
         }
+        clearWaitTimer();
         eng.playing = true;
 	        _stopRequested = false;
 	        clearResumeTimer();
@@ -408,13 +494,14 @@ const _ttsEngine = (function() {
 	        const seq = q.nextPlay;
 	        let startNotified = false;
 	        const notifyStart = () => {
-	          if (startNotified) return;
+	          if (myId !== _cbId || startNotified) return;
 	          startNotified = true;
 	          crNotifyVoiceCallTTSStart(msgId, seq, item);
 	        };
 	        const advance = () => {
 	          if (myId !== _cbId) return; // 过时回调，忽略
 	          clearResumeTimer();
+	          clearStartTimer();
 	          _cbId++;
 	          eng.playing = false;
 	          q.nextPlay++;
@@ -426,20 +513,26 @@ const _ttsEngine = (function() {
 	        eng.audio.onended = advance;
 	        eng.audio.onerror = advance;
 	        eng.audio.onplaying = () => {
+	          if (myId !== _cbId) return;
 	          clearResumeTimer();
+	          clearStartTimer();
 	          notifyStart();
 	        };
         eng.audio.onpause = () => {
           if (myId !== _cbId || eng.audio.ended) return;
           scheduleResume();
         };
+        scheduleStartTimeout(myId, msgId, q);
 	        eng.audio.play().then(notifyStart).catch((err) => {
+          if (myId !== _cbId) return;
           // 外部 App 抢占音频焦点时，play() 可能会短暂失败；保留当前分片，等待焦点恢复。
           crReportAudioPlayFailure('live chunk', err, eng.audio);
           scheduleResume();
         });
         return;
 	      }
+	      clearWaitTimer();
+	      clearStartTimer();
 	      eng.audio.endSpeech?.();
 	      eng.playing = false;
 	      crAmbientResumeAfterTts();
@@ -465,18 +558,47 @@ const _ttsEngine = (function() {
         const qq = eng.chunkQueues[id];
         if (!qq || !qq.finished) break;
         const maxSeq = Object.keys(qq.chunks).length > 0 ? Math.max(...Object.keys(qq.chunks).map(Number)) : -1;
-        if (qq.nextPlay > maxSeq) { eng.audio.endSpeech?.(); eng.playOrder.shift(); delete eng.chunkQueues[id]; } else break;
+        if (qq.nextPlay > maxSeq) { clearWaitTimer(); eng.audio.endSpeech?.(); eng.playOrder.shift(); delete eng.chunkQueues[id]; } else break;
       }
       if (!eng.playing) eng._next();
     },
     connectionLost() {
+      if (!eng.playing && isBackgroundStale()) {
+        discardStaleQueue();
+        return;
+      }
       for (const queue of Object.values(eng.chunkQueues)) queue.finished = true;
       if (!eng.playing) eng._next();
+    },
+    markBackgrounded() {
+      if (!_backgroundedAt) _backgroundedAt = Date.now();
+      for (const queue of Object.values(eng.chunkQueues)) queue.finished = true;
+      if (!eng.playing) {
+        while (eng.playOrder.length > 0) {
+          const id = eng.playOrder[0];
+          const qq = eng.chunkQueues[id];
+          if (!qq || !qq.finished) break;
+          const maxSeq = Object.keys(qq.chunks).length > 0 ? Math.max(...Object.keys(qq.chunks).map(Number)) : -1;
+          if (qq.nextPlay > maxSeq) { clearWaitTimer(); eng.audio.endSpeech?.(); eng.playOrder.shift(); delete eng.chunkQueues[id]; } else break;
+        }
+        if (eng.playOrder.length > 0) eng._next();
+      }
+    },
+    handleForegroundResume() {
+      const stale = isBackgroundStale();
+      _backgroundedAt = 0;
+      if (stale) {
+        discardStaleQueue();
+        return true;
+      }
+      return false;
     },
     stop() {
       _cbId++;
       _stopRequested = true;
       clearResumeTimer();
+      clearWaitTimer();
+      clearStartTimer();
 	      eng.audio.pause(); eng.audio.src = '';
 	      eng.audio.endSpeech?.();
 	      eng.chunkQueues = {}; eng.playOrder = []; eng.playing = false;
@@ -506,9 +628,20 @@ function crTtsPlaybackAllowed() {
   return window.AionTtsAudio?.isForeground?.() !== false;
 }
 
+let crAppForeground = window.AionTtsAudio
+  ? (window.parent !== window && window.AionTtsAudio.isForeground?.() !== false)
+  : !document.hidden;
+
 window.onAionAppForegroundChanged = active => {
+  const nextActive = !!active;
+  const wasForeground = crAppForeground;
+  crAppForeground = nextActive;
+  if (window.AionTtsAudio) {
+    if (!nextActive) _ttsEngine.markBackgrounded();
+    else if (!wasForeground && _ttsEngine.handleForegroundResume()) crTtsAcceptAfter = Date.now() / 1000;
+  }
   crSendTTSState();
-  if (active) crAmbientSyncRunning().catch(() => {});
+  if (nextActive) crAmbientSyncRunning().catch(() => {});
 };
 
 function crCurrentTTSVoice() {
@@ -570,8 +703,10 @@ function crShouldAcceptTTSMsg(msgId, createdAt, targetClientId) {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') crRefreshTTSPlaybackState();
-  else crBumpTTSPlaybackState();
+  if (document.visibilityState === 'hidden') {
+    if (window.AionTtsAudio) _ttsEngine.markBackgrounded();
+    crRefreshTTSPlaybackState();
+  } else crBumpTTSPlaybackState();
 });
 window.addEventListener('pagehide', crRefreshTTSPlaybackState);
 window.addEventListener('pageshow', crBumpTTSPlaybackState);
@@ -3844,9 +3979,14 @@ function msgHTML(m, nextMessage = null) {
   const attHtml = renderAttachments(messageAttachments, { actorName: name });
   const bandVibrationHtml = crBandVibrationNoteHtml(messageAttachments);
   let bubblesHtml = '';
-  if (imageRetry) {
+  if (!isUser && messageAttachments.some(a => a?.type === 'image_generation_pending')) {
+    bubblesHtml = `<div class="message-stack">${crBubbleUnitHtml({
+      sender, name, avatar, msgId: m.id, msg: m, showHeader: true, deleteOnly: true,
+      html: `<span role="status">🎨 ${esc(name)} 正在画图…</span>`,
+    })}</div>`;
+  } else if (imageRetry) {
     const action = imageRetry.running
-      ? '<button class="cr-image-retry" type="button" disabled>编辑</button><button class="cr-image-retry" type="button" disabled>重试中…</button>'
+      ? `<span role="status">🎨 ${esc(name)} 正在重新画图…</span>`
       : `<button class="cr-image-retry" type="button" onclick="crEditImagePrompt(event,this)">编辑</button><button class="cr-image-retry" type="button" data-attempt="${Number(imageRetry.attempt)}" onclick="crRetryImage(event,this)">重试</button>`;
     bubblesHtml = `<div class="message-stack">${crBubbleUnitHtml({
       sender, name, avatar, msgId: m.id, msg: m, showHeader: true, deleteOnly: true,
@@ -4050,7 +4190,7 @@ function crShowGenerationStop() {
 }
 
 function crShowGenerationSend() {
-  if (_crControl.active || _crControl.retryStop) { crShowGenerationStop(); return; }
+  if (_crControl.active) { crShowGenerationStop(); return; }
   sendBtn.disabled = false;
   sendBtn.textContent = '➤';
   sendBtn.classList.remove('stop-mode');
@@ -4094,9 +4234,35 @@ const _crControl = new ChatGenerationControl({
     if (replyAionBtn) replyAionBtn.disabled = false;
     if (replyConnorBtn) replyConnorBtn.disabled = false;
     updateHeaderActions();
-    crShowGenerationStop();
+    crShowGenerationSend();
   },
-  onFinish: crShowGenerationSend,
+  onRemoteFinish(generation) {
+    (generation?.messageIds || []).forEach(id => {
+      if (_ttsEngine.chunkQueues[id] && !_ttsEngine.chunkQueues[id].finished) _ttsEngine.finish(id);
+    });
+    isSending = false;
+    isAiChatting = false;
+    isReplyOnce = false;
+    endStreamingBubble();
+    pendingStreamSender = null;
+    pendingStreamId = null;
+    messagesEl.querySelectorAll('.typing-indicator').forEach(el => el.remove());
+    removeAiChatStatus();
+    if (aiChatBtn) { aiChatBtn.disabled = false; aiChatBtn.textContent = '💬 让他们聊'; }
+    if (replyAionBtn) replyAionBtn.disabled = false;
+    if (replyConnorBtn) replyConnorBtn.disabled = false;
+    updateHeaderActions();
+    crShowGenerationSend();
+    if (currentRoom?.id === generation.target) {
+      refreshCurrentChatroomFromServer({ scroll: isNearBottom() });
+    }
+  },
+  onFinish(generation) {
+    crShowGenerationSend();
+    if (generation?.stalled && !generation?.completed && currentRoom?.id === generation.target) {
+      refreshCurrentChatroomFromServer({ scroll: isNearBottom() });
+    }
+  },
   onReconcile(generation, result) {
     const ids = result.message_ids || [];
     ids.forEach(crSuppressTTSMsg);
@@ -4112,12 +4278,16 @@ const _crControl = new ChatGenerationControl({
       } else appendMessage(msg);
     }
   },
-  onError(message) { if (!_crControl.active) crShowGenerationStop(); toast(message); },
+  onError(message) {
+    if (_crControl.active) crShowGenerationStop();
+    else crShowGenerationSend();
+    toast(message);
+  },
 });
 
 // Capture the button before the composer submit handler; it also covers followups.
 sendBtn.addEventListener('click', event => {
-  if (_crControl.active || _crControl.retryStop) {
+  if (_crControl.active) {
     event.preventDefault();
     event.stopImmediatePropagation();
     _crControl.stop();
@@ -4130,16 +4300,7 @@ async function consumeChatroomSSE(resp) {
   const decoder = new TextDecoder();
   let buffer = '';
   try { while (true) {
-    let timer;
-    let result;
-    try {
-      result = await Promise.race([
-        reader.read(),
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('连接等待超时（超过 330 秒未收到进展）')), 330000);
-        }),
-      ]);
-    } finally { clearTimeout(timer); }
+    const result = await ChatGenerationControl.readChunk(reader, 45000);
     const { done, value } = result;
     if (done) {
       if ((!generation || currentRoom?.id === generation.target) && (pendingStreamSender || streamingBubble)) {
@@ -4157,6 +4318,20 @@ async function consumeChatroomSSE(resp) {
       if (_crControl.accepts(data, generation) && (!generation || currentRoom?.id === generation.target)) handleSSE(data);
     }
   } } catch (error) {
+    if (generation?.completed) {
+      reader.cancel().catch(() => {});
+      return;
+    }
+    if (error?.code === 'SSE_STALL_TIMEOUT' && !generation?.stopped) {
+      reader.cancel().catch(() => {});
+      if (generation) generation.stalled = true;
+      const done = generation ? await _crControl.reconcileActive({ force: true }) : false;
+      if (done || generation?.completed) return;
+      if (generation?.lastStatus?.active) {
+        toast('流式连接暂时中断，后台仍在生成中');
+        return;
+      }
+    }
     if (!generation?.stopped && error.name !== 'AbortError') {
       if (!generation || currentRoom?.id === generation.target) crHandleReplyFailure({ content: `本次回复接收失败：${error.message || error}` });
       // Stop waiting on the broken connection. Editing/resending explicitly
@@ -4269,7 +4444,7 @@ async function saveChatroomEdit(msgId) {
     if (resp.ok) window.AionRps?.refresh();
     await consumeChatroomSSE(resp);
   } catch (err) {
-    if (generation.stopped || err.name === 'AbortError') return;
+    if (generation.stopped || generation.completed || err.name === 'AbortError') return;
     toast('编辑重发失败: ' + err.message);
     await loadMessages();
   } finally {
@@ -4314,7 +4489,7 @@ async function regenerateChatroomMsg(msgId) {
     });
     await consumeChatroomSSE(resp);
   } catch (err) {
-    if (generation.stopped || err.name === 'AbortError') return;
+    if (generation.stopped || generation.completed || err.name === 'AbortError') return;
     toast('重新生成失败: ' + err.message);
     await loadMessages();
   } finally {
@@ -4344,7 +4519,7 @@ function appendMessage(m) {
   if (empty) empty.remove();
   // 移除 typing 指示器
   const typing = messagesEl.querySelector('.typing-indicator');
-  if (typing && !window.AionPat?.isPat(m)) typing.remove();
+  if (typing && !window.AionPat?.isPat(m) && !m.attachments?.some(a => a?.type === 'image_generation_pending')) typing.remove();
 
   const div = document.createElement('div');
   div.innerHTML = msgHTML(m);
@@ -4714,7 +4889,7 @@ composer.addEventListener('submit', async (e) => {
 
     await consumeChatroomSSE(resp);
   } catch (err) {
-    if (generation.stopped || err.name === 'AbortError') return;
+    if (generation.stopped || generation.completed || err.name === 'AbortError') return;
     toast('发送失败: ' + err.message);
   } finally {
     if (_crControl.isCurrent(generation)) {
@@ -4921,7 +5096,7 @@ async function triggerAiChat() {
 
     await consumeChatroomSSE(resp);
   } catch (err) {
-    if (generation.stopped || err.name === 'AbortError') return;
+    if (generation.stopped || generation.completed || err.name === 'AbortError') return;
     toast('AI 互聊失败: ' + err.message);
   } finally {
     if (_crControl.isCurrent(generation)) {
@@ -4966,7 +5141,7 @@ async function triggerReplyOnce(speaker) {
     });
     await consumeChatroomSSE(resp);
   } catch (err) {
-    if (generation.stopped || err.name === 'AbortError') return;
+    if (generation.stopped || generation.completed || err.name === 'AbortError') return;
     toast(`${crName(speaker)} 回复失败: ` + err.message);
   } finally {
     if (_crControl.isCurrent(generation)) {
@@ -6297,6 +6472,9 @@ function crApplyReceivedMessage(msg) {
     (row || streamRow).replaceWith(holder.firstElementChild);
   } else if (!reconcileLocalUserEcho(msg)) appendMessage(msg);
   crMessageRevision++;
+  if (msg.sender && msg.sender !== 'user' && typeof _crControl !== 'undefined' && _crControl?.active?.target === msg.room_id) {
+    _crControl.reconcileActive?.();
+  }
 }
 
 const crNativeMessages = window.NativeMessageSync?.create({
@@ -6387,6 +6565,7 @@ async function crReconcileSyncEvents() {
     // Live WS events cannot advance it past an offline gap.
     localStorage.setItem(CR_SYNC_SEQ_KEY, String(after));
     crSyncRetryDelay = 1000;
+    if (_crControl.active || _crControl.retryStop) _crControl.reconcileActive({ force: true });
     if (more) crScheduleSyncRetry(0);
   })().catch(e => {
     console.warn('[chatroom sync] reconcile failed:', e);
@@ -6415,6 +6594,7 @@ function connectWS() {
     crSendTTSState();
     ws.send(JSON.stringify({ type: 'ping' }));
     crReconcileSyncEvents();
+    _crControl.reconcileActive({ force: true });
     if (crPeerRoomVisible()) crFetchRoomMessages();
   };
 
@@ -6435,6 +6615,7 @@ function connectWS() {
       if (crNativeMessages?.observe(data) === false) return;
       if (data.type === 'chat_ambience') { window.AionAmbienceSync.receive(data.data); return; }
       if (data.type === 'generation_stopped') { _crControl.remoteStop(data.data); return; }
+      if (data.type === 'generation_finished') { _crControl.remoteFinish(data.data); return; }
       if (!_crControl.accepts(data)) return;
       if (data.data?.room_id === currentRoom?.id
           && ['chatroom_msg_created', 'chatroom_msg_updated', 'chatroom_msg_deleted'].includes(data.type)) {
@@ -6515,6 +6696,10 @@ function connectWS() {
       if (data.type === 'chatroom_msg_updated' && currentRoom) {
         const msg = data.data;
         if (msg.room_id === currentRoom.id) {
+          if (msg.attachments?.some(a => a?.type === 'image_generation_pending')) {
+            crApplyReceivedMessage(msg);
+            return;
+          }
           crMessagesById[msg.id] = msg;
           const row = document.querySelector(`[data-msg-id="${msg.id}"]`);
           if (row && !row.classList.contains('ai-text-editing')) {
@@ -6581,12 +6766,16 @@ function connectWS() {
 const crSocketRecovery = createSocketRecovery({ getSocket: () => crWs, connect: connectWS,
   onDisconnect: () => _ttsEngine.connectionLost() });
 window.aionCheckSocket = () => crSocketRecovery.check();
-window.addEventListener('online', window.aionCheckSocket);
+window.addEventListener('online', () => {
+  window.aionCheckSocket();
+  _crControl.reconcileActive({ force: true });
+});
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     window.aionCheckSocket();
     crReconcileSyncEvents();
+    _crControl.reconcileActive({ force: true });
     if (crPeerRoomVisible()) crFetchRoomMessages();
   }
 });
@@ -6998,9 +7187,18 @@ function cancelImageLongPress() {
   imageLongPressState = null;
 }
 
+async function quoteImageToInput(url) {
+  if (currentRoom?.type === 'peer_dm') return;
+  await ChatImagePreview.quoteToAttachments(url, pendingAttachments, renderPreview, `${API}/upload`);
+}
+
 function showImageSaveMenu(url) {
   cancelImageLongPress();
-  ChatImagePreview.showSaveMenu(url, openImageViewer);
+  const canQuote = currentRoom?.type !== 'peer_dm';
+  ChatImagePreview.showSaveMenu(url, openImageViewer, canQuote ? {
+    onQuote: quoteImageToInput,
+    onQuoted: () => inputEl?.focus(),
+  } : {});
 }
 
 function crSafeHttpUrl(value) {
@@ -7093,6 +7291,8 @@ function renderAttachments(atts, options = {}) {
       html += buildDateSummaryCard(item);
     } else if (type === 'link_preview') {
       html += crBuildLinkPreviewCard(item);
+    } else if (type === 'xhs_note_card') {
+      html += window.XhsCards?.render(item) || '';
     } else if (type === 'wish_fulfillment') {
       wishHtml += crBuildWishFulfillmentCard(item);
     } else if (type === 'music') {
@@ -7750,7 +7950,7 @@ async function _crVoiceSend(audioBlob, duration, localTranscript = null, targetI
 
     await consumeChatroomSSE(resp);
   } catch (err) {
-    if (generation.stopped || err.name === 'AbortError') return; toast('发送失败: ' + err.message); }
+    if (generation.stopped || generation.completed || err.name === 'AbortError') return; toast('发送失败: ' + err.message); }
   finally {
     if (_crControl.isCurrent(generation)) {
       isSending = false;
@@ -8067,6 +8267,22 @@ function crToyCloseEditor() { document.getElementById('crToyEditorOverlay').clas
 //  初始化
 // ══════════════════════════════════════════════════
 
+function crApplyIncomingShareText(rawText) {
+  const text = String(rawText || '').trim();
+  try { sessionStorage.removeItem('aion_pending_share_text'); } catch (_) {}
+  if (!text || !inputEl) return;
+  inputEl.value = inputEl.value.trim() ? `${inputEl.value}\n${text}` : text;
+  resizeInput();
+  inputEl.focus();
+}
+
+window.addEventListener('message', (event) => {
+  if (event.origin !== location.origin) return;
+  if (event.data && event.data.type === 'aion-incoming-share') {
+    crApplyIncomingShareText(event.data.text);
+  }
+});
+
 (async function init() {
   // Start independent Cloudflare requests together. Only the message request
   // must wait for the room list, reducing startup from many round trips to two.
@@ -8108,6 +8324,10 @@ function crToyCloseEditor() { document.getElementById('crToyEditorOverlay').clas
   crAmbientSyncRunning();
   connectWS();
   resizeInput();
+  try {
+    const pendingShare = sessionStorage.getItem('aion_pending_share_text');
+    if (pendingShare) crApplyIncomingShareText(pendingShare);
+  } catch (_) {}
 })();
 
 let expressiveReplaySequence = 0;

@@ -507,6 +507,53 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(3, sum(1 for item in non_rest if item in autonomy.QUIET_ACTIONS))
             self.assertEqual(1, sum(1 for item in non_rest if item in autonomy.INTERACTIVE_ACTIONS))
 
+    async def test_autonomy_monitor_card_uses_autonomous_label_in_chatroom_and_private(self):
+        from routes import chatroom as chatroom_routes
+
+        snapshot = {"type": "monitor_camera_snapshot", "url": "/screenshots/monitor_camera_autonomy_wake_test.jpg"}
+        monitor_context = camera.MonitorPromptContext(
+            image_result=camera.MonitorImageResult(status="ready", source="camera"),
+            snapshot_attachment=snapshot,
+        )
+
+        save_room_msg = AsyncMock(return_value={"id": "room-msg-1", "content": "Connor自主查看了监控"})
+        with patch.object(autonomy, "_actor_label", return_value="Connor"), \
+             patch.object(autonomy.manager, "get_connor_last_active", return_value="room-connor"), \
+             patch.object(chatroom_routes, "_save_msg", new=save_room_msg):
+            room_saved = await autonomy._save_autonomy_monitor_card("connor", monitor_context)
+
+        self.assertEqual("room-msg-1", room_saved["id"])
+        save_room_msg.assert_awaited_once_with(
+            "room-connor",
+            "system",
+            "Connor自主查看了监控",
+            attachments=[snapshot],
+            auto_tts=False,
+        )
+
+        broadcast = AsyncMock()
+        async with aiosqlite.connect(":memory:") as db:
+            await db.execute(
+                "CREATE TABLE messages (id TEXT PRIMARY KEY, conv_id TEXT, role TEXT, content TEXT, created_at REAL, attachments TEXT)"
+            )
+            with patch.object(autonomy, "_actor_label", return_value="Aion"), \
+                 patch.object(autonomy.manager, "get_aion_last_active", return_value="private"), \
+                 patch.object(autonomy, "_latest_conversation", new=AsyncMock(return_value=("conv-1", "model-1"))), \
+                 patch.object(autonomy, "get_db", side_effect=lambda: _DbContext(db)), \
+                 patch.object(autonomy.manager, "broadcast", new=broadcast):
+                private_saved = await autonomy._save_autonomy_monitor_card("aion", monitor_context)
+
+            cur = await db.execute("SELECT conv_id, role, content, attachments FROM messages WHERE id=?", (private_saved["id"],))
+            row = await cur.fetchone()
+
+        self.assertEqual("Aion自主查看了监控", private_saved["content"])
+        self.assertEqual(("conv-1", "system", "Aion自主查看了监控"), row[:3])
+        broadcast.assert_awaited_once()
+        payload = broadcast.await_args.args[0]
+        self.assertEqual("msg_created", payload["type"])
+        self.assertEqual("Aion自主查看了监控", payload["data"]["content"])
+        self.assertEqual([snapshot], payload["data"]["attachments"])
+
 
 if __name__ == "__main__":
     unittest.main()

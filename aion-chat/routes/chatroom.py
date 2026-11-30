@@ -12,6 +12,7 @@ from datetime import date
 
 import aiosqlite, httpx
 import chatroom_image_retry as image_retry
+from chat_image_delivery import deliver_chat_image, image_result
 from ambient_timeline import format_timeline
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File
 from fastapi.responses import StreamingResponse
@@ -22,7 +23,7 @@ from database import get_db
 from ws import manager
 from system_logs import emit_chat_debug
 from reply_timing import model_started
-from generation_control import (cancellable, cancel_generation, generation_status, GenerationQueue, spawn_generation_task, current_generation)
+from generation_control import (cancellable, cancel_generation, generation_status, GenerationQueue, spawn_generation_task, current_generation, stream_generation_queue)
 from cancelled_reply import save_cancelled_replies
 from active_window_state import record_chatroom_active
 from ai_providers import stream_ai, CLI_STATUS_PREFIX, model_chat_idle_timeout
@@ -48,6 +49,7 @@ from context_builder import (
     WISH_CMD_PATTERN,
     append_message_meta,
     build_ability_block,
+    collect_user_reference_images,
 )
 from music_station import record_music_request
 from memory import (
@@ -424,8 +426,16 @@ def _dedupe_chatroom_attachments(items: list) -> list:
     return out
 
 
-async def _with_link_previews(content: str, attachments: list | None) -> list:
+async def _with_link_previews(content: str, attachments: list | None, *, resolve_xhs: bool = False) -> list:
     att_list = _dedupe_chatroom_attachments(list(attachments or []))
+    if resolve_xhs:
+        try:
+            import xhs_lite
+            xhs_cards = await xhs_lite.build_xhs_share_attachments(content, att_list, shared_by="user")
+            if xhs_cards:
+                att_list = _dedupe_chatroom_attachments(att_list + xhs_cards)
+        except Exception as exc:
+            print(f"[xhs_lite] chatroom share resolve failed: {exc}")
     previews = await build_link_preview_attachments(content, att_list)
     return _dedupe_chatroom_attachments(att_list + previews)
 
@@ -1064,7 +1074,7 @@ async def _process_chatroom_commands(
                     await broadcast_synced(ws_manager, mt_data)
                     if expect:
                         from routes.moments import _trigger_ai_replies
-                        spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author=author))
+                        spawn_generation_task(_trigger_ai_replies(mt_id, exclude_author=author), background=True)
                 except Exception as e:
                     print(f"[CHATROOM_MOMENT] 发布失败: {e}")
 
@@ -1376,7 +1386,7 @@ def _luckin_attachments_from_triggered(triggered: dict) -> list[dict]:
 #  群聊工具指令后续动作（异步执行）
 # ══════════════════════════════════════════════════
 
-def _fire_chatroom_followups(triggered: dict, room_id: str, sender: str, model_key: str, trigger_msg_id: str | None = None):
+def _fire_chatroom_followups(triggered: dict, room_id: str, sender: str, model_key: str, trigger_msg_id: str | None = None, *, user_references=None):
     """根据 _process_chatroom_commands 返回的 triggered dict，启动异步后续任务"""
     if triggered.get("cam_check"):
         spawn_generation_task(
@@ -1385,26 +1395,28 @@ def _fire_chatroom_followups(triggered: dict, room_id: str, sender: str, model_k
                 sender,
                 model_key,
                 system_msg_id=str(triggered["cam_check"]),
-            )
+            ),
+            background=True,
         )
     if triggered.get("activity"):
-        spawn_generation_task(_chatroom_activity_check(room_id, sender, model_key, triggered["activity"]))
+        spawn_generation_task(_chatroom_activity_check(room_id, sender, model_key, triggered["activity"]), background=True)
     if triggered.get("poi"):
-        spawn_generation_task(_chatroom_poi_check(room_id, sender, model_key, triggered["poi"]))
+        spawn_generation_task(_chatroom_poi_check(room_id, sender, model_key, triggered["poi"]), background=True)
     if triggered.get("web_search"):
-        spawn_generation_task(_chatroom_web_search(room_id, sender, model_key, triggered["web_search"]))
+        spawn_generation_task(_chatroom_web_search(room_id, sender, model_key, triggered["web_search"]), background=True)
     if triggered.get("memory_search"):
         spawn_generation_task(
             _chatroom_memory_search(
                 room_id, sender, model_key, triggered["memory_search"]
-            )
+            ),
+            background=True,
         )
     if triggered.get("image_gen"):
         ig = triggered["image_gen"]
-        spawn_generation_task(_chatroom_image_gen(room_id, sender, ig["prompt"], ig["is_selfie"]))
+        spawn_generation_task(_chatroom_image_gen(room_id, sender, ig["prompt"], ig["is_selfie"], user_references=user_references), background=True)
     if triggered.get("song_gen"):
         sg = triggered["song_gen"]
-        spawn_generation_task(_chatroom_song_gen(room_id, sender, sg["prompt"], trigger_msg_id))
+        spawn_generation_task(_chatroom_song_gen(room_id, sender, sg["prompt"], trigger_msg_id), background=True)
 
 
 async def _broadcast_chatroom_ai_status(room_id: str, sender: str, text: str):
@@ -1931,31 +1943,10 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
     )
 
 
-async def _image_result(generation):
-    try:
-        filename = await generation
-        return filename, '' if filename else '图片没有生成：生图服务没有返回图片'
-    except TimeoutError:
-        return None, '图片生成超时'
-    except ValueError as exc:
-        return None, f'图片没有生成：{exc}'
-    except Exception as exc:
-        print(f'[CHATROOM_IMG_GEN] 生图异常：{exc}')
-        return None, '图片生成失败'
-
-
-async def _chatroom_image_gen(room_id: str, sender: str, prompt: str, is_selfie: bool):
-    from image_gen import generate_chat_image, generated_image_attachment
-    prepared = []
-    filename, error = await _image_result(generate_chat_image(
-        prompt, is_selfie=is_selfie, source_identity=sender, on_prepared=prepared.append))
-    if filename:
-        await _save_msg(room_id, sender, "", attachments=[generated_image_attachment(filename)])
-    elif prepared:
-        await _save_msg(room_id, sender, error, msg_id=f'cm_{time.time_ns()}_img',
-                        attachments=[image_retry.marker()], retry_inputs=prepared[-1], auto_tts=False)
-    else:
-        await _save_msg(room_id, sender, error, auto_tts=False)
+async def _chatroom_image_gen(room_id: str, sender: str, prompt: str, is_selfie: bool, user_references=None):
+    if await deliver_chat_image(room_id, prompt, is_selfie, sender=sender, user_references=user_references):
+        if await _get_room_type(room_id) in ('connor_1v1', 'group'):
+            connor_1v1_on_message()
 
 
 class ImageRetryClick(BaseModel):
@@ -2030,7 +2021,7 @@ async def _run_image_retry(message, attempt, snapshot):
             await db.execute('UPDATE chatroom_image_retries SET snapshot=? WHERE message_id=?',
                              (updated, message['id']))
             await db.commit()
-    filename, error = await _image_result(image_retry.generate(snapshot, on_snapshot=remember_snapshot))
+    filename, error = await image_result(image_retry.generate(snapshot, on_snapshot=remember_snapshot))
     attachments = [generated_image_attachment(filename)] if filename else [image_retry.marker(attempt)]
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
@@ -3090,14 +3081,14 @@ async def patch_room_settings(room_id: str, body: ChatroomSettingsUpdate):
         await db.commit()
 
     # The HTTP save result no longer waits for every WebSocket client.
-    spawn_generation_task(manager.broadcast(attach_sync_seq(sync_event, seq)))
+    spawn_generation_task(manager.broadcast(attach_sync_seq(sync_event, seq)), background=True)
     spawn_generation_task(manager.broadcast({"type": "chatroom_room_updated", "data": {
         "id": room_id,
         "title": room.get("title"),
         "context_limit": room.get("context_limit"),
         "context_minutes": room.get("context_minutes"),
         "ai_chat_rounds": room.get("ai_chat_rounds"),
-    }}))
+    }}), background=True)
     return {"ok": True, **payload}
 
 
@@ -3355,7 +3346,6 @@ async def _save_msg(
     dedupe_key: str | None = None,
     dedupe_target_type: str = "chatroom",
     dedupe_target_id: str = "",
-    retry_inputs: bytes | None = None,
     reading_notice: str = "",
 ) -> dict:
     """保存消息到数据库"""
@@ -3364,8 +3354,11 @@ async def _save_msg(
         msg_id = f"cm_{int(now * 1000)}_{sender[:1]}"
     att_list = attachments or []
     if sender != "system":
-        att_list = await _with_link_previews(content, att_list)
-        if sender in ("aion", "connor"):
+        att_list = await _with_link_previews(content, att_list, resolve_xhs=(sender == "user"))
+        if sender == "user":
+            import xhs_lite
+            content = xhs_lite.strip_xhs_share_text(content, att_list)
+        elif sender in ("aion", "connor"):
             content = strip_urls_for_message(content)
     else:
         att_list = _dedupe_chatroom_attachments(list(att_list))
@@ -3417,9 +3410,6 @@ async def _save_msg(
                     (msg_id, room_id, sender, content, att_json, reasoning_content, now),
                 )
             await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (now, room_id))
-            if retry_inputs is not None:
-                await db.execute('INSERT INTO chatroom_image_retries(message_id,snapshot) VALUES (?,?)',
-                                 (msg_id, retry_inputs))
         await db.commit()
     if duplicate_msg:
         return duplicate_msg
@@ -3670,14 +3660,11 @@ async def send_message(room_id: str, body: MsgSend):
     finally:
         reply_round_id.reset(token)
 
-    async def generate():
-        while True:
-            data = await _q.get()
-            if data.get("type") == "done":
-                break
-            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(generate(), media_type="text/event-stream")
+    return StreamingResponse(
+        stream_generation_queue(_q),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/rooms/{room_id}/reply-once")
@@ -3731,14 +3718,11 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
 
     spawn_generation_task(_bg_generate())
 
-    async def generate():
-        while True:
-            data = await _q.get()
-            if data.get("type") == "done":
-                break
-            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(generate(), media_type="text/event-stream")
+    return StreamingResponse(
+        stream_generation_queue(_q),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/rooms/{room_id}/ambient-voice/evaluate")
@@ -3953,14 +3937,11 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
 
     spawn_generation_task(_bg_generate())
 
-    async def generate():
-        while True:
-            data = await _q.get()
-            if data.get("type") == "done":
-                break
-            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(generate(), media_type="text/event-stream")
+    return StreamingResponse(
+        stream_generation_queue(_q),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/messages/{msg_id}/regenerate")
@@ -4027,14 +4008,11 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
 
     spawn_generation_task(_bg_generate())
 
-    async def generate():
-        while True:
-            data = await _q.get()
-            if data.get("type") == "done":
-                break
-            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(generate(), media_type="text/event-stream")
+    return StreamingResponse(
+        stream_generation_queue(_q),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @_chatroom_reply_guard("connor")
@@ -4049,8 +4027,10 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
         context_limit=context_limit,
         query_text=query_text,
         include_kitchen=True,
+        include_web_cards=True,
         whisper_mode=whisper_mode,
     )
+    user_ref_images = collect_user_reference_images(connor_messages)
     if reading_context:
         connor_messages.append({"role": "user", "content": append_message_meta(reading_context, time.time(), "读书摘录")})
     _process_voice_attachments(connor_messages)
@@ -4147,7 +4127,8 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
     if triggered.get("memory_search") and not clean_text:
         await _q.put({"type": "connor_done", "message": None})
         _fire_chatroom_followups(
-            triggered, room_id, "connor", connor_model_key, connor_msg_id
+            triggered, room_id, "connor", connor_model_key, connor_msg_id,
+            user_references=user_ref_images,
         )
         return
 
@@ -4192,7 +4173,7 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
     ))
 
     # 触发后续动作
-    _fire_chatroom_followups(triggered, room_id, "connor", connor_model_key, connor_msg_id)
+    _fire_chatroom_followups(triggered, room_id, "connor", connor_model_key, connor_msg_id, user_references=user_ref_images)
 
 
 @intimacy_generation_guard("room", "group")
@@ -4278,9 +4259,11 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
         room_id, msgs, context_limit, query_text,
         include_image_attachments=not bool(ambient_context),
         include_kitchen=True,
+        include_web_cards=True,
         digest_result=digest_result,
         whisper_mode=whisper_mode,
     )
+    user_ref_images = collect_user_reference_images(aion_history)
     if ambient_context:
         aion_history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
     if reading_context:
@@ -4379,7 +4362,7 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
 
     if triggered.get("memory_search") and not clean_text:
         await _q.put({"type": "aion_done", "message": None})
-        _fire_chatroom_followups(triggered, room_id, "aion", model_key, aion_msg_id)
+        _fire_chatroom_followups(triggered, room_id, "aion", model_key, aion_msg_id, user_references=user_ref_images)
         return digest_out
 
     # 合成与消息落库并行；正式排版不等待语音供应商。
@@ -4420,7 +4403,7 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
     ))
 
     # 触发后续动作（异步，不阻塞后续 AI 回复）
-    _fire_chatroom_followups(triggered, room_id, "aion", model_key, aion_msg_id)
+    _fire_chatroom_followups(triggered, room_id, "aion", model_key, aion_msg_id, user_references=user_ref_images)
 
     return digest_out
 
@@ -4433,9 +4416,11 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
         room_id, msgs, context_limit, query_text,
         include_image_attachments=not bool(ambient_context),
         include_kitchen=True,
+        include_web_cards=True,
         digest_result=digest_result,
         whisper_mode=whisper_mode,
     )
+    user_ref_images = collect_user_reference_images(connor_history)
     if ambient_context:
         connor_history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
     if reading_context:
@@ -4537,7 +4522,8 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     if triggered.get("memory_search") and not clean_text:
         await _q.put({"type": "connor_done", "message": None})
         _fire_chatroom_followups(
-            triggered, room_id, "connor", connor_model_key, connor_msg_id
+            triggered, room_id, "connor", connor_model_key, connor_msg_id,
+            user_references=user_ref_images,
         )
         return digest_out
 
@@ -4584,7 +4570,7 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     ))
 
     # 触发后续动作
-    _fire_chatroom_followups(triggered, room_id, "connor", connor_model_key, connor_msg_id)
+    _fire_chatroom_followups(triggered, room_id, "connor", connor_model_key, connor_msg_id, user_references=user_ref_images)
 
     return digest_out
 
@@ -4670,14 +4656,11 @@ async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
 
     spawn_generation_task(_bg_ai_chat())
 
-    async def generate():
-        while True:
-            data = await _q.get()
-            if data.get("type") == "done":
-                break
-            yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(generate(), media_type="text/event-stream")
+    return StreamingResponse(
+        stream_generation_queue(_q),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 # ══════════════════════════════════════════════════

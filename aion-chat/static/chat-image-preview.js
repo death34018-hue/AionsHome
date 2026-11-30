@@ -25,6 +25,68 @@
   }
 
   function original(img) { return img.dataset?.originalSrc || img.src; }
+  function inferImageType(pathname) {
+    const lower = String(pathname || '').toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    return 'image/jpeg';
+  }
+
+  function reusableAttachmentUrl(url) {
+    if (!url) return '';
+    try {
+      let parsed = new URL(String(url), root.location.href);
+      if (parsed.origin !== root.location.origin) return '';
+      if (parsed.pathname === '/api/chat-media/thumbnail') {
+        const src = parsed.searchParams.get('src');
+        if (!src) return '';
+        parsed = new URL(src, root.location.href);
+        if (parsed.origin !== root.location.origin) return '';
+      }
+      const pathname = decodeURIComponent(parsed.pathname);
+      if (/[\/\\]\.\.(?:[\/\\]|$)/.test(pathname)) return '';
+      if (/^\/(uploads|cr-uploads|screenshots)\//.test(pathname)) return pathname;
+    } catch (_) {}
+    return '';
+  }
+
+  async function quoteToAttachments(url, attachments, render, uploadEndpoint) {
+    const reused = reusableAttachmentUrl(url);
+    if (reused) {
+      if (!attachments.some(item => item && item.url === reused)) {
+        attachments.push({
+          url: reused,
+          type: inferImageType(reused),
+          name: reused.split('/').pop() || 'quoted-image.jpg',
+          uploading: false,
+          quoted: true,
+        });
+        render();
+      }
+      return { url: reused, reused: true };
+    }
+    const fetchFn = root.fetch || fetch;
+    const response = await fetchFn(url);
+    if (!response.ok) throw new Error(`图片读取失败（HTTP ${response.status}）`);
+    const blob = await response.blob();
+    let filename = 'quoted-image.jpg';
+    try {
+      const parsed = new URL(String(url), root.location.href);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        const candidate = parsed.pathname.split('/').pop();
+        if (candidate) filename = decodeURIComponent(candidate);
+      }
+    } catch (_) {}
+    const mimeType = blob.type && blob.type.startsWith('image/')
+      ? blob.type
+      : inferImageType(filename);
+    const FileCtor = root.File || File;
+    const file = new FileCtor([blob], filename, { type: mimeType });
+    await root.ChatImageUpload.add(uploadEndpoint, file, attachments, render);
+    return { url: attachments[attachments.length - 1]?.url || '', reused: false };
+  }
+
   function group(images) {
     if (images.length < 2) return images.join('');
     return `<div class="chat-image-group" data-image-gallery><button type="button" class="chat-image-toggle" aria-expanded="false" onclick="ChatImagePreview.toggle(this)">展开 ${images.length}</button><div class="chat-image-cards">${images.join('')}</div></div>`;
@@ -54,7 +116,7 @@
       blob => blob ? resolve(blob) : reject(new Error('无法复制图片')), 'image/png'));
   }
 
-  function showSaveMenu(url, openViewer) {
+  function showSaveMenu(url, openViewer, options = {}) {
     if (!url) return;
     document.querySelector('.image-save-menu-overlay')?.remove();
     const overlay = document.createElement('div');
@@ -81,6 +143,20 @@
       }
     });
     save.className = 'primary';
+    if (typeof options?.onQuote === 'function') {
+      const quote = button('引用图片', async () => {
+        quote.disabled = true;
+        try {
+          await options.onQuote(url);
+          close();
+          root.AionImageViewer?.close?.();
+          options.onQuoted?.();
+        } catch (_) {
+          quote.textContent = '引用失败，点此重试';
+          quote.disabled = false;
+        }
+      });
+    }
     if (matchMedia('(any-pointer: fine)').matches) {
       const copy = button('复制图片', async () => {
         copy.disabled = true;
@@ -95,7 +171,7 @@
       });
     }
     button('查看大图', () => { close(); openViewer(url); });
-    sheet.append(root.ChatImageAlbum.createButton(url));
+    if (root.ChatImageAlbum?.createButton) sheet.append(root.ChatImageAlbum.createButton(url));
     button('取消', close);
     overlay.append(sheet);
     overlay.onclick = event => { if (event.target === overlay) close(); };
@@ -103,5 +179,5 @@
     requestAnimationFrame(() => overlay.classList.add('active'));
   }
 
-  root.ChatImagePreview = { attributes, original, group, toggle, showSaveMenu };
+  root.ChatImagePreview = { attributes, original, group, toggle, showSaveMenu, reusableAttachmentUrl, quoteToAttachments };
 })(typeof window !== 'undefined' ? window : globalThis);

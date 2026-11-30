@@ -624,6 +624,7 @@ class ScheduleManager:
                     [],
                     query_text=content,
                     include_image_attachments=False,
+                    include_web_cards=is_proactive,
                 )
             else:
                 messages_ctx, _ = await build_connor_group_context(
@@ -631,6 +632,7 @@ class ScheduleManager:
                     [],
                     query_text=content,
                     include_image_attachments=False,
+                    include_web_cards=is_proactive,
                 )
 
             now_str = datetime.now().strftime("%Y年%m月%d日  %H:%M:%S")
@@ -678,6 +680,8 @@ class ScheduleManager:
 
             abilities = []
             abilities.append("[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片并自动播放，不要在指令外重复歌曲信息。可同时用多个。")
+            if is_proactive and is_capability_enabled('web_cards'):
+                abilities.append(WEB_CARD_PROMPT)
             abilities.append("[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。")
             abilities.append("[REMINDER:YYYY-MM-DD|内容] — 设置日程提醒（不闹铃），你在合适时机自然提起即可。")
             abilities.append(f"[Monitor:YYYY-MM-DDTHH:MM|内容] — 设置定时监督。到时间后系统自动截取摄像头画面发送给你，你可以查看{user_name}的状态。")
@@ -793,8 +797,6 @@ class ScheduleManager:
 
         web_attachments = []
         allow_web_card = is_capability_enabled('web_cards')
-        if is_proactive and allow_web_card:
-            messages = [{'role': 'system', 'content': WEB_CARD_PROMPT}, *messages]
 
         peer_reply = WakePeerReply()
 
@@ -1026,6 +1028,7 @@ class ScheduleManager:
                     [],
                     query_text=content,
                     include_image_attachments=False,
+                    include_web_cards=is_proactive,
                 )
             else:
                 messages_ctx, _ = await build_connor_group_context(
@@ -1033,6 +1036,7 @@ class ScheduleManager:
                     [],
                     query_text=content,
                     include_image_attachments=False,
+                    include_web_cards=is_proactive,
                 )
 
             trigger_msg = {"role": "user", "content": trigger_prompt}
@@ -1063,6 +1067,8 @@ class ScheduleManager:
 
             abilities = []
             abilities.append("[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片并自动播放，不要在指令外重复歌曲信息。可同时用多个。")
+            if is_proactive and is_capability_enabled('web_cards'):
+                abilities.append(WEB_CARD_PROMPT)
             abilities.append("[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。")
             abilities.append("[REMINDER:YYYY-MM-DD|内容] — 设置日程提醒（不闹铃），你在合适时机自然提起即可。")
             abilities.append(f"[Monitor:YYYY-MM-DDTHH:MM|内容] — 设置定时监督。到时间后系统自动截取摄像头画面发送给你，你可以查看{user_name}的状态。")
@@ -1149,8 +1155,6 @@ class ScheduleManager:
 
         web_attachments = []
         allow_web_card = is_capability_enabled('web_cards')
-        if is_proactive and allow_web_card:
-            messages = [{'role': 'system', 'content': WEB_CARD_PROMPT}, *messages]
 
         peer_reply = WakePeerReply()
 
