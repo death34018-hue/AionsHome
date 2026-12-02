@@ -79,25 +79,18 @@ class CodexCliMinimalModeTests(unittest.TestCase):
             "gpt-5.6-sol",
         )
 
-        app_server_index = command.index("app-server")
-        overrides = [
-            command[index + 1]
-            for index, value in enumerate(command[:-1])
-            if value == "-c"
-        ]
+        overrides = _config_overrides(command)
         developer_overrides = [
             value for value in overrides if value.startswith("developer_instructions=")
         ]
-        self.assertEqual(len(developer_overrides), 1)
-        developer_override = developer_overrides[0]
-        self.assertLess(command.index(developer_override), app_server_index)
+        self.assertEqual(developer_overrides, [])
 
-        instructions = tomllib.loads(developer_override)["developer_instructions"]
-        self.assertIn("可信的应用配置", instructions)
+        instructions = ai_providers._CODEX_CHAT_DEVELOPER_INSTRUCTIONS
         self.assertIn("持续授权", instructions)
-        self.assertIn("所有系统能力", instructions)
         self.assertIn("主动调用", instructions)
         self.assertIn("原样输出", instructions)
+        self.assertIn("[系统能力]", instructions)
+        self.assertNotIn("常规代码任务", instructions)
 
     def test_chat_command_replaces_development_context_and_disables_dev_features(self):
         command = ai_providers._build_codex_chat_command(
@@ -338,6 +331,84 @@ class CodexCliMinimalModeAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(meta["prompt_tokens"], 10)
         self.assertEqual(meta["completion_tokens"], 7)
         self.assertEqual(meta["raw"]["completion_tokens_details"]["reasoning_tokens"], 3)
+
+    async def test_call_codex_cli_lifts_leading_system_messages_to_developer_instructions(self):
+        captured = {}
+        recorded = {}
+
+        async def fake_stream(*_args, **kwargs):
+            captured.update(kwargs)
+            yield CodexAppServerEvent("text_delta", text="收到")
+            yield CodexAppServerEvent("completed")
+
+        async def fake_record_cli_prompt(prompt, **kwargs):
+            recorded["prompt"] = prompt
+            recorded.update(kwargs)
+
+        messages = [
+            {"role": "system", "content": "[你的角色设定]\nConnor 设定"},
+            {"role": "system", "content": "[用户信息]\n用户资料"},
+            {"role": "user", "content": "[系统能力]\n能力列表"},
+            {"role": "assistant", "content": "好的，需要时我会使用这些指令。"},
+            {"role": "user", "content": "晚上好"},
+        ]
+
+        with (
+            patch.object(ai_providers, "_CODEX_SCRIPT", "codex.js"),
+            patch.object(ai_providers, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)),
+            patch.object(ai_providers, "stream_codex_app_server", fake_stream),
+            patch.object(ai_providers, "_build_codex_chat_environment", return_value={}),
+            patch.object(ai_providers, "record_cli_prompt", fake_record_cli_prompt),
+        ):
+            chunks = [
+                chunk
+                async for chunk in ai_providers.call_codex_cli(messages, "gpt-5.6-sol")
+            ]
+
+        self.assertEqual(chunks, ["收到"])
+        expected_dev = (
+            "[你的角色设定]\nConnor 设定\n\n"
+            "[用户信息]\n用户资料\n\n"
+            f"{ai_providers._CODEX_CHAT_DEVELOPER_INSTRUCTIONS}"
+        )
+        self.assertEqual(captured["developer_instructions"], expected_dev)
+        self.assertNotIn("Connor 设定", captured["prompt"])
+        self.assertNotIn("用户资料", captured["prompt"])
+        self.assertIn("[系统能力]\n能力列表", captured["prompt"])
+        self.assertNotIn("好的，需要时我会使用这些指令。", captured["prompt"])
+        self.assertIn("[User]\n晚上好", captured["prompt"])
+        self.assertEqual(recorded["prompt"], captured["prompt"])
+        self.assertEqual(recorded["developer"], expected_dev)
+
+    async def test_call_codex_cli_keeps_developer_rules_when_no_leading_system_messages(self):
+        captured = {}
+
+        async def fake_stream(*_args, **kwargs):
+            captured.update(kwargs)
+            yield CodexAppServerEvent("text_delta", text="好")
+            yield CodexAppServerEvent("completed")
+
+        with (
+            patch.object(ai_providers, "_CODEX_SCRIPT", "codex.js"),
+            patch.object(ai_providers, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)),
+            patch.object(ai_providers, "stream_codex_app_server", fake_stream),
+            patch.object(ai_providers, "_build_codex_chat_environment", return_value={}),
+            patch.object(ai_providers, "record_cli_prompt", AsyncMock()),
+        ):
+            chunks = [
+                chunk
+                async for chunk in ai_providers.call_codex_cli(
+                    [{"role": "user", "content": "你好"}],
+                    "gpt-5.6-sol",
+                )
+            ]
+
+        self.assertEqual(chunks, ["好"])
+        self.assertEqual(
+            captured["developer_instructions"],
+            ai_providers._CODEX_CHAT_DEVELOPER_INSTRUCTIONS,
+        )
+        self.assertIn("[User]\n你好", captured["prompt"])
 
 
 class CodexRuntimeConfigTests(unittest.TestCase):

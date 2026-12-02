@@ -899,13 +899,21 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
         if "rest" in offered else
         "本次没有休息选项，请从下面选项中选一项执行，不要返回 rest。"
     )
+    mood_status_hint = ""
+    try:
+        from user_mood_status import build_mood_status_prompt_block
+        mood_status_block = await build_mood_status_prompt_block(for_autonomy=True)
+        if mood_status_block:
+            mood_status_hint = f"\n\n{mood_status_block}"
+    except Exception:
+        pass
     peer_hint = "，peer_dm 私下找另一位 AI（夜里用户睡着时也可聊）" if "peer_dm" in offered else ""
     instruction = (
         "[空闲自主行动]\n"
         f"用户已经 {_idle_duration_text(idle_minutes)}没有发送新消息。"
         "你现在自主醒来，结合人设、最近30条聊天记录和当下心情，从下面可用动作中选一项执行。只返回 JSON，不要解释。\n"
         "如果最近用户明确要求测试或选择某个动作，请在下面的可用选项范围内优先遵守。"
-        f"{rest_hint}\n\n"
+        f"{rest_hint}{mood_status_hint}\n\n"
         f"{options}{recent_hint}{niche_hint}\n\n"
         "reason 填写你选择它的真实动机。"
         f"聊天动作（private_chat 找用户，role_chat 群聊找另一位 AI{peer_hint}）的 message 是实际发送的正式聊天正文，"
@@ -979,6 +987,17 @@ async def _save_aion_private_message(
             )
         await db.commit()
     msg_id = f"msg_{time.time_ns()}_idle"
+    from schedule import (
+        ALARM_CMD, MONITOR_CMD, REMINDER_CMD, SCHEDULE_DEL_CMD, SCHEDULE_LIST_CMD,
+        process_schedule_commands,
+    )
+    if any(p.search(content or "") for p in (ALARM_CMD, MONITOR_CMD, REMINDER_CMD, SCHEDULE_DEL_CMD, SCHEDULE_LIST_CMD)):
+        content = await process_schedule_commands(
+            content,
+            conv_id,
+            origin="aion",
+            after_msg_id=msg_id,
+        )
     from capabilities import process_pat_commands
     content = await process_pat_commands(
         content, source_type="private", source_id=conv_id,
@@ -989,6 +1008,10 @@ async def _save_aion_private_message(
         content, source_type="private", source_id=conv_id,
         sender="aion", source_msg_id=msg_id,
     )
+    from message_reactions import strip_reaction_commands
+    content = strip_reaction_commands(content or "")
+    if not (content or "").strip() and not att_list:
+        return None
     notice_event = None
     async with get_db() as db:
         if reading_notice:
@@ -1137,9 +1160,22 @@ async def _save_autonomy_chatroom_message(room_id, sender, content, **kwargs):
 
     from chat_web_cards import split_reply
     from capabilities import is_capability_enabled
+    from schedule import (
+        ALARM_CMD, MONITOR_CMD, REMINDER_CMD, SCHEDULE_DEL_CMD, SCHEDULE_LIST_CMD,
+        process_schedule_commands,
+    )
     content, web_card = split_reply(content, enabled=is_capability_enabled('web_cards'))
     if web_card:
         kwargs['attachments'] = list(kwargs.get('attachments') or []) + [web_card]
+    if any(p.search(content or "") for p in (ALARM_CMD, MONITOR_CMD, REMINDER_CMD, SCHEDULE_DEL_CMD, SCHEDULE_LIST_CMD)):
+        msg_id = kwargs.setdefault("msg_id", f"cm_{time.time_ns()}_{sender[:1]}")
+        content = await process_schedule_commands(
+            content,
+            None,
+            origin="connor" if sender == "connor" else "aion",
+            origin_room_id=room_id,
+            after_msg_id=msg_id,
+        )
     if PAT_COMMAND_PATTERN.search(content or ""):
         msg_id = kwargs.setdefault("msg_id", f"cm_{time.time_ns()}_{sender[:1]}")
         content = await process_pat_commands(
@@ -1152,6 +1188,10 @@ async def _save_autonomy_chatroom_message(room_id, sender, content, **kwargs):
             content, source_type="chatroom", source_id=room_id,
             sender=sender, source_msg_id=msg_id,
         )
+    from message_reactions import strip_reaction_commands
+    content = strip_reaction_commands(content or "")
+    if not (content or "").strip() and not kwargs.get("attachments"):
+        return None
     return await _save_msg(room_id, sender, content, **kwargs)
 
 
@@ -2586,21 +2626,9 @@ async def _latest_idle_event_ts() -> float:
 
 
 async def _run_doodle_board(actor: str) -> dict:
-    from doodle_board_ai import autonomous_visit_board, notify_doodle_board_visit
+    from doodle_board_ai import autonomous_visit_board
 
-    result = await autonomous_visit_board(actor)
-    if result.get("acted"):
-        try:
-            notice = await notify_doodle_board_visit(
-                actor,
-                board_id=result["board_id"],
-                board_title=result["board_title"],
-                detail_text=result.get("action_clause") or result.get("summary") or "画了几笔",
-            )
-            result["chat_notice"] = notice
-        except Exception as exc:
-            logging.getLogger(__name__).warning("Doodle board chat notice failed (%s)", type(exc).__name__)
-    return result
+    return await autonomous_visit_board(actor)
 
 
 async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int = 0, wake_id: str = "") -> dict:

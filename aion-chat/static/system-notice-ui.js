@@ -5,7 +5,19 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (ankniProtocol) {
   'use strict';
 
-  const SCHEDULE_NOTICE = /^(?:(?:⏰|📅|👀)\uFE0F?\s*)?(【[^】]+】设定了(?:闹铃|日程|监督))\s*[：:]/u;
+  const SCHEDULE_NOTICE = /^(?:(?:⏰|📅|👀)\uFE0F?\s*)?(【[^】]+】(?:设定了|更新了|沿用了已有)(?:闹铃|日程|监督))\s*[：:]/u;
+  const SCHEDULE_CANCEL_NOTICE = /^(?:(?:⏰|📅|👀|🗑)\uFE0F?\s*)?(【[^】]+】)取消了(?:\s*.+?\s*的)?(闹铃|日程|监督|定时监控)\s*[：:]/u;
+
+  function scheduleNoticeSummary(text) {
+    const setMatch = text.match(SCHEDULE_NOTICE);
+    if (setMatch) return setMatch[1];
+    const cancelMatch = text.match(SCHEDULE_CANCEL_NOTICE);
+    if (cancelMatch) {
+      const label = cancelMatch[2] === '定时监控' ? '监督' : cancelMatch[2];
+      return `${cancelMatch[1]}取消了${label}`;
+    }
+    return '';
+  }
   const GAME_LOBBIES = new Map([
     ['桌球', '/billiards'], ['斗地主', '/doudizhu'],
     ['德州扑克', '/texas-holdem'], ['吹牛骰子', '/liars-dice'],
@@ -121,12 +133,12 @@
         <div class="system-notice-full">${escapeHtml(detail)}</div>
       </details>`;
     }
-    const match = text.match(SCHEDULE_NOTICE);
-    if (!match) {
+    const summary = scheduleNoticeSummary(text);
+    if (!summary) {
       return `<span class="system-notice-text">${escapeHtml(text)}</span>`;
     }
     return `<details class="system-notice-details">
-      <summary>${escapeHtml(match[1])}</summary>
+      <summary>${escapeHtml(summary)}</summary>
       <div class="system-notice-full">${escapeHtml(text)}</div>
     </details>`;
   }

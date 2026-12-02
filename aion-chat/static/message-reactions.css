@@ -1,0 +1,434 @@
+/* Bottom-right emoji reactions & silent read badges on user bubbles,
+   plus bottom-left user emoji & bottom-right watermark '已阅' stamp on AI messages. */
+
+.msg-reaction-strip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  align-self: flex-end;
+  margin-top: 2px;
+  margin-right: 6px;
+  position: relative;
+  z-index: 4;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Hug the bottom-right rim of the user bubble without overlapping text */
+.msg-row.user .msg-reaction-strip.has-emoji {
+  margin-top: -8px;
+}
+
+.message-row.user .msg-reaction-strip.has-emoji {
+  margin-top: -12px;
+}
+
+.message-row.user .msg-reaction-strip.read-only {
+  margin-top: -2px;
+}
+
+/* User's emoji on bubble-less AI messages: snug at bottom-left below text */
+.msg-reaction-strip.ai-user-reaction-strip {
+  align-self: flex-start;
+  justify-content: flex-start;
+  margin-top: -4px;
+  margin-right: 0;
+  margin-left: 2px;
+  z-index: 3;
+}
+
+.message-row:is(.aion, .connor) .msg-reaction-strip.ai-user-reaction-strip {
+  margin-top: -8px;
+}
+
+.msg-reaction-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  line-height: 1;
+  backdrop-filter: blur(10px) saturate(1.4);
+  -webkit-backdrop-filter: blur(10px) saturate(1.4);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+button.msg-reaction-badge {
+  cursor: pointer;
+  font-family: inherit;
+}
+
+button.msg-reaction-badge:hover {
+  transform: scale(1.08);
+}
+
+.msg-reaction-badge.kind-emoji {
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 13.5px;
+}
+
+.msg-reaction-badge.kind-read {
+  height: auto;
+  padding: 0 2px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.24);
+}
+
+.msg-reaction-strip.has-emoji .msg-reaction-badge.kind-read {
+  align-self: flex-end;
+  padding-bottom: 1px;
+}
+
+/* Aion: emerald green glass (emoji) / name green (read) */
+.msg-reaction-badge.kind-emoji.actor-aion {
+  background: linear-gradient(180deg, rgba(46, 178, 146, 0.42), rgba(24, 114, 96, 0.36));
+  border: 1px solid rgba(101, 226, 190, 0.56);
+  color: #a4f6dc;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 2px 10px rgba(20, 120, 96, 0.28);
+}
+
+.msg-reaction-badge.kind-read.actor-aion {
+  color: #5fd7b3;
+}
+
+/* Connor: azure blue glass (emoji) / name blue (read) */
+.msg-reaction-badge.kind-emoji.actor-connor {
+  background: linear-gradient(180deg, rgba(66, 132, 232, 0.44), rgba(38, 84, 172, 0.38));
+  border: 1px solid rgba(131, 183, 255, 0.58);
+  color: #c2deff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 2px 10px rgba(42, 96, 192, 0.30);
+}
+
+.msg-reaction-badge.kind-read.actor-connor {
+  color: var(--connor-accent, #83b7ff);
+}
+
+/* User: rose-lavender glass on AI messages */
+.msg-reaction-badge.kind-emoji.actor-user {
+  background: linear-gradient(180deg, rgba(204, 118, 236, 0.38), rgba(146, 74, 196, 0.32));
+  border: 1px solid rgba(235, 168, 255, 0.56);
+  color: #f6dcff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 2px 10px rgba(154, 78, 206, 0.28);
+}
+
+/* Light / day-glass theme overrides */
+body[data-theme="light"] .msg-reaction-badge.kind-emoji.actor-aion {
+  background: linear-gradient(180deg, rgba(220, 249, 236, 0.92), rgba(188, 238, 217, 0.86));
+  border: 1px solid rgba(41, 152, 120, 0.44);
+  color: #167558;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 2px 8px rgba(33, 133, 106, 0.14);
+}
+
+body[data-theme="light"] .msg-reaction-badge.kind-emoji.actor-connor {
+  background: linear-gradient(180deg, rgba(224, 238, 255, 0.94), rgba(196, 220, 252, 0.88));
+  border: 1px solid rgba(63, 116, 212, 0.44);
+  color: #2157a6;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 2px 8px rgba(63, 116, 212, 0.15);
+}
+
+body[data-theme="light"] .msg-reaction-badge.kind-emoji.actor-user {
+  background: linear-gradient(180deg, rgba(252, 226, 244, 0.94), rgba(238, 202, 242, 0.88));
+  border: 1px solid rgba(196, 110, 178, 0.44);
+  color: #8c347a;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.76),
+    0 2px 8px rgba(176, 98, 166, 0.15);
+}
+
+body[data-theme="light"] .msg-reaction-badge.kind-read {
+  text-shadow: none;
+}
+
+body[data-theme="light"] .msg-reaction-badge.kind-read.actor-aion {
+  color: #21856a;
+}
+
+body[data-theme="light"] .msg-reaction-badge.kind-read.actor-connor {
+  color: var(--connor-accent, #3f74d4);
+}
+
+/* ── AI message watermark '已阅' seal (behind AI text, bottom-right) ── */
+.msg-row.assistant .msg-body,
+.message-row.aion .msg-content,
+.message-row.connor .msg-content {
+  position: relative;
+}
+
+.msg-row.assistant .private-message-flow,
+.message-row.aion .message-stack,
+.message-row.connor .message-stack {
+  position: relative;
+  z-index: 1;
+}
+
+.user-read-stamp {
+  position: absolute;
+  right: 8px;
+  bottom: 2px;
+  z-index: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 24px;
+  border: 4px solid rgba(255, 92, 108, 0.48);
+  border-radius: 12px;
+  color: rgba(255, 96, 112, 0.50);
+  background: rgba(220, 42, 60, 0.05);
+  transform: rotate(-12deg);
+  transform-origin: center center;
+  filter: drop-shadow(0 0 8px rgba(255, 68, 88, 0.18));
+}
+
+.user-read-stamp::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: 1.8px solid rgba(255, 92, 108, 0.34);
+  border-radius: 7px;
+  pointer-events: none;
+}
+
+.user-read-stamp-text {
+  font-family: "STKaiti", "KaiTi", "FangSong", "Songti SC", serif;
+  font-size: 46px;
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: 0.2em;
+  padding-left: 0.16em;
+}
+
+body[data-theme="light"] .user-read-stamp {
+  border-color: rgba(204, 40, 54, 0.42);
+  color: rgba(204, 40, 54, 0.44);
+  background: rgba(214, 48, 62, 0.04);
+  filter: none;
+}
+
+body[data-theme="light"] .user-read-stamp::before {
+  border-color: rgba(204, 40, 54, 0.28);
+}
+
+.user-read-stamp.is-new {
+  animation: userReadStampSlam 0.36s cubic-bezier(0.22, 1.28, 0.36, 1) both;
+}
+
+@keyframes userReadStampSlam {
+  0% {
+    opacity: 0;
+    transform: rotate(-24deg) scale(2.1);
+  }
+  65% {
+    opacity: 1;
+    transform: rotate(-11deg) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: rotate(-12deg) scale(1);
+  }
+}
+
+/* Action bar buttons for user emoji & '已阅' stamp */
+.msg-user-stamp-btn {
+  width: auto !important;
+  min-width: 22px;
+  padding: 0 5px !important;
+  font-size: 10.5px !important;
+  font-weight: 700;
+  border: 1px solid rgba(255, 110, 124, 0.34) !important;
+  color: rgba(255, 132, 144, 0.88) !important;
+  border-radius: 5px !important;
+  margin-left: 2px;
+}
+
+.msg-user-stamp-btn:hover,
+.msg-user-stamp-btn.active {
+  background: rgba(226, 56, 72, 0.22) !important;
+  border-color: rgba(255, 108, 122, 0.72) !important;
+  color: #ff8e99 !important;
+}
+
+body[data-theme="light"] .msg-user-stamp-btn {
+  border-color: rgba(198, 46, 62, 0.34) !important;
+  color: #b83342 !important;
+}
+
+body[data-theme="light"] .msg-user-stamp-btn:hover,
+body[data-theme="light"] .msg-user-stamp-btn.active {
+  background: rgba(214, 50, 66, 0.14) !important;
+  border-color: rgba(198, 46, 62, 0.62) !important;
+  color: #a82030 !important;
+}
+
+/* Floating Emoji Picker Popover */
+.user-emoji-picker-popover {
+  position: fixed;
+  z-index: 1400;
+  padding: 8px 10px;
+  border-radius: 14px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.18));
+  background: var(--surface, rgba(20, 24, 54, 0.92));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(18px) saturate(1.3);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-width: calc(100vw - 20px);
+}
+
+.user-emoji-picker-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 268px;
+}
+
+.user-emoji-pick-btn {
+  width: 30px;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+
+.user-emoji-pick-btn:hover {
+  background: var(--surface2, rgba(255, 255, 255, 0.12));
+  transform: scale(1.14);
+}
+
+.user-emoji-pick-btn.active {
+  background: rgba(204, 118, 236, 0.26);
+  border-color: rgba(235, 168, 255, 0.62);
+}
+
+.user-emoji-picker-custom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  padding-top: 6px;
+}
+
+.user-emoji-custom-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
+  background: var(--surface2, rgba(255, 255, 255, 0.08));
+  color: var(--text, #fff);
+  font-size: 13px;
+  outline: none;
+}
+
+.user-emoji-custom-apply,
+.user-emoji-custom-clear {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
+  background: var(--surface2, rgba(255, 255, 255, 0.1));
+  color: var(--text, #fff);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.user-emoji-custom-clear {
+  color: #ff8e99;
+}
+
+.msg-reaction-badge.is-new {
+  animation: msgReactionPop 0.32s cubic-bezier(0.22, 1.35, 0.36, 1) both;
+}
+
+@keyframes msgReactionPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.45);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (max-width: 768px) {
+  .msg-reaction-strip {
+    gap: 4px;
+    margin-top: 2px;
+    margin-right: 4px;
+  }
+  .msg-row.user .msg-reaction-strip.has-emoji {
+    margin-top: -7px;
+  }
+  .message-row.user .msg-reaction-strip.has-emoji {
+    margin-top: -11px;
+  }
+  .message-row.user .msg-reaction-strip.read-only {
+    margin-top: -2px;
+  }
+  .msg-reaction-badge.kind-emoji {
+    min-width: 22px;
+    height: 22px;
+    padding: 0 5px;
+    font-size: 12.5px;
+  }
+  .msg-reaction-badge.kind-read {
+    height: auto;
+    padding: 0 2px;
+    font-size: 10px;
+  }
+  .user-read-stamp {
+    right: 4px;
+    bottom: 2px;
+    padding: 9px 18px;
+    border-width: 3px;
+    border-radius: 10px;
+  }
+  .user-read-stamp::before {
+    inset: 3px;
+    border-width: 1.5px;
+    border-radius: 6px;
+  }
+  .user-read-stamp-text {
+    font-size: 36px;
+  }
+}

@@ -149,6 +149,8 @@ async def init_db():
         await db.execute("CREATE INDEX IF NOT EXISTS idx_messages_ai_feedback ON messages(ai_feedback_updated_at)")
         await db.execute("CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at DESC)")
         await ensure_message_ingress_dedupe_table(db)
+        from message_reactions import ensure_message_reaction_tables
+        await ensure_message_reaction_tables(db)
         from rps import ensure_rps_tables
         await ensure_rps_tables(db)
         from app_supervision_ai import ensure_app_supervision_tables
@@ -1076,6 +1078,8 @@ async def init_db():
                 updated_at REAL NOT NULL
             )
         """)
+        from user_mood_status import ensure_mood_status_tables
+        await ensure_mood_status_tables(db)
         from chat_image_delivery import recover_interrupted_drawings
         await recover_interrupted_drawings(db)
         await _recover_lounge_runtime_state(db)

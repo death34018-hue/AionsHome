@@ -3545,7 +3545,10 @@ function crMsgFeedbackHtml(msg) {
   if (!crCanRateAiMsg(msg)) return '';
   const likeActive = msg.ai_feedback_rating === 'like' ? 'active' : '';
   const dislikeActive = msg.ai_feedback_rating === 'dislike' ? 'active' : '';
+  const userState = window.MessageReactions ? window.MessageReactions.getUserState(msg) : { emoji: '', stamped: false };
   return `<span class="msg-feedback-actions">
+    <button class="msg-feedback-btn msg-user-emoji-btn ${userState.emoji ? 'active' : ''}" onclick="crOpenAiEmojiPicker(event,'${msg.id}')" title="${userState.emoji ? `已贴 ${esc(userState.emoji)}（点击修改或取消）` : '贴表情'}">😊</button>
+    <button class="msg-feedback-btn msg-user-stamp-btn ${userState.stamped ? 'active' : ''}" onclick="crToggleAiReadStamp(event,'${msg.id}')" title="${userState.stamped ? '取消「已阅」章' : '盖上「已阅」章并通知对方'}">阅</button>
     <button class="msg-feedback-btn ${likeActive}" onclick="openCrMsgFeedback(event,'${msg.id}','like')" title="喜欢这条回复">👍</button>
     <button class="msg-feedback-btn ${dislikeActive}" onclick="openCrMsgFeedback(event,'${msg.id}','dislike')" title="不喜欢这条回复">👎</button>
     ${msg.reasoning_content ? `<button class="msg-feedback-btn msg-reasoning-btn" onclick="openCrMsgReasoning(event,'${msg.id}')" title="查看思考过程">💭</button>` : ''}
@@ -4023,15 +4026,28 @@ function msgHTML(m, nextMessage = null) {
   }
 
   const msgId = m.id || '';
+  const isAiSender = sender === 'aion' || sender === 'connor';
+  const reactionFooterHtml = isUser
+    ? (window.MessageReactions?.renderFooterHtml(m, { aion: crName('aion'), connor: crName('connor') }) || '')
+    : (isAiSender
+      ? (window.MessageReactions?.renderAiEmojiFooterHtml(m, crName('user'), {
+          onClickAttr: `crOpenAiEmojiPicker(event,'${msgId}')`,
+        }) || '')
+      : '');
+  const aiReadStampHtml = isAiSender
+    ? (window.MessageReactions?.renderAiReadStampHtml(m, crName('user')) || '')
+    : '';
 
   return `
     <div class="message-row ${sender}" data-msg-id="${msgId}" tabindex="0" onclick="MessageRowFocus.focusRowFromClick(event, this)">
       <div class="msg-body">
         <div class="msg-content">
+          ${aiReadStampHtml}
           ${hasWishFulfillmentAtt || hasDateSummaryAtt ? attHtml : ''}
           ${bubblesHtml}
           ${toyHtml}
           ${hasWishFulfillmentAtt || hasDateSummaryAtt || hasLoungeReportAtt || isVoiceOnly ? '' : attHtml}
+          ${reactionFooterHtml}
           ${bandVibrationHtml}
           ${crPrivateWhisperNoteHtml(m)}
           ${inlineToy?.noticeHtml ? `<div class="system-notice">${inlineToy.noticeHtml}</div>` : ''}
@@ -4928,7 +4944,144 @@ function crHandleReplyFailure(data) {
   crRefocusComposerAfterSend();
 }
 
+function crApplyReactionUpdate(payload) {
+  if (!payload || payload.scope !== 'chatroom') return;
+  if (payload.target_id && currentRoom && payload.target_id !== currentRoom.id) return;
+  const msgId = String(payload.msg_id || '');
+  if (!msgId) return;
+  const row = document.querySelector(`.message-row[data-msg-id="${msgId}"]`);
+  const inferredSender = row?.classList.contains('aion')
+    ? 'aion'
+    : (row?.classList.contains('connor') ? 'connor' : 'user');
+  const target = crMessagesById[msgId] || { id: msgId, sender: inferredSender };
+  target.reactions = Array.isArray(payload.reactions) ? payload.reactions : [];
+  target.read_receipts = Array.isArray(payload.read_receipts) ? payload.read_receipts : [];
+  crMessagesById[msgId] = target;
+  if (row && window.MessageReactions) {
+    window.MessageReactions.patchRow(
+      row,
+      target,
+      { aion: crName('aion'), connor: crName('connor'), user: crName('user') },
+      { emojiClickAttr: `crOpenAiEmojiPicker(event,'${msgId}')` }
+    );
+  }
+}
+
+function crOpenAiEmojiPicker(ev, msgId) {
+  ev?.stopPropagation?.();
+  const msg = crMessagesById[msgId];
+  if (!msg || !['aion', 'connor'].includes(msg.sender) || !window.MessageReactions) return;
+  const triggerEl = ev?.currentTarget || document.querySelector(`.message-row[data-msg-id="${msgId}"] .msg-user-emoji-btn`);
+  const { emoji: currentEmoji } = window.MessageReactions.getUserState(msg);
+  window.MessageReactions.openEmojiPicker(triggerEl, {
+    currentEmoji,
+    onSelect: async nextEmoji => {
+      try {
+        const res = await fetch(`${API}/messages/${encodeURIComponent(msgId)}/user-reaction`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ emoji: nextEmoji || '' }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          toast(err.detail || '请输入单个标准 emoji');
+          return;
+        }
+        const data = await res.json();
+        crApplyReactionUpdate({
+          scope: 'chatroom',
+          target_id: currentRoom?.id || '',
+          msg_id: msgId,
+          reactions: data.reactions,
+          read_receipts: data.read_receipts,
+        });
+      } catch (e) {
+        toast('贴表情失败: ' + (e.message || e));
+      }
+    },
+  });
+}
+
+async function crToggleAiReadStamp(ev, msgId) {
+  ev?.stopPropagation?.();
+  const msg = crMessagesById[msgId];
+  if (!msg || !['aion', 'connor'].includes(msg.sender) || !window.MessageReactions || !currentRoom) return;
+  const { stamped } = window.MessageReactions.getUserState(msg);
+
+  if (stamped) {
+    try {
+      const res = await fetch(`${API}/messages/${encodeURIComponent(msgId)}/user-read-stamp`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      crApplyReactionUpdate({
+        scope: 'chatroom',
+        target_id: currentRoom.id,
+        msg_id: msgId,
+        reactions: data.reactions,
+        read_receipts: data.read_receipts,
+      });
+    } catch (e) {
+      toast('取消已阅失败: ' + (e.message || e));
+    }
+    return;
+  }
+
+  if (!crRequireModels()) return;
+  if (isSending || isAiChatting || isReplyOnce) {
+    toast('对方正在回复中，请稍候');
+    return;
+  }
+
+  const generation = _crControl.begin(currentRoom.id);
+  isReplyOnce = true;
+  isAiChatting = true;
+  if (replyAionBtn) replyAionBtn.disabled = true;
+  if (replyConnorBtn) replyConnorBtn.disabled = true;
+  if (aiChatBtn) aiChatBtn.disabled = true;
+
+  try {
+    const resp = await _crControl.fetch(generation, `${API}/messages/${encodeURIComponent(msgId)}/user-read-stamp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: chatroomModel,
+        connor_model: chatroomConnorModel,
+        tts_enabled: crTtsEnabled,
+        tts_aion_voice: crTtsAionVoice,
+        tts_connor_voice: crTtsConnorVoice,
+        whisper_mode: crWhisperMode,
+      }),
+    });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      toast(err.detail || '盖章失败');
+      return;
+    }
+    await consumeChatroomSSE(resp);
+  } catch (err) {
+    if (generation.stopped || generation.completed || err.name === 'AbortError') return;
+    toast('通知已阅失败: ' + (err.message || err));
+  } finally {
+    if (_crControl.isCurrent(generation)) {
+      isReplyOnce = false;
+      isAiChatting = false;
+      if (replyAionBtn) replyAionBtn.disabled = false;
+      if (replyConnorBtn) replyConnorBtn.disabled = false;
+      if (aiChatBtn) aiChatBtn.disabled = false;
+      endStreamingBubble();
+      updateHeaderActions();
+      _crControl.finish(generation);
+    }
+  }
+}
+
 function handleSSE(data) {
+  if (data.type === 'msg_reaction_updated') {
+    crApplyReactionUpdate(data);
+    return;
+  }
   const sender = /^(aion|connor)_/.exec(data.type)?.[1];
   if (sender) {
     if (data.type.endsWith('_start')) crSseMessageIds[sender] = data.id;
@@ -6455,6 +6608,10 @@ function crApplyReceivedMessage(msg) {
   crFinalMessageIds.add(msg.id);
   if (crFinalMessageIds.size > 500) crFinalMessageIds.delete(crFinalMessageIds.values().next().value);
   const old = crMessagesById[msg.id];
+  if (old) {
+    if (msg.reactions === undefined && old.reactions) msg.reactions = old.reactions;
+    if (msg.read_receipts === undefined && old.read_receipts) msg.read_receipts = old.read_receipts;
+  }
   const row = messagesEl.querySelector(`[data-msg-id="${msg.id}"]`);
   if (row?.classList.contains('ai-text-editing')) return;
   crMessagesById[msg.id] = msg;
@@ -6507,6 +6664,10 @@ function crApplyReplayedSyncEvent(event) {
       || event.type === 'chatroom_room_deleted') {
     loadRooms();
     return;
+  }
+  if (event.type === 'msg_reaction_updated' && event.data) {
+    crApplyReactionUpdate(event.data);
+    return false;
   }
   return event.type === 'chatroom_msg_created'
     || event.type === 'chatroom_msg_deleted'
@@ -6663,6 +6824,7 @@ function connectWS() {
         crAmbientApplyListenerState(data.data);
       }
       if (data.type === 'rps_updated' && data.data) window.AionRps?.onUpdate(data.data);
+      if (data.type === 'msg_reaction_updated' && data.data) crApplyReactionUpdate(data.data);
 
       if (data.type === 'chatroom_msg_created' && currentRoom) {
         const msg = data.data;

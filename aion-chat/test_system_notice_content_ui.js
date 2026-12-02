@@ -60,6 +60,22 @@ test('recognized schedule notices are collapsed and keep the escaped full text',
   assert.match(html, /👀 【星&lt;野&gt;】设定了监督：2026-09-02 20:30，内容：查看战况/);
 });
 
+test('cancelled and updated schedule notices are collapsed to a short summary', () => {
+  const cases = [
+    ['【Connor】取消了 2026-12-02 00:30 的定时监控：确认是否睡沉', '【Connor】取消了监督'],
+    ['【Aion】取消了 2026-12-02 08:00 的闹铃：起床', '【Aion】取消了闹铃'],
+    ['【Aion】取消了 2026-12-03 09:00 的日程：补药', '【Aion】取消了日程'],
+    ['【Connor】更新了监督：2026-12-02 00:40，内容：再看一眼', '【Connor】更新了监督'],
+  ];
+  for (const [text, expectedSummary] of cases) {
+    const html = renderSystemNoticeContent(text, {escapeHtml});
+    assert.match(html, /<details class="system-notice-details">/);
+    assert.doesNotMatch(html, /<details[^>]*\sopen(?:\s|>)/);
+    assert.ok(html.includes(`<summary>${expectedSummary}</summary>`), `expected summary ${expectedSummary} in ${html}`);
+    assert.ok(html.includes(`<div class="system-notice-full">${text}</div>`));
+  }
+});
+
 test('ordinary system notices remain one escaped text line', () => {
   const html = renderSystemNoticeContent('星<野>翻找了记忆', {escapeHtml});
   assert.equal(html, '<span class="system-notice-text">星&lt;野&gt;翻找了记忆</span>');

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import time
 import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -334,11 +333,13 @@ async def _run_actor_turn(
         summary_parts.append(f"贴了 {magnet_cnt} 个像素磁贴")
     if note_cnt:
         summary_parts.append(f"留了 {note_cnt} 张便签")
-    if not summary_parts:
-        summary_parts.append("来看了一眼画板")
+    if summary_parts:
+        action_clause = "，".join(summary_parts)
+        summary = f"{actor_names[actor]}在涂鸦板{action_clause}"
+    else:
+        action_clause = "来看了一眼涂鸦板"
+        summary = f"{actor_names[actor]}{action_clause}"
 
-    action_clause = "，".join(summary_parts)
-    summary = f"{actor_names[actor]}{action_clause}"
     store.add_activity(target_board["id"], actor, summary, comment=comment)
     await _broadcast_update(target_board["id"], "ai_autonomy" if autonomous else "ai_summon", actor)
 
@@ -356,136 +357,6 @@ async def _run_actor_turn(
         "added_items": added_items,
         "added_count": len(added_items),
     }
-
-
-async def notify_doodle_board_visit(
-    actor: str,
-    *,
-    board_id: str,
-    board_title: str,
-    detail_text: str,
-) -> dict | None:
-    """Persist a standard chat system notice in the actor's active/latest chat window."""
-    clean_actor = str(actor or "").strip().lower()
-    if clean_actor not in ("aion", "connor"):
-        return None
-    clause = " ".join(str(detail_text or "").split()).strip()
-    if not clause:
-        return None
-
-    from chatroom import get_chatroom_names
-    from database import get_db
-    from sync_events import append_sync_event, broadcast_synced
-    from ws import manager
-
-    _, first, second = get_chatroom_names()
-    actor_name = (first if clean_actor == "aion" else second) or "AI"
-    if clause.startswith(actor_name):
-        clause = clause[len(actor_name):].lstrip("：:，, ")
-    clean_title = " ".join(str(board_title or "").split())[:40] or "涂鸦板"
-    if clause.startswith("开了新画布"):
-        content = f"{actor_name} 去涂鸦板{clause}"
-    else:
-        content = f"{actor_name} 去涂鸦板《{clean_title}》{clause}"
-
-    attachments = [
-        {"type": "system_model_context"},
-        {"type": "doodle_board_visit", "board_id": board_id, "actor": clean_actor},
-    ]
-    now = time.time()
-    message_id = f"doodle_{time.time_ns()}"
-
-    async with get_db() as db:
-        await db.execute("BEGIN IMMEDIATE")
-        target = (
-            manager.get_aion_last_active()
-            if clean_actor == "aion"
-            else manager.get_connor_last_active()
-        )
-        room_id = (
-            target.removeprefix("chatroom:")
-            if target and (clean_actor == "connor" or target.startswith("chatroom:"))
-            else None
-        )
-        room = None
-        if room_id:
-            types = ("group", "group") if clean_actor == "aion" else ("group", "connor_1v1")
-            room = await (
-                await db.execute(
-                    "SELECT id FROM chatroom_rooms WHERE id=? AND type IN (?,?)",
-                    (room_id, *types),
-                )
-            ).fetchone()
-        if not room and clean_actor == "connor":
-            room = await (
-                await db.execute(
-                    "SELECT id FROM chatroom_rooms WHERE type IN ('group','connor_1v1') ORDER BY updated_at DESC LIMIT 1"
-                )
-            ).fetchone()
-
-        if room:
-            table, scope, role_col, target_id, event_type = (
-                "chatroom_messages",
-                "room_id",
-                "sender",
-                room[0],
-                "chatroom_msg_created",
-            )
-            parent_table = "chatroom_rooms"
-            message = {
-                "id": message_id,
-                "room_id": target_id,
-                "sender": "system",
-                "content": content,
-                "created_at": now,
-                "attachments": attachments,
-            }
-        else:
-            if clean_actor != "aion":
-                await db.rollback()
-                return None
-            conv = await (
-                await db.execute(
-                    "SELECT c.id FROM conversations c "
-                    "JOIN messages m ON m.conv_id=c.id WHERE m.role='user' "
-                    "ORDER BY m.created_at DESC LIMIT 1"
-                )
-            ).fetchone()
-            if not conv:
-                conv = await (
-                    await db.execute("SELECT id FROM conversations ORDER BY updated_at DESC LIMIT 1")
-                ).fetchone()
-            if not conv:
-                await db.rollback()
-                return None
-            table, scope, role_col, target_id, event_type = (
-                "messages",
-                "conv_id",
-                "role",
-                conv[0],
-                "msg_created",
-            )
-            parent_table = "conversations"
-            message = {
-                "id": message_id,
-                "conv_id": target_id,
-                "role": "system",
-                "content": content,
-                "created_at": now,
-                "attachments": attachments,
-            }
-
-        await db.execute(
-            f"INSERT INTO {table}(id,{scope},{role_col},content,created_at,attachments) VALUES(?,?,?,?,?,?)",
-            (message_id, target_id, "system", content, now, json.dumps(attachments, ensure_ascii=False)),
-        )
-        await db.execute(f"UPDATE {parent_table} SET updated_at=? WHERE id=?", (now, target_id))
-        event = {"type": event_type, "data": message}
-        seq = await append_sync_event(db, event)
-        await db.commit()
-
-    await broadcast_synced(manager, event, seq=seq)
-    return message
 
 
 async def autonomous_visit_board(

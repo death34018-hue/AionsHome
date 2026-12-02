@@ -176,6 +176,7 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(thread_params["approvalPolicy"], "never")
         self.assertEqual(thread_params["sandbox"], "read-only")
         self.assertTrue(thread_params["ephemeral"])
+        self.assertNotIn("developerInstructions", thread_params)
         turn_params = sent[3]["params"]
         self.assertEqual(turn_params["summary"], "auto")
         self.assertEqual(turn_params["input"][0], {"type": "text", "text": "完整提示词"})
@@ -184,6 +185,32 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
             {"type": "localImage", "path": r"C:\images\one.png"},
         )
         self.assertTrue(process.stdin.closed)
+
+    async def test_sends_developer_instructions_on_thread_start_when_provided(self):
+        process = _FakeProcess(_happy_messages())
+
+        async def spawn(*_args, **_kwargs):
+            return process
+
+        events = [
+            event
+            async for event in stream_codex_app_server(
+                ["node", "codex.js", "app-server", "--stdio"],
+                env={},
+                cwd="workspace",
+                model="gpt-5.6-sol",
+                prompt="完整提示词",
+                image_paths=[],
+                reasoning_summary="auto",
+                developer_instructions="[你的角色设定]\n测试角色",
+                spawn=spawn,
+            )
+        ]
+
+        self.assertTrue(any(event.kind == "completed" for event in events))
+        sent = process.stdin.messages
+        thread_params = sent[2]["params"]
+        self.assertEqual(thread_params["developerInstructions"], "[你的角色设定]\n测试角色")
 
     async def test_completed_snapshot_only_yields_missing_suffix(self):
         process = _FakeProcess(_happy_messages("你好，宝宝。尾巴"))

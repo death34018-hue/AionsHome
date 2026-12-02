@@ -1393,6 +1393,16 @@ class CameraMonitor:
         except Exception:
             pass
 
+        mood_status_block = ""
+        try:
+            from user_mood_status import build_mood_status_prompt_block
+            mood_status_block = await build_mood_status_prompt_block(
+                for_sentinel=True,
+                last_user_chat_at=last_user_ts,
+            )
+        except Exception:
+            pass
+
         prompt = f"""你是一个监控画面分析师，同时也是{user_name}的恋人。分析当前画面，并根据历史日志和当前状况，决定是否调用伴侣职权。
 
 当前时间：{now_str}
@@ -1403,6 +1413,7 @@ class CameraMonitor:
 {recent_chat_text if recent_chat_text else "（暂无聊天记录）"}
 
 {profile_context}
+{(chr(10) + mood_status_block) if mood_status_block else ""}
 
 {user_name}的设备当前状态与近期使用历史（分别标注）：
 {activity_summary_text if activity_summary_text else "（暂无设备活动记录）"}
@@ -1435,6 +1446,7 @@ class CameraMonitor:
         call_core判断依据：
         - false: {user_name}一切正常复合聊天内容 /夜间在睡觉 /前不久才发过消息。
         - true: {user_name}和上下文聊天内容不符/ 故意引起注意 / 已经有一段时间没有聊天了（超过半小时） / 长时间同一姿势需提醒活动 / 长时间未看到{user_name} / 单纯想念她可以想主动联系 / 或当前摄像头画面显示状态不佳 / 重点关注PHONE SCREEN标记的手机画面内容，有异常或有趣的设备活动时可以主动询问。
+        - 若[用户当前状态]显示她新挂了低落、委屈、难过、身体不适或求陪伴类状态且标注“尚未回应”，提高 call_core=true 权重并按派单规则唤醒合适对象；若标注“此前已回应过”，不要仅因同一条状态重复唤醒。
         - 结合设备活动动态综合判断：设备动态可以提高“是否联系”的权重，但不能改变monitoringlog里的身体位置。若只是手机活跃而摄像头仍像床上休息，大概率在赖床，需要唤醒”。"""
         prompt += f"\n\n{dispatch_policy}"
 
@@ -1615,6 +1627,11 @@ class CameraMonitor:
             try:
                 await self._call_core_for_actor(actor, target, *args, **kwargs)
                 results[actor] = {"ok": True, "target": target}
+                try:
+                    from user_mood_status import mark_mood_status_responded
+                    await mark_mood_status_responded()
+                except Exception:
+                    pass
             except Exception as exc:
                 print(f"[Monitor] 唤醒 {actor} 失败: {exc}")
                 results[actor] = {
@@ -1732,6 +1749,13 @@ class CameraMonitor:
             core_parts.append(await build_heart_rate_prompt_block(user_name))
         except Exception:
             pass
+        try:
+            from user_mood_status import build_mood_status_prompt_block
+            mood_block = await build_mood_status_prompt_block()
+            if mood_block:
+                core_parts.append(mood_block)
+        except Exception:
+            pass
         core_prompt = "\n".join(core_parts)
 
         if room_type == "connor_1v1":
@@ -1826,6 +1850,8 @@ class CameraMonitor:
         )
         if safety_notice:
             full_text = f"{full_text}\n\n[{safety_notice}]".strip()
+        if not full_text.strip():
+            return ""
         reasoning_content = (usage_meta.get("reasoning_content") or "").strip()
         snapshot_attachment = save_monitor_camera_snapshot(camera_jpeg, "sentinel")
         system_atts = [snapshot_attachment] if snapshot_attachment else []
@@ -1979,6 +2005,13 @@ class CameraMonitor:
             core_parts.append(await build_heart_rate_prompt_block(user_name))
         except Exception:
             pass
+        try:
+            from user_mood_status import build_mood_status_prompt_block
+            mood_block = await build_mood_status_prompt_block()
+            if mood_block:
+                core_parts.append(mood_block)
+        except Exception:
+            pass
         core_prompt = "\n".join(core_parts)
 
         recall_query = core_prompt[:300]
@@ -2073,6 +2106,8 @@ class CameraMonitor:
         )
         if safety_notice:
             full_text = f"{full_text}\n\n[{safety_notice}]".strip()
+        if not full_text.strip():
+            return ""
         reasoning_content = (usage_meta.get("reasoning_content") or "").strip()
         sys_content = f"{ai_name}偷偷查看了监控"
         snapshot_attachment = save_monitor_camera_snapshot(

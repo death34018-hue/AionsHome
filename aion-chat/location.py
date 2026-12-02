@@ -910,6 +910,8 @@ async def _call_core_location(
     )
     if safety_notice:
         full_text = f"{full_text}\n\n[{safety_notice}]".strip()
+    if not full_text.strip():
+        return
     reasoning_content = (usage_meta.get("reasoning_content") or "").strip()
     sys_content = f"检测到{user_name}的位置发生变化，拉响警报！"
     if is_chatroom:

@@ -1680,12 +1680,20 @@ function _replaceTempUserIfNeeded(msg) {
 
 function upsertCurrentMessage(msg, { replaceTempUser = false } = {}) {
   if (!msg || !msg.id) return "ignored";
+  const pending = pendingPrivateReactions[msg.id];
+  if (pending) {
+    if (msg.reactions === undefined) msg.reactions = pending.reactions;
+    if (msg.read_receipts === undefined) msg.read_receipts = pending.read_receipts;
+    delete pendingPrivateReactions[msg.id];
+  }
   const existingIdx = currentMessages.findIndex(m => m.id === msg.id);
   if (existingIdx >= 0) {
     const existing = currentMessages[existingIdx];
     if (msg.role === "assistant" && msg.content === "..." && existing?.content && existing.content !== "...") {
       return "updated";
     }
+    if (msg.reactions === undefined && existing?.reactions) msg.reactions = existing.reactions;
+    if (msg.read_receipts === undefined && existing?.read_receipts) msg.read_receipts = existing.read_receipts;
     currentMessages[existingIdx] = msg;
     currentMessages = _dedupeMessagesById(currentMessages);
     return "updated";
@@ -1802,10 +1810,216 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+const pendingPrivateReactions = {};
+
+function applyPrivateMessageReactionUpdate(payload) {
+  if (!payload || payload.scope !== 'private') return;
+  if (payload.target_id && payload.target_id !== currentConvId) return;
+  const reactions = Array.isArray(payload.reactions) ? payload.reactions : [];
+  const read_receipts = Array.isArray(payload.read_receipts) ? payload.read_receipts : [];
+  const targetMsg = currentMessages.find(m => m.id === payload.msg_id);
+  if (!targetMsg) {
+    if (payload.msg_id) pendingPrivateReactions[payload.msg_id] = { reactions, read_receipts };
+    return;
+  }
+  delete pendingPrivateReactions[payload.msg_id];
+  targetMsg.reactions = reactions;
+  targetMsg.read_receipts = read_receipts;
+  const rowEl = document.getElementById(`m_${payload.msg_id}`);
+  if (rowEl && window.MessageReactions) {
+    window.MessageReactions.patchRow(
+      rowEl,
+      targetMsg,
+      { aion: worldBook.ai_name || 'Aion', user: worldBook.user_name || '你' },
+      { emojiClickAttr: `openAiEmojiPicker(event,'${payload.msg_id}')` }
+    );
+  }
+}
+
+function openAiEmojiPicker(ev, msgId) {
+  ev?.stopPropagation?.();
+  const msg = currentMessages.find(m => m.id === msgId);
+  if (!msg || msg.role !== 'assistant' || !window.MessageReactions) return;
+  const triggerEl = ev?.currentTarget || document.querySelector(`#m_${msgId} .msg-user-emoji-btn`);
+  const { emoji: currentEmoji } = window.MessageReactions.getUserState(msg);
+  window.MessageReactions.openEmojiPicker(triggerEl, {
+    currentEmoji,
+    onSelect: async nextEmoji => {
+      try {
+        const res = await fetch(`/api/messages/${encodeURIComponent(msgId)}/user-reaction`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ emoji: nextEmoji || '' }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          toast(err.detail || '请输入单个标准 emoji');
+          return;
+        }
+        const data = await res.json();
+        applyPrivateMessageReactionUpdate({
+          scope: 'private',
+          target_id: currentConvId,
+          msg_id: msgId,
+          reactions: data.reactions,
+          read_receipts: data.read_receipts,
+        });
+      } catch (e) {
+        toast('贴表情失败: ' + (e.message || e));
+      }
+    },
+  });
+}
+
+async function toggleAiReadStamp(ev, msgId) {
+  ev?.stopPropagation?.();
+  const msg = currentMessages.find(m => m.id === msgId);
+  if (!msg || msg.role !== 'assistant' || !window.MessageReactions) return;
+  const { stamped } = window.MessageReactions.getUserState(msg);
+
+  if (stamped) {
+    try {
+      const res = await fetch(`/api/messages/${encodeURIComponent(msgId)}/user-read-stamp`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      applyPrivateMessageReactionUpdate({
+        scope: 'private',
+        target_id: currentConvId,
+        msg_id: msgId,
+        reactions: data.reactions,
+        read_receipts: data.read_receipts,
+      });
+    } catch (e) {
+      toast('取消已阅失败: ' + (e.message || e));
+    }
+    return;
+  }
+
+  if (sending) {
+    toast('对方正在回复中，请稍候');
+    return;
+  }
+
+  const generation = _chatControl.begin(currentConvId);
+  sending = true;
+  _showStopBtn();
+  let aiMsgId = null;
+  let aiContent = '';
+  let aiFinalAlreadyReceived = false;
+  let aiSilentSkip = false;
+  let streamInterrupted = false;
+
+  try {
+    const res = await _chatControl.fetch(generation, `/api/messages/${encodeURIComponent(msgId)}/user-read-stamp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        context_limit: typeof contextLimit !== 'undefined' ? contextLimit : 30,
+        whisper_mode: !!whisperMode,
+        tts_enabled: !!ttsEnabled,
+        tts_voice: ttsVoice || '',
+        client_id: typeof CLIENT_ID !== 'undefined' ? CLIENT_ID : '',
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      toast(err.detail || '盖章失败');
+      return;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value, silent } = await _readGenerationSSEChunk(reader, generation);
+      if (done) {
+        if (silent) streamInterrupted = true;
+        break;
+      }
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        try {
+          const data = JSON.parse(line.slice(6));
+          if (!_chatControl.accepts(data, generation)) continue;
+          if (data.type === 'start') aiMsgId = data.id;
+          if (privateStreamAlreadyFinal(data, aiMsgId)) { aiFinalAlreadyReceived = true; continue; }
+          if (data.type === 'tts_cancel') { cancelTTSMessage(data.data?.msg_id); continue; }
+          if (data.type === 'msg_reaction_updated') { applyPrivateMessageReactionUpdate(data); continue; }
+          if (data.type === 'silent_done') {
+            aiSilentSkip = true;
+            dismissPrivateSilentPlaceholder(data.id || aiMsgId);
+            continue;
+          }
+          if (data.type === 'start') {
+            aiMsgId = data.id;
+            streamingAiId = aiMsgId;
+            upsertCurrentMessage({ id: aiMsgId, conv_id: currentConvId, role: 'assistant', content: '...', created_at: Date.now()/1000 });
+            renderMessages();
+            _startTypingAnim(aiMsgId);
+          } else if (data.type === 'cli_status') {
+            _updateTypingStatus(aiMsgId, data.text, data.kitchen_lookup || data.web_card);
+          } else if (data.type === 'stream_reset') {
+            aiContent = '';
+            const mi = currentMessages.findIndex(m => m.id === aiMsgId);
+            if (mi >= 0) clearPrivateStreamDraft(currentMessages[mi]);
+            renderMessages();
+            _startTypingAnim(aiMsgId);
+          } else if (data.type === 'chunk' || data.type === 'replace') {
+            if (aiFinalAlreadyReceived || serverMessageIds.has(aiMsgId)) continue;
+            _stopTypingAnim();
+            aiContent = data.type === 'replace' ? data.content : aiContent + data.content;
+            const display = aiContent.replace(/<meta>[\s\S]*?<\/meta>/g, '').replace(/\s*<autonomy_state>[\s\S]*$/gi, '').trim();
+            const mi = currentMessages.findIndex(m => m.id === aiMsgId);
+            if (mi >= 0) currentMessages[mi].content = display;
+            if (document.getElementById(`m_${aiMsgId}`)) updatePrivateStreamingMessage(aiMsgId, display);
+            scrollBottom();
+          } else if (data.type === 'stream_error') {
+            handleRealtimeStreamError(aiMsgId, data.content, $('modelSelect')?.value, data.message);
+          } else if (data.type === 'debug' && aiMsgId) {
+            msgDebugData[aiMsgId] = data;
+            renderDebugBar(aiMsgId);
+          }
+        } catch {}
+      }
+    }
+    if (!streamInterrupted && !aiSilentSkip) {
+      if (aiMsgId) finishTTSForMsg(aiMsgId);
+      if (aiMsgId && !aiFinalAlreadyReceived) playRecv();
+    }
+  } catch (err) {
+    if (err.name !== 'AbortError' && !generation.completed) {
+      toast('通知已阅失败: ' + (err.message || err));
+    }
+  } finally {
+    _stopTypingAnim();
+    _chatControl.finish(generation);
+    sending = false;
+    _showSendBtn();
+  }
+}
+
+function dismissPrivateSilentPlaceholder(msgId) {
+  _stopTypingAnim();
+  if (msgId) cancelTTSMessage(msgId);
+  if (streamingAiId === msgId) streamingAiId = null;
+  if (msgId) {
+    currentMessages = currentMessages.filter(m => m.id !== msgId);
+    document.getElementById(`m_${msgId}`)?.remove();
+  }
+}
+
 function handleSync(msg) {
   if (window.aionPrivateNativeSync?.observe(msg) === false) return;
   if (['msg_created', 'msg_updated', 'msg_deleted'].includes(msg.type)) privateMessageRevision++;
   if (msg.type === 'system_log') { addSystemLog(msg.data); return; }
+  if (msg.type === 'msg_reaction_updated' && msg.data) {
+    applyPrivateMessageReactionUpdate(msg.data);
+    return;
+  }
   if (msg.type === 'chatroom_settings_updated' && msg.data?.config) {
     applyPrivateRandomModelConfig(msg.data.config);
     return;
@@ -2344,7 +2558,10 @@ function renderPrivateMessageHTML(m) {
   const starBadge = m.starred ? '<span class="msg-star-badge">✨</span>' : '';
   const dotsLeft = isUser ? `<button class="msg-dots" onclick="event.stopPropagation();toggleMsgMenu('${m.id}')">&#8943;</button>` : '';
   const dotsRight = !isUser ? `<button class="msg-dots" onclick="event.stopPropagation();toggleMsgMenu('${m.id}')">&#8943;</button>` : '';
+  const userAiState = isAssistant && window.MessageReactions ? window.MessageReactions.getUserState(m) : { emoji: '', stamped: false };
   const feedbackHtml = isAssistant ? `<span class="msg-feedback-actions">
+    <button class="msg-feedback-btn msg-user-emoji-btn ${userAiState.emoji ? 'active' : ''}" onclick="openAiEmojiPicker(event,'${m.id}')" title="${userAiState.emoji ? `已贴 ${escHtml(userAiState.emoji)}（点击修改或取消）` : '贴表情'}">😊</button>
+    <button class="msg-feedback-btn msg-user-stamp-btn ${userAiState.stamped ? 'active' : ''}" onclick="toggleAiReadStamp(event,'${m.id}')" title="${userAiState.stamped ? '取消「已阅」章' : '盖上「已阅」章并通知对方'}">阅</button>
     <button class="msg-feedback-btn ${m.ai_feedback_rating === 'like' ? 'active' : ''}" onclick="openMsgFeedback(event,'${m.id}','like')" title="喜欢这条回复">👍</button>
     <button class="msg-feedback-btn ${m.ai_feedback_rating === 'dislike' ? 'active' : ''}" onclick="openMsgFeedback(event,'${m.id}','dislike')" title="不喜欢这条回复">👎</button>
     ${m.reasoning_content ? `<button class="msg-feedback-btn msg-reasoning-btn" onclick="openMsgReasoning(event,'${m.id}')" title="查看思考过程">💭</button>` : ''}
@@ -2388,11 +2605,21 @@ function renderPrivateMessageHTML(m) {
   const roleRow = `<div class="msg-role-row">${dotsLeft}<span class="msg-role-name">${escHtml(roleLabel)}</span><span class="msg-time">${time}</span>${dotsRight}${feedbackHtml}${ttsBtn}${modelBadgeHtml}${starBadge}<div class="msg-menu" id="menu_${m.id}">${actionsHtml}</div></div>`;
   const avatar = `<div class="msg-avatar-col"><img class="msg-avatar" src="${avatarSrc}" alt="" data-pat-target="${isUser ? 'user' : 'aion'}" role="button" tabindex="0" title="双击拍拍" aria-label="双击拍拍" draggable="false"></div>`;
   const header = isUser ? `${roleRow}${avatar}` : `${avatar}${roleRow}`;
+  const reactionFooterHtml = isUser
+    ? (window.MessageReactions?.renderFooterHtml(m, { aion: worldBook.ai_name || 'Aion' }) || '')
+    : (isAssistant
+      ? (window.MessageReactions?.renderAiEmojiFooterHtml(m, worldBook.user_name || '你', {
+          onClickAttr: `openAiEmojiPicker(event,'${m.id}')`,
+        }) || '')
+      : '');
+  const aiReadStampHtml = isAssistant
+    ? (window.MessageReactions?.renderAiReadStampHtml(m, worldBook.user_name || '你') || '')
+    : '';
   return `
   <div class="msg-row ${m.role}${isEmptyMessage ? ' empty-message' : ''}" id="m_${m.id}" data-msg-id="${m.id}" tabindex="0" onclick="MessageRowFocus.focusRowFromClick(event, this)">
     <div class="private-message-unit ${isUser ? 'user-message-unit' : 'assistant-message-unit'}">
       <div class="private-message-header${isUser ? ' user-message-header' : ''}">${header}</div>
-      <div class="msg-body"><div class="private-message-flow">${contentHtml}</div>${bandVibrationHtml}</div>
+      <div class="msg-body">${aiReadStampHtml}<div class="private-message-flow">${contentHtml}</div>${reactionFooterHtml}${bandVibrationHtml}</div>
     </div>
   </div>`;
 }
@@ -3658,6 +3885,7 @@ async function _processSSEStream(res) {
     let aiMsgId = null;
     let aiContent = "";
     let aiFinalAlreadyReceived = false;
+    let aiSilentSkip = false;
     let streamInterrupted = false;
     let buf = "";
 
@@ -3678,6 +3906,12 @@ async function _processSSEStream(res) {
           if (data.type === 'start') aiMsgId = data.id;
           if (privateStreamAlreadyFinal(data, aiMsgId)) { aiFinalAlreadyReceived = true; continue; }
           if (data.type === "tts_cancel") { cancelTTSMessage(data.data?.msg_id); continue; }
+          if (data.type === "msg_reaction_updated") { applyPrivateMessageReactionUpdate(data); continue; }
+          if (data.type === "silent_done") {
+            aiSilentSkip = true;
+            dismissPrivateSilentPlaceholder(data.id || aiMsgId);
+            continue;
+          }
           if (data.type === "start") {
             aiMsgId = data.id;
             const existing = currentMessages.find(m => m.id === aiMsgId);
@@ -3743,7 +3977,7 @@ async function _processSSEStream(res) {
         } catch {}
       }
     }
-    if (!streamInterrupted) {
+    if (!streamInterrupted && !aiSilentSkip) {
       if (aiMsgId) finishTTSForMsg(aiMsgId);
       if (aiMsgId && !aiFinalAlreadyReceived) playRecv();
       if ((voiceInCall || (typeof videoCall !== 'undefined' && videoCall.active)) && !ttsEnabled) {
@@ -3854,6 +4088,7 @@ async function saveEdit(id) {
     const decoder = new TextDecoder();
     let aiMsgId = null;
     let aiContent = '';
+    let aiSilentSkip = false;
     let streamInterrupted = false;
     let buf = '';
 
@@ -3872,6 +4107,13 @@ async function saveEdit(id) {
           const data = JSON.parse(line.slice(6));
           if (!_chatControl.accepts(data, generation)) continue;
           if (data.type === "tts_cancel") { cancelTTSMessage(data.data?.msg_id); continue; }
+          if (data.type === 'msg_reaction_updated') { applyPrivateMessageReactionUpdate(data); continue; }
+          if (data.type === 'silent_done') {
+            aiSilentSkip = true;
+            currentMessages = currentMessages.filter(m => m.id !== tempAiId);
+            dismissPrivateSilentPlaceholder(data.id || aiMsgId);
+            continue;
+          }
           if (data.type === 'start') {
             aiMsgId = data.id;
             currentMessages = currentMessages.filter(m => m.id !== tempAiId);
@@ -3939,7 +4181,7 @@ async function saveEdit(id) {
         } catch {}
       }
     }
-    if (!streamInterrupted) {
+    if (!streamInterrupted && !aiSilentSkip) {
       if (aiMsgId) finishTTSForMsg(aiMsgId);
       if ((voiceInCall || (typeof videoCall !== 'undefined' && videoCall.active)) && !ttsEnabled) {
         notifyVoiceAiSpeaking(false);
@@ -4018,6 +4260,7 @@ async function regenerateMsg(aiMsgId) {
           if (d.type === 'start') newId = d.id;
           if (privateStreamAlreadyFinal(d, newId)) continue;
           if (d.type === "tts_cancel") { cancelTTSMessage(d.data?.msg_id); continue; }
+          if (d.type === "msg_reaction_updated") { applyPrivateMessageReactionUpdate(d); continue; }
           if (d.type === "start") {
             newId = d.id;
             streamingAiId = newId;

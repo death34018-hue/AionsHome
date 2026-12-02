@@ -15,6 +15,23 @@ from pydantic import BaseModel
 from typing import Optional, List, Any
 
 from config import DEFAULT_MODEL, MODELS, load_worldbook, SETTINGS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS_DIR, PUBLIC_DIR, resolve_model_key, resolve_model_transport_mode
+from capabilities import is_capability_enabled
+from message_reactions import (
+    AUTONOMOUS_NO_REPLY_CAPABILITY_KEY,
+    EMOJI_REACTION_CAPABILITY_KEY,
+    attach_reactions_to_messages,
+    broadcast_reaction_update,
+    build_user_read_stamp_notice,
+    clear_message_reactions_and_reads,
+    extract_single_emoji,
+    intercept_reaction_stream,
+    latest_user_msg_id,
+    parse_message_reaction_commands,
+    record_message_read,
+    remove_message_reaction,
+    remove_message_read,
+    upsert_message_reaction,
+)
 from database import get_db
 from ws import manager
 from chatroom import pick_random_model_from_pool
@@ -220,6 +237,7 @@ async def _insert_private_ability_block(
     model_key: str,
     whisper_mode: bool = False,
     conv_id: str = "",
+    excluded_capabilities: set[str] | None = None,
 ) -> int:
     ability_block = await build_ability_block(
         user_name,
@@ -229,6 +247,7 @@ async def _insert_private_ability_block(
                             if m.get('role') == 'user' and m.get('_timeline_source') != 'peer_dm'), ''),
         include_kitchen=True,
         include_web_cards=True,
+        excluded_capabilities=excluded_capabilities,
     )
     if ability_block:
         history.insert(cap_idx + inject_offset, {"role": "user", "content": ability_block})
@@ -259,6 +278,39 @@ async def _insert_private_ability_block(
         add_acknowledgement=True,
     )
     return inject_offset + (len(history) - before_count)
+
+async def _finalize_private_reactions(
+    full_text: str,
+    *,
+    conv_id: str,
+    target_user_msg_id: str,
+    allow_emoji: bool,
+    allow_no_reply: bool,
+    queue,
+    ai_msg_id: str,
+    tts_streamer=None,
+    emitted_emoji: list[str] | None = None,
+) -> str | None:
+    directive = parse_message_reaction_commands(
+        full_text,
+        allow_emoji=allow_emoji,
+        allow_no_reply=allow_no_reply,
+    )
+    if directive.emoji and target_user_msg_id:
+        already = emitted_emoji[0] if emitted_emoji else ""
+        if already != directive.emoji:
+            state = await upsert_message_reaction("private", target_user_msg_id, "aion", directive.emoji)
+            await broadcast_reaction_update("private", conv_id, target_user_msg_id, state, queue=queue)
+    if directive.no_reply:
+        if target_user_msg_id:
+            state = await record_message_read("private", target_user_msg_id, "aion", silent_skip=True)
+            await broadcast_reaction_update("private", conv_id, target_user_msg_id, state, queue=queue)
+        if tts_streamer is not None:
+            await tts_streamer.abort()
+        await queue.put({"type": "silent_done", "id": ai_msg_id})
+        return None
+    return directive.cleaned_text
+
 
 router = APIRouter()
 
@@ -1245,6 +1297,7 @@ async def list_messages(conv_id: str, limit: int = Query(50, ge=1, le=500), befo
             d["attachments"] = json.loads(d.get("attachments") or "[]") if d.get("attachments") else []
             d["starred"] = d.get("starred") or 0
             result.append(d)
+        await attach_reactions_to_messages(db, "private", result)
         return result
 
 @router.delete("/api/messages/{msg_id}")
@@ -1257,6 +1310,7 @@ async def delete_message(msg_id: str):
         if msg:
             conv_id = msg["conv_id"]
             await db.execute("DELETE FROM messages WHERE id=?", (msg_id,))
+            await clear_message_reactions_and_reads(db, "private", [msg_id])
             await db.commit()
             await manager.broadcast({"type": "msg_deleted", "data": {"id": msg_id, "conv_id": conv_id}})
     if conv_id:
@@ -1355,6 +1409,7 @@ async def list_starred_messages():
             try: d["attachments"] = json.loads(d.get("attachments") or "[]") if d.get("attachments") else []
             except: d["attachments"] = []
             result.append(d)
+        await attach_reactions_to_messages(db, "private", result)
         return result
 
 @router.get("/api/conversations/{conv_id}/messages-around/{msg_id}")
@@ -1386,6 +1441,7 @@ async def messages_around(conv_id: str, msg_id: str, limit: int = Query(25, ge=1
             try: d["attachments"] = json.loads(d.get("attachments") or "[]") if d.get("attachments") else []
             except: d["attachments"] = []
             result.append(d)
+        await attach_reactions_to_messages(db, "private", result)
         return result
 
 async def _save_cancelled_reply(scope):
@@ -1447,6 +1503,8 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
             "UPDATE conversations SET updated_at=? WHERE id=?",
             (resent_at, conv_id),
         )
+        cleared_ids = [msg_id] + [lm["id"] for lm in later_msgs]
+        await clear_message_reactions_and_reads(db, "private", cleared_ids)
         await db.commit()
 
     # 广播更新和删除事件
@@ -1454,9 +1512,12 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
     updated_d = dict(orig)
     updated_d["content"] = body.content
     updated_d["created_at"] = resent_at
+    updated_d["reactions"] = []
+    updated_d["read_receipts"] = []
     try: updated_d["attachments"] = json.loads(updated_d.get("attachments") or "[]") if updated_d.get("attachments") else []
     except: updated_d["attachments"] = []
     await manager.broadcast({"type": "msg_updated", "data": updated_d})
+    await broadcast_reaction_update("private", conv_id, msg_id, {"reactions": [], "read_receipts": []})
     for lm in later_msgs:
         await manager.broadcast({"type": "msg_deleted", "data": {"id": lm["id"], "conv_id": conv_id}})
 
@@ -1494,6 +1555,12 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
     cap_idx = len(prefix) if prefix else 0
     inject_offset = 0
 
+    allow_emoji = is_capability_enabled(EMOJI_REACTION_CAPABILITY_KEY)
+    allow_no_reply = is_capability_enabled(AUTONOMOUS_NO_REPLY_CAPABILITY_KEY)
+    private_excluded_caps = (
+        {AUTONOMOUS_NO_REPLY_CAPABILITY_KEY} if not allow_no_reply else None
+    )
+
     inject_offset = await _insert_private_ability_block(
         history,
         cap_idx,
@@ -1503,6 +1570,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
         model_key=model_key,
         whisper_mode=body.whisper_mode,
         conv_id=conv_id,
+        excluded_capabilities=private_excluded_caps,
     )
 
     # RAG 记忆召回
@@ -1602,26 +1670,44 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
         )
     manager.set_tts_fallback(body.tts_enabled, body.tts_voice)
 
+    allow_emoji = is_capability_enabled(EMOJI_REACTION_CAPABILITY_KEY)
+    allow_no_reply = is_capability_enabled(AUTONOMOUS_NO_REPLY_CAPABILITY_KEY)
+
     async def _bg_generate():
         full_text = ""
         visible_text = ""
         has_error = False
         error_text = None
+        emitted_emoji: list[str] = []
         try:
             await _q.put({"id": ai_msg_id, "type": "start"})
             kitchen_state = {}
 
+            async def _on_stream_emoji(emoji_val: str):
+                emitted_emoji[:] = [emoji_val]
+                state = await upsert_message_reaction("private", msg_id, "aion", emoji_val)
+                await broadcast_reaction_update("private", conv_id, msg_id, state, queue=_q)
+
             async def content_stream():
-                _mark_first_text = model_started()
-                async for chunk in kitchen_stream(history,
-                        lambda prompts: stream_ai(prompts, model_key, usage_meta, max_tokens=body.max_tokens, cancel_event=cancel_event),
-                        actor='aion', scope='private', parent_id=conv_id, query=body.content, queue=_q, state=kitchen_state, model_key=model_key):
-                    if chunk.startswith(CLI_STATUS_PREFIX):
-                        await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
-                        yield StreamActivity()
-                        continue
-                    _mark_first_text(chunk)
-                    yield chunk
+                async def _raw_stream():
+                    _mark_first_text = model_started()
+                    async for chunk in kitchen_stream(history,
+                            lambda prompts: stream_ai(prompts, model_key, usage_meta, max_tokens=body.max_tokens, cancel_event=cancel_event),
+                            actor='aion', scope='private', parent_id=conv_id, query=body.content, queue=_q, state=kitchen_state, model_key=model_key):
+                        if chunk.startswith(CLI_STATUS_PREFIX):
+                            await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
+                            yield StreamActivity()
+                            continue
+                        _mark_first_text(chunk)
+                        yield chunk
+
+                async for out_chunk in intercept_reaction_stream(
+                    _raw_stream(),
+                    allow_emoji=allow_emoji,
+                    allow_no_reply=allow_no_reply,
+                    on_emoji=_on_stream_emoji,
+                ):
+                    yield out_chunk
 
             stream_result, visible_text, _used_fallback, manual_retry = await _consume_chat_realtime_stream(
                 content_stream,
@@ -1641,6 +1727,21 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
             if not has_error and _is_ai_error_text(stripped):
                 has_error = True
                 error_text = stripped
+            if not has_error:
+                resolved_text = await _finalize_private_reactions(
+                    full_text,
+                    conv_id=conv_id,
+                    target_user_msg_id=msg_id,
+                    allow_emoji=allow_emoji,
+                    allow_no_reply=allow_no_reply,
+                    queue=_q,
+                    ai_msg_id=ai_msg_id,
+                    tts_streamer=tts_streamer,
+                    emitted_emoji=emitted_emoji,
+                )
+                if resolved_text is None:
+                    return
+                full_text = resolved_text
             if safety_notice:
                 full_text = f"{full_text}\n\n[{safety_notice}]".strip()
 
@@ -2132,6 +2233,18 @@ async def send_message(conv_id: str, body: MsgCreate):
     cap_idx = len(prefix) if prefix else 0
     inject_offset = 0  # 记录已注入的消息对数，用于计算后续插入位置
 
+    allow_emoji = is_capability_enabled(EMOJI_REACTION_CAPABILITY_KEY)
+    allow_no_reply = (
+        is_capability_enabled(AUTONOMOUS_NO_REPLY_CAPABILITY_KEY)
+        and not body.theater_session_id
+        and not body.rps_round_id
+        and not body.rps_event_id
+        and not body.fast_mode
+    )
+    private_excluded_caps = (
+        {AUTONOMOUS_NO_REPLY_CAPABILITY_KEY} if not allow_no_reply else None
+    )
+
     inject_offset = await _insert_private_ability_block(
         history,
         cap_idx,
@@ -2141,6 +2254,7 @@ async def send_message(conv_id: str, body: MsgCreate):
         model_key=model_key,
         whisper_mode=body.whisper_mode,
         conv_id=conv_id,
+        excluded_capabilities=private_excluded_caps,
     )
 
     # 1.5 注入剧场·场外求助上下文（如果有）
@@ -2322,21 +2436,36 @@ async def send_message(conv_id: str, body: MsgCreate):
         visible_text = ""
         has_error = False
         error_text = None
+        emitted_emoji: list[str] = []
         try:
             await _q.put({"id": ai_msg_id, "type": "start"})
             kitchen_state = {}
 
+            async def _on_stream_emoji(emoji_val: str):
+                emitted_emoji[:] = [emoji_val]
+                state = await upsert_message_reaction("private", msg_id, "aion", emoji_val)
+                await broadcast_reaction_update("private", conv_id, msg_id, state, queue=_q)
+
             async def content_stream():
-                _mark_first_text = model_started()
-                async for chunk in kitchen_stream(history,
-                        lambda prompts: stream_ai(prompts, model_key, usage_meta, max_tokens=body.max_tokens, cancel_event=cancel_event),
-                        actor='aion', scope='private', parent_id=conv_id, query=body.content, queue=_q, state=kitchen_state, model_key=model_key):
-                    if chunk.startswith(CLI_STATUS_PREFIX):
-                        await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
-                        yield StreamActivity()
-                        continue
-                    _mark_first_text(chunk)
-                    yield chunk
+                async def _raw_stream():
+                    _mark_first_text = model_started()
+                    async for chunk in kitchen_stream(history,
+                            lambda prompts: stream_ai(prompts, model_key, usage_meta, max_tokens=body.max_tokens, cancel_event=cancel_event),
+                            actor='aion', scope='private', parent_id=conv_id, query=body.content, queue=_q, state=kitchen_state, model_key=model_key):
+                        if chunk.startswith(CLI_STATUS_PREFIX):
+                            await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
+                            yield StreamActivity()
+                            continue
+                        _mark_first_text(chunk)
+                        yield chunk
+
+                async for out_chunk in intercept_reaction_stream(
+                    _raw_stream(),
+                    allow_emoji=allow_emoji,
+                    allow_no_reply=allow_no_reply,
+                    on_emoji=_on_stream_emoji,
+                ):
+                    yield out_chunk
 
             stream_result, visible_text, _used_fallback, manual_retry = await _consume_chat_realtime_stream(
                 content_stream,
@@ -2357,6 +2486,21 @@ async def send_message(conv_id: str, body: MsgCreate):
             if not has_error and _is_ai_error_text(stripped):
                 has_error = True
                 error_text = stripped
+            if not has_error:
+                resolved_text = await _finalize_private_reactions(
+                    full_text,
+                    conv_id=conv_id,
+                    target_user_msg_id=msg_id,
+                    allow_emoji=allow_emoji,
+                    allow_no_reply=allow_no_reply,
+                    queue=_q,
+                    ai_msg_id=ai_msg_id,
+                    tts_streamer=tts_streamer,
+                    emitted_emoji=emitted_emoji,
+                )
+                if resolved_text is None:
+                    return
+                full_text = resolved_text
             if safety_notice:
                 full_text = f"{full_text}\n\n[{safety_notice}]".strip()
 
@@ -3674,6 +3818,11 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
     cap_idx = len(prefix) if prefix else 0
     inject_offset = 0
 
+    regen_allow_emoji = is_capability_enabled(EMOJI_REACTION_CAPABILITY_KEY)
+    regen_target_user_msg_id = latest_user_msg_id(
+        [m for m in merged if m.get("source") == "private"]
+    )
+
     inject_offset = await _insert_private_ability_block(
         history,
         cap_idx,
@@ -3683,6 +3832,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
         model_key=model_key,
         whisper_mode=whisper_mode,
         conv_id=conv_id,
+        excluded_capabilities={AUTONOMOUS_NO_REPLY_CAPABILITY_KEY},
     )
 
     # 2. 本地前置路由 + 记忆召回（fast_mode 时跳过）
@@ -3799,21 +3949,38 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
         visible_text = ""
         has_error = False
         error_text = None
+        emitted_emoji: list[str] = []
         try:
             await _q.put({"id": ai_msg_id, "type": "start"})
             kitchen_state = {}
 
+            async def _on_stream_emoji(emoji_val: str):
+                if not regen_target_user_msg_id:
+                    return
+                emitted_emoji[:] = [emoji_val]
+                state = await upsert_message_reaction("private", regen_target_user_msg_id, "aion", emoji_val)
+                await broadcast_reaction_update("private", conv_id, regen_target_user_msg_id, state, queue=_q)
+
             async def content_stream():
-                _mark_first_text = model_started()
-                async for chunk in kitchen_stream(history,
-                        lambda prompts: stream_ai(prompts, model_key, usage_meta, temperature, max_tokens=max_tokens, cancel_event=cancel_event),
-                        actor='aion', scope='private', parent_id=conv_id, query=lounge_request_text, queue=_q, state=kitchen_state, model_key=model_key):
-                    if chunk.startswith(CLI_STATUS_PREFIX):
-                        await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
-                        yield StreamActivity()
-                        continue
-                    _mark_first_text(chunk)
-                    yield chunk
+                async def _raw_stream():
+                    _mark_first_text = model_started()
+                    async for chunk in kitchen_stream(history,
+                            lambda prompts: stream_ai(prompts, model_key, usage_meta, temperature, max_tokens=max_tokens, cancel_event=cancel_event),
+                            actor='aion', scope='private', parent_id=conv_id, query=lounge_request_text, queue=_q, state=kitchen_state, model_key=model_key):
+                        if chunk.startswith(CLI_STATUS_PREFIX):
+                            await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
+                            yield StreamActivity()
+                            continue
+                        _mark_first_text(chunk)
+                        yield chunk
+
+                async for out_chunk in intercept_reaction_stream(
+                    _raw_stream(),
+                    allow_emoji=regen_allow_emoji,
+                    allow_no_reply=False,
+                    on_emoji=_on_stream_emoji,
+                ):
+                    yield out_chunk
 
             stream_result, visible_text, _used_fallback, manual_retry = await _consume_chat_realtime_stream(
                 content_stream,
@@ -3834,6 +4001,20 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
             if not has_error and _is_ai_error_text(stripped):
                 has_error = True
                 error_text = stripped
+            if not has_error:
+                resolved_text = await _finalize_private_reactions(
+                    full_text,
+                    conv_id=conv_id,
+                    target_user_msg_id=regen_target_user_msg_id,
+                    allow_emoji=regen_allow_emoji,
+                    allow_no_reply=False,
+                    queue=_q,
+                    ai_msg_id=ai_msg_id,
+                    tts_streamer=regen_tts,
+                    emitted_emoji=emitted_emoji,
+                )
+                if resolved_text is not None:
+                    full_text = resolved_text
             if safety_notice:
                 full_text = f"{full_text}\n\n[{safety_notice}]".strip()
 
@@ -4179,6 +4360,306 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
             if regen_tts:
                 try:
                     await regen_tts.flush()
+                except Exception:
+                    pass
+            await _q.put({"type": "done"})
+
+    spawn_generation_task(_bg_generate())
+
+    return StreamingResponse(
+        stream_generation_queue(_q),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+
+class UserReactionRequest(BaseModel):
+    emoji: str = ""
+
+
+class UserReadStampRequest(BaseModel):
+    context_limit: int = 30
+    whisper_mode: bool = False
+    tts_enabled: bool = False
+    tts_voice: str = ""
+    client_id: str = ""
+
+
+@router.post("/api/messages/{msg_id}/user-reaction")
+async def set_private_user_reaction(msg_id: str, body: UserReactionRequest):
+    """用户给私聊 AI 消息贴/取消 emoji（静默记录，不唤醒回复）。"""
+    async with get_db() as db:
+        db.row_factory = __import__('aiosqlite').Row
+        cur = await db.execute("SELECT id, conv_id, role FROM messages WHERE id=?", (msg_id,))
+        row = await cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="message not found")
+    if row["role"] != "assistant":
+        raise HTTPException(status_code=400, detail="only AI messages can receive user reactions")
+
+    raw_emoji = (body.emoji or "").strip()
+    if not raw_emoji:
+        state = await remove_message_reaction("private", msg_id, "user")
+    else:
+        clean_emoji = extract_single_emoji(raw_emoji)
+        if not clean_emoji:
+            raise HTTPException(status_code=400, detail="invalid emoji")
+        state = await upsert_message_reaction("private", msg_id, "user", clean_emoji)
+    await broadcast_reaction_update("private", row["conv_id"], msg_id, state)
+    return {"ok": True, "msg_id": msg_id, **state}
+
+
+@router.delete("/api/messages/{msg_id}/user-read-stamp")
+async def clear_private_user_read_stamp(msg_id: str):
+    """用户取消私聊 AI 消息上的「已阅」章（不触发回复）。"""
+    async with get_db() as db:
+        db.row_factory = __import__('aiosqlite').Row
+        cur = await db.execute("SELECT id, conv_id, role FROM messages WHERE id=?", (msg_id,))
+        row = await cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="message not found")
+    if row["role"] != "assistant":
+        raise HTTPException(status_code=400, detail="only AI messages can be stamped")
+
+    state = await remove_message_read("private", msg_id, "user")
+    await broadcast_reaction_update("private", row["conv_id"], msg_id, state)
+    return {"ok": True, "stamped": False, "msg_id": msg_id, **state}
+
+
+@router.post("/api/messages/{msg_id}/user-read-stamp")
+@cancellable("private", _save_cancelled_reply)
+async def stamp_private_message_read(msg_id: str, body: UserReadStampRequest):
+    """用户给私聊 AI 消息盖「已阅」章并通知 Aion 响应一次。"""
+    if body.client_id:
+        manager.set_last_sender(body.client_id)
+
+    async with get_db() as db:
+        db.row_factory = __import__('aiosqlite').Row
+        cur = await db.execute("SELECT * FROM messages WHERE id=?", (msg_id,))
+        target = await cur.fetchone()
+        if not target:
+            raise HTTPException(status_code=404, detail="message not found")
+        if target["role"] != "assistant":
+            raise HTTPException(status_code=400, detail="only AI messages can be stamped")
+        conv_id = target["conv_id"]
+        cur_c = await db.execute("SELECT model FROM conversations WHERE id=?", (conv_id,))
+        conv = await cur_c.fetchone()
+
+    state = await record_message_read("private", msg_id, "user", silent_skip=True)
+    await broadcast_reaction_update("private", conv_id, msg_id, state)
+    await record_aion_private_active()
+    cam.reset_patrol_timer()
+
+    user_emoji = ""
+    for item in state.get("reactions") or []:
+        if item.get("actor") == "user" and item.get("emoji"):
+            user_emoji = str(item["emoji"])
+            break
+
+    model_key, aion_from_pool = _resolve_private_chat_model(
+        conv["model"] if conv else DEFAULT_MODEL,
+        allow_random=True,
+    )
+    merged = await fetch_merged_timeline("aion", body.context_limit, conv_id=conv_id)
+    history = render_merged_timeline(await with_family_dynamics(merged), "aion")
+    _process_voice_attachments_in_history(history)
+
+    wb = load_worldbook()
+    ai_name = wb.get("ai_name") or "AI"
+    user_name = wb.get("user_name") or "用户"
+    prefix = []
+    if wb.get("ai_persona"):
+        prefix.append({"role": "system", "content": f"[系统设定 - {ai_name}人设]\n{wb['ai_persona']}"})
+    if wb.get("user_persona"):
+        prefix.append({"role": "system", "content": f"[系统设定 - {user_name}信息]\n{wb['user_persona']}"})
+    if wb.get("system_prompt") and wb.get("system_prompt_enabled", True):
+        prefix.append({"role": "system", "content": f"[系统提示]\n{wb['system_prompt']}"})
+    if prefix:
+        history = prefix + history
+
+    cap_idx = len(prefix) if prefix else 0
+    inject_offset = 0
+    allow_no_reply = is_capability_enabled(AUTONOMOUS_NO_REPLY_CAPABILITY_KEY)
+    excluded_caps = {EMOJI_REACTION_CAPABILITY_KEY}
+    if not allow_no_reply:
+        excluded_caps.add(AUTONOMOUS_NO_REPLY_CAPABILITY_KEY)
+
+    inject_offset = await _insert_private_ability_block(
+        history,
+        cap_idx,
+        inject_offset,
+        user_name=user_name,
+        ai_name=ai_name,
+        model_key=model_key,
+        whisper_mode=body.whisper_mode,
+        conv_id=conv_id,
+        excluded_capabilities=excluded_caps,
+    )
+
+    now_str = datetime.now().strftime("%Y年%m月%d日  %H:%M:%S")
+    bg_block = f"系统当前的准确时间是 {now_str}"
+    health_text = await build_health_summary()
+    if health_text:
+        bg_block += health_text
+    history.insert(cap_idx + inject_offset, {"role": "user", "content": bg_block})
+    history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "收到。"})
+
+    stamp_notice = build_user_read_stamp_notice(user_name, target["content"] or "", emoji=user_emoji)
+    history.append({
+        "role": "user",
+        "content": append_message_meta(stamp_notice, time.time(), "已阅通知"),
+    })
+
+    ai_msg_id = f"msg_{int(time.time()*1000)}_ai"
+    usage_meta: dict = {"_chat_log": {"conv_id": conv_id, "msg_id": ai_msg_id, "model_key": model_key, "random_pool": bool(aion_from_pool)}}
+    cancel_event = asyncio.Event()
+    active_generations[conv_id] = cancel_event
+    _q: asyncio.Queue = GenerationQueue()
+    stamp_tts = None
+    if body.tts_enabled and body.tts_voice:
+        stamp_tts = TTSStreamer(
+            ai_msg_id,
+            body.tts_voice,
+            manager,
+            low_latency_first_chunk=resolve_model_transport_mode(model_key) == "safe_live",
+        )
+    manager.set_tts_fallback(body.tts_enabled, body.tts_voice)
+
+    async def _bg_generate():
+        full_text = ""
+        visible_text = ""
+        has_error = False
+        error_text = None
+        try:
+            await _q.put({"id": ai_msg_id, "type": "start"})
+            kitchen_state = {}
+
+            async def content_stream():
+                async def _raw_stream():
+                    _mark_first_text = model_started()
+                    async for chunk in kitchen_stream(
+                        history,
+                        lambda prompts: stream_ai(prompts, model_key, usage_meta, cancel_event=cancel_event),
+                        actor="aion",
+                        scope="private",
+                        parent_id=conv_id,
+                        query=stamp_notice,
+                        queue=_q,
+                        state=kitchen_state,
+                        model_key=model_key,
+                    ):
+                        if chunk.startswith(CLI_STATUS_PREFIX):
+                            await _q.put({"type": "cli_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
+                            yield StreamActivity()
+                            continue
+                        _mark_first_text(chunk)
+                        yield chunk
+
+                async for out_chunk in intercept_reaction_stream(
+                    _raw_stream(),
+                    allow_emoji=False,
+                    allow_no_reply=allow_no_reply,
+                ):
+                    yield out_chunk
+
+            stream_result, visible_text, _used_fallback, manual_retry = await _consume_chat_realtime_stream(
+                content_stream,
+                _q,
+                model_key=model_key,
+                tts_streamer=stamp_tts,
+            )
+            if manual_retry:
+                await _save_stopped_chat_reply(conv_id, ai_msg_id, visible_text, stream_result, _q)
+                return
+            full_text = stream_result.committed_text
+            safety_notice = stream_result.notice
+            has_error = stream_result.stop_reason is not None
+            error_text = stream_result.diagnostic_error or stream_result.stop_reason
+
+            stripped = full_text.strip()
+            if not has_error and _is_ai_error_text(stripped):
+                has_error = True
+                error_text = stripped
+            if not has_error:
+                resolved_text = await _finalize_private_reactions(
+                    full_text,
+                    conv_id=conv_id,
+                    target_user_msg_id="",
+                    allow_emoji=False,
+                    allow_no_reply=allow_no_reply,
+                    queue=_q,
+                    ai_msg_id=ai_msg_id,
+                    tts_streamer=stamp_tts,
+                )
+                if resolved_text is None:
+                    return
+                full_text = resolved_text
+            if safety_notice:
+                full_text = f"{full_text}\n\n[{safety_notice}]".strip()
+
+            full_text = await process_pat_commands(
+                full_text, source_type="private", source_id=conv_id,
+                sender="aion", source_msg_id=ai_msg_id,
+            )
+            full_text = await process_ambience_commands(full_text, sender="aion")
+            full_text, kitchen_atts = await finish_kitchen_reply(full_text, actor="aion", state=kitchen_state)
+            full_text = await process_widget_control_commands(full_text, "aion")
+            full_text = _visible_ai_text(full_text)
+            full_text, image_atts = _extract_reply_image_attachments(full_text)
+            reply_atts = _dedupe_attachments(image_atts + kitchen_atts)
+            reply_atts = await _with_link_previews(full_text, reply_atts)
+            full_text = strip_urls_for_message(full_text)
+            att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else ""
+
+            now2 = time.time()
+            async with get_db() as db2:
+                await _insert_private_assistant_message(
+                    db2,
+                    msg_id=ai_msg_id,
+                    conv_id=conv_id,
+                    content=full_text,
+                    created_at=now2,
+                    attachments_json=att_json,
+                    reasoning_content=usage_meta.get("reasoning_content", "").strip(),
+                    model_key=model_key,
+                )
+                await db2.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now2, conv_id))
+                await db2.commit()
+
+            ai_msg = {
+                "id": ai_msg_id,
+                "conv_id": conv_id,
+                "role": "assistant",
+                "content": full_text,
+                "created_at": now2,
+                "attachments": reply_atts,
+                "reasoning_content": usage_meta.get("reasoning_content", "").strip(),
+                "model_key": model_key,
+            }
+            await manager.broadcast({"type": "msg_created", "data": ai_msg})
+            await export_conversation(conv_id)
+
+            debug_data = {
+                "type": "debug",
+                "model": model_key,
+                "model_key": model_key,
+                "random_pool": aion_from_pool,
+                "msg_id": ai_msg_id,
+                "usage": {k: v for k, v in usage_meta.items() if not k.startswith("_")} or None,
+                "has_error": has_error,
+                "error_text": error_text if has_error else None,
+            }
+            await emit_chat_debug(_q, debug_data, manager)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        finally:
+            if active_generations.get(conv_id) is cancel_event:
+                active_generations.pop(conv_id, None)
+            if stamp_tts:
+                try:
+                    await stamp_tts.flush()
                 except Exception:
                     pass
             await _q.put({"type": "done"})

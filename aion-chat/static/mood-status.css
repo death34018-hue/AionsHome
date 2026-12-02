@@ -1,0 +1,484 @@
+/* ── 主页时钟下方心情状态胶囊 ── */
+.mood-status-wrap {
+  flex-shrink: 0;
+  margin: 10px 24px 0;
+  position: relative;
+  z-index: 2;
+}
+
+.mood-status-pill {
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.44);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.26);
+  color: #3a2e22;
+  font-size: 13px;
+  line-height: 1.3;
+  box-shadow: 0 4px 14px rgba(58, 46, 34, 0.06);
+  backdrop-filter: blur(10px) saturate(1.2);
+  -webkit-backdrop-filter: blur(10px) saturate(1.2);
+  cursor: pointer;
+  transition: transform 0.16s ease, background 0.18s ease, box-shadow 0.18s ease;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  text-align: left;
+}
+
+.mood-status-pill:hover {
+  background: rgba(255, 255, 255, 0.48);
+  box-shadow: 0 6px 20px rgba(58, 46, 34, 0.12);
+}
+
+.mood-status-pill:active {
+  transform: scale(0.98);
+}
+
+.mood-status-pill.is-empty {
+  color: rgba(58, 46, 34, 0.72);
+  background: rgba(255, 255, 255, 0.24);
+  border-style: dashed;
+  border-color: rgba(58, 46, 34, 0.26);
+}
+
+.mood-status-emoji {
+  flex-shrink: 0;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.mood-status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.mood-status-remaining {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 131, 89, 0.16);
+  color: #9c4427;
+}
+
+body[data-theme="dark"] .mood-status-pill {
+  border-color: rgba(255, 255, 255, 0.20);
+  background: rgba(255, 255, 255, 0.07);
+  color: #f4f6ff;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+body[data-theme="dark"] .mood-status-pill:hover {
+  background: rgba(255, 255, 255, 0.13);
+}
+
+body[data-theme="dark"] .mood-status-pill.is-empty {
+  color: rgba(244, 246, 255, 0.74);
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+body[data-theme="dark"] .mood-status-remaining {
+  background: rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.88);
+  text-shadow: none;
+}
+
+@media (max-width: 360px) {
+  .mood-status-wrap {
+    margin-left: 14px;
+    margin-right: 14px;
+  }
+  .mood-status-pill {
+    padding: 6px 11px;
+    font-size: 12px;
+  }
+}
+
+/* ── 编辑弹窗 ── */
+.mood-modal-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: max(24px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+  background: rgba(26, 20, 14, 0.38);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.mood-modal-overlay.show {
+  display: flex;
+}
+
+.mood-modal-card {
+  width: min(400px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 18px 16px;
+  border-radius: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.54);
+  background: rgba(255, 250, 246, 0.94);
+  color: #362a20;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.22);
+  overflow-y: auto;
+}
+
+body[data-theme="dark"] .mood-modal-card {
+  border-color: rgba(167, 178, 255, 0.26);
+  background: rgba(12, 18, 48, 0.94);
+  color: #f2f4ff;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+}
+
+.mood-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mood-modal-title {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+
+.mood-modal-close {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(58, 46, 34, 0.08);
+  color: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+body[data-theme="dark"] .mood-modal-close {
+  background: rgba(255, 255, 255, 0.10);
+}
+
+.mood-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mood-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 9px 4px;
+  border: 1px solid rgba(120, 95, 70, 0.16);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.62);
+  color: inherit;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.16s ease, background 0.16s ease;
+}
+
+.mood-preset-btn:active {
+  transform: scale(0.96);
+}
+
+.mood-preset-btn.selected {
+  border-color: #ff8359;
+  background: rgba(255, 131, 89, 0.16);
+  box-shadow: 0 0 0 1px rgba(255, 131, 89, 0.35);
+}
+
+body[data-theme="dark"] .mood-preset-btn {
+  border-color: rgba(167, 178, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+body[data-theme="dark"] .mood-preset-btn.selected {
+  border-color: #ff8b64;
+  background: rgba(255, 131, 89, 0.22);
+}
+
+.mood-preset-emoji {
+  font-size: 20px;
+  line-height: 1;
+}
+
+.mood-preset-label {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.86;
+  white-space: nowrap;
+}
+
+.mood-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.mood-emoji-input {
+  width: 48px;
+  height: 44px;
+  flex-shrink: 0;
+  text-align: center;
+  font-size: 20px;
+  border: 1px solid rgba(120, 95, 70, 0.20);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.78);
+  color: inherit;
+  outline: none;
+}
+
+.mood-text-wrap {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+}
+
+.mood-text-input {
+  width: 100%;
+  min-height: 66px;
+  max-height: 110px;
+  resize: none;
+  padding: 10px 12px 22px;
+  border: 1px solid rgba(120, 95, 70, 0.20);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.78);
+  color: inherit;
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.45;
+  outline: none;
+}
+
+.mood-emoji-input:focus,
+.mood-text-input:focus,
+.mood-hours-input:focus {
+  border-color: #ff8359;
+}
+
+body[data-theme="dark"] .mood-emoji-input,
+body[data-theme="dark"] .mood-text-input,
+body[data-theme="dark"] .mood-hours-input {
+  border-color: rgba(167, 178, 255, 0.22);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.mood-char-count {
+  position: absolute;
+  right: 10px;
+  bottom: 6px;
+  font-size: 11px;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.mood-duration-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mood-duration-label {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.75;
+}
+
+.mood-duration-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mood-dur-chip {
+  padding: 5px 10px;
+  border: 1px solid rgba(120, 95, 70, 0.18);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.62);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mood-dur-chip.active {
+  border-color: #ff8359;
+  background: rgba(255, 131, 89, 0.18);
+  color: #b44622;
+}
+
+body[data-theme="dark"] .mood-dur-chip {
+  border-color: rgba(167, 178, 255, 0.20);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+body[data-theme="dark"] .mood-dur-chip.active {
+  border-color: #ff8b64;
+  background: rgba(255, 131, 89, 0.24);
+  color: #ffc5b0;
+}
+
+.mood-custom-hours {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+.mood-hours-input {
+  width: 56px;
+  padding: 5px 6px;
+  border: 1px solid rgba(120, 95, 70, 0.22);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.78);
+  color: inherit;
+  font-size: 12px;
+  text-align: center;
+  outline: none;
+}
+
+.mood-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.mood-btn-clear {
+  margin-right: auto;
+  padding: 9px 14px;
+  border: 1px solid rgba(120, 95, 70, 0.22);
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+body[data-theme="dark"] .mood-btn-clear {
+  border-color: rgba(167, 178, 255, 0.24);
+}
+
+.mood-btn-save {
+  padding: 9px 20px;
+  border: 0;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #ff8359, #ff6b9d);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(255, 107, 157, 0.28);
+}
+
+.mood-btn-save:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.mood-error {
+  font-size: 12px;
+  color: #d64545;
+  min-height: 0;
+}
+
+body[data-theme="dark"] .mood-error {
+  color: #ff8e8e;
+}
+
+/* ── 历史记录折叠区 ── */
+.mood-history-details {
+  border-top: 1px solid rgba(120, 95, 70, 0.14);
+  padding-top: 10px;
+}
+
+body[data-theme="dark"] .mood-history-details {
+  border-top-color: rgba(167, 178, 255, 0.16);
+}
+
+.mood-history-summary {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.72;
+  cursor: pointer;
+  user-select: none;
+}
+
+.mood-history-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 170px;
+  overflow-y: auto;
+}
+
+.mood-history-empty {
+  font-size: 12px;
+  opacity: 0.58;
+  padding: 6px 2px;
+}
+
+.mood-history-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid rgba(120, 95, 70, 0.12);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.52);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+body[data-theme="dark"] .mood-history-item {
+  border-color: rgba(167, 178, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.mood-history-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mood-history-line {
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mood-history-meta {
+  font-size: 11px;
+  opacity: 0.56;
+}

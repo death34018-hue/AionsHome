@@ -19,6 +19,23 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from config import DEFAULT_MODEL, DATA_DIR, CODEX_UPLOADS_DIR, ALBUM_IMAGES_DIR, MODELS, SETTINGS, get_sentinel_config, resolve_model_key, resolve_model_transport_mode
+from capabilities import is_capability_enabled
+from message_reactions import (
+    AUTONOMOUS_NO_REPLY_CAPABILITY_KEY,
+    EMOJI_REACTION_CAPABILITY_KEY,
+    attach_reactions_to_messages,
+    broadcast_reaction_update,
+    build_user_read_stamp_notice,
+    clear_message_reactions_and_reads,
+    extract_single_emoji,
+    intercept_reaction_stream,
+    latest_user_msg_id,
+    parse_message_reaction_commands,
+    record_message_read,
+    remove_message_reaction,
+    remove_message_read,
+    upsert_message_reaction,
+)
 from database import get_db
 from ws import manager
 from system_logs import emit_chat_debug
@@ -3188,7 +3205,9 @@ async def list_messages(room_id: str, limit: int = Query(50, ge=1, le=500), befo
                 (room_id, limit),
             )
         rows = await cur.fetchall()
-        return [_chatroom_message_dict(r) for r in reversed(rows)]
+        result = [_chatroom_message_dict(r) for r in reversed(rows)]
+        await attach_reactions_to_messages(db, "chatroom", result)
+        return result
 
 
 def _like_escape(text: str) -> str:
@@ -3244,9 +3263,10 @@ async def messages_around(room_id: str, msg_id: str, before_count: int = Query(6
             (room_id, target_ts, after_count),
         )
         newer_rows = list(await cur.fetchall())
+        older_rows.reverse()
+        messages = [_chatroom_message_dict(r) for r in older_rows + newer_rows]
+        await attach_reactions_to_messages(db, "chatroom", messages)
 
-    older_rows.reverse()
-    messages = [_chatroom_message_dict(r) for r in older_rows + newer_rows]
     return {
         "ok": True,
         "target_id": msg_id,
@@ -3263,6 +3283,7 @@ async def delete_message(msg_id: str):
         row = await cur.fetchone()
         if row:
             await db.execute("DELETE FROM chatroom_messages WHERE id=?", (msg_id,))
+            await clear_message_reactions_and_reads(db, "chatroom", [msg_id])
             await db.commit()
             await broadcast_synced(manager, {"type": "chatroom_msg_deleted", "data": {"id": msg_id, "room_id": row["room_id"]}})
     return {"ok": True}
@@ -3613,6 +3634,7 @@ async def send_message(room_id: str, body: MsgSend):
                                              tts_enabled=tts_enabled, tts_connor_voice=tts_connor_voice,
                                              whisper_mode=whisper_mode,
                                              random_pool=connor_from_pool,
+                                             allow_no_reply_override=False if (body.rps_round_id or body.rps_event_id) else None,
                                              **({"reading_context": connor_reading_ctx} if connor_reading_ctx else {}))
             elif rps_actor:
                 if rps_actor == "aion":
@@ -3621,6 +3643,7 @@ async def send_message(room_id: str, body: MsgSend):
                                       tts_enabled=tts_enabled, tts_voice=tts_aion_voice,
                                       whisper_mode=whisper_mode,
                                       random_pool=aion_from_pool,
+                                      allow_no_reply_override=False,
                                       **({"reading_context": aion_reading_ctx} if aion_reading_ctx else {}))
                 else:
                     connor_reading_ctx = await load_reading_selection_context(body.reading_ref, actor="connor") if body.reading_ref else ""
@@ -3628,6 +3651,7 @@ async def send_message(room_id: str, body: MsgSend):
                                         connor_model_key=connor_model_key, tts_enabled=tts_enabled,
                                         tts_voice=tts_connor_voice, whisper_mode=whisper_mode,
                                         random_pool=connor_from_pool,
+                                        allow_no_reply_override=False,
                                         **({"reading_context": connor_reading_ctx} if connor_reading_ctx else {}))
             elif _is_manual_group_reply_mode():
                 return
@@ -3699,6 +3723,7 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
                     tts_voice=body.tts_aion_voice,
                     whisper_mode=body.whisper_mode,
                     random_pool=aion_from_pool,
+                    allow_no_reply_override=False,
                 )
             else:
                 await _reply_connor(
@@ -3708,6 +3733,7 @@ async def reply_once(room_id: str, body: ReplyOnceTrigger):
                     tts_voice=body.tts_connor_voice,
                     whisper_mode=body.whisper_mode,
                     random_pool=connor_from_pool,
+                    allow_no_reply_override=False,
                 )
         except Exception as e:
             import traceback
@@ -3878,16 +3904,21 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
             (body.content, resent_at, msg_id),
         )
         await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (resent_at, room_id))
+        cleared_ids = [msg_id] + [lm["id"] for lm in later_msgs]
+        await clear_message_reactions_and_reads(db, "chatroom", cleared_ids)
         await db.commit()
 
     updated = dict(orig)
     updated["content"] = body.content
     updated["created_at"] = resent_at
+    updated["reactions"] = []
+    updated["read_receipts"] = []
     try:
         updated["attachments"] = json.loads(updated.get("attachments") or "[]") if updated.get("attachments") else []
     except Exception:
         updated["attachments"] = []
     await broadcast_synced(manager, {"type": "chatroom_msg_updated", "data": updated})
+    await broadcast_reaction_update("chatroom", room_id, msg_id, {"reactions": [], "read_receipts": []})
     for lm in later_msgs:
         await broadcast_synced(manager, {"type": "chatroom_msg_deleted", "data": {"id": lm["id"], "room_id": room_id}})
 
@@ -3989,6 +4020,7 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
                     tts_voice=body.tts_aion_voice,
                     whisper_mode=body.whisper_mode,
                     random_pool=aion_from_pool,
+                    allow_no_reply_override=False,
                 )
             else:
                 await _reply_connor(
@@ -3998,6 +4030,7 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
                     tts_voice=body.tts_connor_voice,
                     whisper_mode=body.whisper_mode,
                     random_pool=connor_from_pool,
+                    allow_no_reply_override=False,
                 )
         except Exception as e:
             import traceback
@@ -4015,11 +4048,57 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
     )
 
 
+async def _finalize_chatroom_reactions(
+    full_text: str,
+    *,
+    room_id: str,
+    actor: str,
+    target_user_msg_id: str,
+    allow_emoji: bool,
+    allow_no_reply: bool,
+    queue,
+    live_tts=None,
+    emitted_emoji: list[str] | None = None,
+) -> str | None:
+    directive = parse_message_reaction_commands(
+        full_text,
+        allow_emoji=allow_emoji,
+        allow_no_reply=allow_no_reply,
+    )
+    if directive.emoji and target_user_msg_id:
+        already = emitted_emoji[0] if emitted_emoji else ""
+        if already != directive.emoji:
+            state = await upsert_message_reaction("chatroom", target_user_msg_id, actor, directive.emoji)
+            await broadcast_reaction_update("chatroom", room_id, target_user_msg_id, state, queue=queue)
+    if directive.no_reply:
+        if target_user_msg_id:
+            state = await record_message_read("chatroom", target_user_msg_id, actor, silent_skip=True)
+            await broadcast_reaction_update("chatroom", room_id, target_user_msg_id, state, queue=queue)
+        if live_tts is not None:
+            await live_tts.abort()
+        await queue.put({"type": f"{actor}_done", "message": None, "silent": True})
+        return None
+    return directive.cleaned_text
+
+
 @_chatroom_reply_guard("connor")
-async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, connor_model_key="Codex", tts_enabled=False, tts_connor_voice="", whisper_mode=False, reading_context: str = "", random_pool=False):
+async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, connor_model_key="Codex", tts_enabled=False, tts_connor_voice="", whisper_mode=False, reading_context: str = "", stamp_context: str = "", random_pool=False, allow_no_reply_override: bool | None = None):
     """Connor 单聊回复（Codex CLI 流式调用）"""
     connor_label = _name_for_identity("connor")
-    query_text = msgs[-1]["content"] if msgs else ""
+    query_text = stamp_context or (msgs[-1]["content"] if msgs else "")
+    target_user_msg_id = "" if stamp_context else latest_user_msg_id(msgs)
+    allow_emoji = False if stamp_context else is_capability_enabled(EMOJI_REACTION_CAPABILITY_KEY)
+    allow_no_reply = (
+        is_capability_enabled(AUTONOMOUS_NO_REPLY_CAPABILITY_KEY)
+        if allow_no_reply_override is None
+        else bool(allow_no_reply_override and is_capability_enabled(AUTONOMOUS_NO_REPLY_CAPABILITY_KEY))
+    )
+    excluded_caps = set()
+    if not allow_no_reply:
+        excluded_caps.add(AUTONOMOUS_NO_REPLY_CAPABILITY_KEY)
+    if stamp_context:
+        excluded_caps.add(EMOJI_REACTION_CAPABILITY_KEY)
+    excluded_caps = excluded_caps or None
 
     await _q.put({"type": "preparing", "sender": "connor"})
     connor_messages, digest_out = await build_connor_1v1_context(
@@ -4029,10 +4108,13 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
         include_kitchen=True,
         include_web_cards=True,
         whisper_mode=whisper_mode,
+        excluded_capabilities=excluded_caps,
     )
     user_ref_images = collect_user_reference_images(connor_messages)
     if reading_context:
         connor_messages.append({"role": "user", "content": append_message_meta(reading_context, time.time(), "读书摘录")})
+    if stamp_context:
+        connor_messages.append({"role": "user", "content": append_message_meta(stamp_context, time.time(), "已阅通知")})
     _process_voice_attachments(connor_messages)
 
     connor_msg_id = f"cm_{int(time.time() * 1000)}_c"
@@ -4057,22 +4139,41 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
             low_latency_first_chunk=True,
         )
 
+    emitted_emoji: list[str] = []
+
+    async def _on_stream_emoji(emoji_val: str):
+        if not target_user_msg_id:
+            return
+        emitted_emoji[:] = [emoji_val]
+        state = await upsert_message_reaction("chatroom", target_user_msg_id, "connor", emoji_val)
+        await broadcast_reaction_update("chatroom", room_id, target_user_msg_id, state, queue=_q)
+
     async def content_stream():
         nonlocal has_reply
-        usage_meta.pop("provider_error", None)
-        _mark_first_text = model_started()
-        async for chunk in kitchen_stream(connor_messages,
-                lambda prompts: _stream_connor_model(prompts, connor_model_key, usage_meta),
-                actor='connor', scope='chatroom', parent_id=room_id, query=query_text, queue=_q, state=kitchen_state, model_key=connor_model_key):
-            if usage_meta.get("provider_error"):
-                raise RuntimeError(usage_meta["provider_error"])
-            if chunk.startswith(CLI_STATUS_PREFIX):
-                await _q.put({"type": "connor_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
-                yield StreamActivity()
-                continue
-            has_reply = True
-            _mark_first_text(chunk)
-            yield chunk
+        async def _raw_stream():
+            nonlocal has_reply
+            usage_meta.pop("provider_error", None)
+            _mark_first_text = model_started()
+            async for chunk in kitchen_stream(connor_messages,
+                    lambda prompts: _stream_connor_model(prompts, connor_model_key, usage_meta),
+                    actor='connor', scope='chatroom', parent_id=room_id, query=query_text, queue=_q, state=kitchen_state, model_key=connor_model_key):
+                if usage_meta.get("provider_error"):
+                    raise RuntimeError(usage_meta["provider_error"])
+                if chunk.startswith(CLI_STATUS_PREFIX):
+                    await _q.put({"type": "connor_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
+                    yield StreamActivity()
+                    continue
+                has_reply = True
+                _mark_first_text(chunk)
+                yield chunk
+
+        async for out_chunk in intercept_reaction_stream(
+            _raw_stream(),
+            allow_emoji=allow_emoji,
+            allow_no_reply=allow_no_reply,
+            on_emoji=_on_stream_emoji,
+        ):
+            yield out_chunk
 
     transport_outcome = await _consume_chatroom_realtime_stream(
         content_stream,
@@ -4099,7 +4200,20 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
     error_text = stream_result.diagnostic_error or stream_result.stop_reason
     tts_from_model = bool(full_text)
 
-    full_text = full_text.strip()
+    resolved_text = await _finalize_chatroom_reactions(
+        full_text,
+        room_id=room_id,
+        actor="connor",
+        target_user_msg_id=target_user_msg_id,
+        allow_emoji=allow_emoji,
+        allow_no_reply=allow_no_reply,
+        queue=_q,
+        live_tts=live_tts,
+        emitted_emoji=emitted_emoji,
+    )
+    if resolved_text is None:
+        return
+    full_text = resolved_text.strip()
     if not full_text:
         await _save_chatroom_reply_failure(room_id, "connor", _q, error_text or "empty_response", msg_id=connor_msg_id)
         return
@@ -4252,8 +4366,21 @@ async def _generate_group_replies(room_id, room, msgs, model_key, connor_model_k
 
 
 @_chatroom_reply_guard("aion")
-async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *, tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False, ambient_context: str = "", reading_context: str = "", random_pool: bool = False):
+async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *, tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False, ambient_context: str = "", reading_context: str = "", stamp_context: str = "", random_pool: bool = False, allow_no_reply_override: bool | None = None):
     ai_label = _name_for_identity("aion")
+    target_user_msg_id = "" if stamp_context else latest_user_msg_id(msgs)
+    allow_emoji = False if stamp_context else is_capability_enabled(EMOJI_REACTION_CAPABILITY_KEY)
+    allow_no_reply = (
+        is_capability_enabled(AUTONOMOUS_NO_REPLY_CAPABILITY_KEY)
+        if allow_no_reply_override is None
+        else bool(allow_no_reply_override and is_capability_enabled(AUTONOMOUS_NO_REPLY_CAPABILITY_KEY))
+    )
+    excluded_caps = set()
+    if not allow_no_reply:
+        excluded_caps.add(AUTONOMOUS_NO_REPLY_CAPABILITY_KEY)
+    if stamp_context:
+        excluded_caps.add(EMOJI_REACTION_CAPABILITY_KEY)
+    excluded_caps = excluded_caps or None
     await _q.put({"type": "preparing", "sender": "aion"})
     aion_history, digest_out = await build_aion_group_context(
         room_id, msgs, context_limit, query_text,
@@ -4262,12 +4389,15 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
         include_web_cards=True,
         digest_result=digest_result,
         whisper_mode=whisper_mode,
+        excluded_capabilities=excluded_caps,
     )
     user_ref_images = collect_user_reference_images(aion_history)
     if ambient_context:
         aion_history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
     if reading_context:
         aion_history.append({"role": "user", "content": append_message_meta(reading_context, time.time(), "读书摘录")})
+    if stamp_context:
+        aion_history.append({"role": "user", "content": append_message_meta(stamp_context, time.time(), "已阅通知")})
     _process_voice_attachments(aion_history)
     aion_msg_id = f"cm_{int(time.time() * 1000)}_a"
     await _q.put({"type": "aion_start", "id": aion_msg_id})
@@ -4290,20 +4420,38 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
             low_latency_first_chunk=True,
         )
 
+    emitted_emoji: list[str] = []
+
+    async def _on_stream_emoji(emoji_val: str):
+        if not target_user_msg_id:
+            return
+        emitted_emoji[:] = [emoji_val]
+        state = await upsert_message_reaction("chatroom", target_user_msg_id, "aion", emoji_val)
+        await broadcast_reaction_update("chatroom", room_id, target_user_msg_id, state, queue=_q)
+
     async def content_stream():
-        usage_meta.pop("provider_error", None)
-        _mark_first_text = model_started()
-        async for chunk in kitchen_stream(aion_history,
-                lambda prompts: peer_reply.public_stream(stream_ai(prompts, model_key, usage_meta)),
-                actor='aion', scope='chatroom', parent_id=room_id, query=query_text, queue=_q, state=kitchen_state, model_key=model_key):
-            if usage_meta.get("provider_error"):
-                raise RuntimeError(usage_meta["provider_error"])
-            if chunk.startswith(CLI_STATUS_PREFIX):
-                await _q.put({"type": "aion_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
-                yield StreamActivity()
-                continue
-            _mark_first_text(chunk)
-            yield chunk
+        async def _raw_stream():
+            usage_meta.pop("provider_error", None)
+            _mark_first_text = model_started()
+            async for chunk in kitchen_stream(aion_history,
+                    lambda prompts: peer_reply.public_stream(stream_ai(prompts, model_key, usage_meta)),
+                    actor='aion', scope='chatroom', parent_id=room_id, query=query_text, queue=_q, state=kitchen_state, model_key=model_key):
+                if usage_meta.get("provider_error"):
+                    raise RuntimeError(usage_meta["provider_error"])
+                if chunk.startswith(CLI_STATUS_PREFIX):
+                    await _q.put({"type": "aion_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
+                    yield StreamActivity()
+                    continue
+                _mark_first_text(chunk)
+                yield chunk
+
+        async for out_chunk in intercept_reaction_stream(
+            _raw_stream(),
+            allow_emoji=allow_emoji,
+            allow_no_reply=allow_no_reply,
+            on_emoji=_on_stream_emoji,
+        ):
+            yield out_chunk
 
     transport_outcome = await _consume_chatroom_realtime_stream(
         content_stream,
@@ -4336,6 +4484,20 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
     error_text = stream_result.diagnostic_error or stream_result.stop_reason
     tts_from_model = bool(full_text)
 
+    resolved_text = await _finalize_chatroom_reactions(
+        full_text,
+        room_id=room_id,
+        actor="aion",
+        target_user_msg_id=target_user_msg_id,
+        allow_emoji=allow_emoji,
+        allow_no_reply=allow_no_reply,
+        queue=_q,
+        live_tts=live_tts,
+        emitted_emoji=emitted_emoji,
+    )
+    if resolved_text is None:
+        return digest_out
+    full_text = resolved_text
     if not full_text.strip():
         await _save_chatroom_reply_failure(room_id, "aion", _q, error_text or "empty_response", msg_id=aion_msg_id)
         return digest_out
@@ -4409,8 +4571,21 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
 
 
 @_chatroom_reply_guard("connor")
-async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_model_key="Codex", tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False, ambient_context: str = "", reading_context: str = "", random_pool: bool = False):
+async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_model_key="Codex", tts_enabled=False, tts_voice="", digest_result=None, whisper_mode=False, ambient_context: str = "", reading_context: str = "", stamp_context: str = "", random_pool: bool = False, allow_no_reply_override: bool | None = None):
     connor_label = _name_for_identity("connor")
+    target_user_msg_id = "" if stamp_context else latest_user_msg_id(msgs)
+    allow_emoji = False if stamp_context else is_capability_enabled(EMOJI_REACTION_CAPABILITY_KEY)
+    allow_no_reply = (
+        is_capability_enabled(AUTONOMOUS_NO_REPLY_CAPABILITY_KEY)
+        if allow_no_reply_override is None
+        else bool(allow_no_reply_override and is_capability_enabled(AUTONOMOUS_NO_REPLY_CAPABILITY_KEY))
+    )
+    excluded_caps = set()
+    if not allow_no_reply:
+        excluded_caps.add(AUTONOMOUS_NO_REPLY_CAPABILITY_KEY)
+    if stamp_context:
+        excluded_caps.add(EMOJI_REACTION_CAPABILITY_KEY)
+    excluded_caps = excluded_caps or None
     await _q.put({"type": "preparing", "sender": "connor"})
     connor_history, digest_out = await build_connor_group_context(
         room_id, msgs, context_limit, query_text,
@@ -4419,12 +4594,15 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
         include_web_cards=True,
         digest_result=digest_result,
         whisper_mode=whisper_mode,
+        excluded_capabilities=excluded_caps,
     )
     user_ref_images = collect_user_reference_images(connor_history)
     if ambient_context:
         connor_history.append({"role": "user", "content": append_message_meta(ambient_context, time.time(), "环境语音")})
     if reading_context:
         connor_history.append({"role": "user", "content": append_message_meta(reading_context, time.time(), "读书摘录")})
+    if stamp_context:
+        connor_history.append({"role": "user", "content": append_message_meta(stamp_context, time.time(), "已阅通知")})
     _process_voice_attachments(connor_history)
     connor_msg_id = f"cm_{int(time.time() * 1000)}_c"
     await _q.put({"type": "connor_start", "id": connor_msg_id})
@@ -4448,20 +4626,38 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
             low_latency_first_chunk=True,
         )
 
+    emitted_emoji: list[str] = []
+
+    async def _on_stream_emoji(emoji_val: str):
+        if not target_user_msg_id:
+            return
+        emitted_emoji[:] = [emoji_val]
+        state = await upsert_message_reaction("chatroom", target_user_msg_id, "connor", emoji_val)
+        await broadcast_reaction_update("chatroom", room_id, target_user_msg_id, state, queue=_q)
+
     async def content_stream():
-        usage_meta.pop("provider_error", None)
-        _mark_first_text = model_started()
-        async for chunk in kitchen_stream(connor_history,
-                lambda prompts: peer_reply.public_stream(_stream_connor_model(prompts, connor_model_key, usage_meta)),
-                actor='connor', scope='chatroom', parent_id=room_id, query=query_text, queue=_q, state=kitchen_state, model_key=connor_model_key):
-            if usage_meta.get("provider_error"):
-                raise RuntimeError(usage_meta["provider_error"])
-            if chunk.startswith(CLI_STATUS_PREFIX):
-                await _q.put({"type": "connor_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
-                yield StreamActivity()
-                continue
-            _mark_first_text(chunk)
-            yield chunk
+        async def _raw_stream():
+            usage_meta.pop("provider_error", None)
+            _mark_first_text = model_started()
+            async for chunk in kitchen_stream(connor_history,
+                    lambda prompts: peer_reply.public_stream(_stream_connor_model(prompts, connor_model_key, usage_meta)),
+                    actor='connor', scope='chatroom', parent_id=room_id, query=query_text, queue=_q, state=kitchen_state, model_key=connor_model_key):
+                if usage_meta.get("provider_error"):
+                    raise RuntimeError(usage_meta["provider_error"])
+                if chunk.startswith(CLI_STATUS_PREFIX):
+                    await _q.put({"type": "connor_status", "text": chunk[len(CLI_STATUS_PREFIX):]})
+                    yield StreamActivity()
+                    continue
+                _mark_first_text(chunk)
+                yield chunk
+
+        async for out_chunk in intercept_reaction_stream(
+            _raw_stream(),
+            allow_emoji=allow_emoji,
+            allow_no_reply=allow_no_reply,
+            on_emoji=_on_stream_emoji,
+        ):
+            yield out_chunk
 
     transport_outcome = await _consume_chatroom_realtime_stream(
         content_stream,
@@ -4494,7 +4690,20 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
     error_text = stream_result.diagnostic_error or stream_result.stop_reason
     tts_from_model = bool(full_text)
 
-    full_text = full_text.strip()
+    resolved_text = await _finalize_chatroom_reactions(
+        full_text,
+        room_id=room_id,
+        actor="connor",
+        target_user_msg_id=target_user_msg_id,
+        allow_emoji=allow_emoji,
+        allow_no_reply=allow_no_reply,
+        queue=_q,
+        live_tts=live_tts,
+        emitted_emoji=emitted_emoji,
+    )
+    if resolved_text is None:
+        return digest_out
+    full_text = resolved_text.strip()
     if not full_text:
         await _save_chatroom_reply_failure(room_id, "connor", _q, error_text or "empty_response", msg_id=connor_msg_id)
         return digest_out
@@ -4619,6 +4828,7 @@ async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
                         room_id, msgs, context_limit, query_text, model_key, _q,
                         tts_enabled=tts_enabled, tts_voice=tts_aion_voice, digest_result=digest,
                         random_pool=aion_from_pool,
+                        allow_no_reply_override=False,
                     )
                     _, msgs = await _load_room_and_messages(room_id)
                     connor_model_key, connor_from_pool = _resolve_connor_chat_model(body.connor_model, allow_random=True)
@@ -4627,6 +4837,7 @@ async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
                         connor_model_key=connor_model_key,
                         tts_enabled=tts_enabled, tts_voice=tts_connor_voice, digest_result=digest,
                         random_pool=connor_from_pool,
+                        allow_no_reply_override=False,
                     )
                 else:
                     connor_model_key, connor_from_pool = _resolve_connor_chat_model(body.connor_model, allow_random=True)
@@ -4635,6 +4846,7 @@ async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
                         connor_model_key=connor_model_key,
                         tts_enabled=tts_enabled, tts_voice=tts_connor_voice, digest_result=digest,
                         random_pool=connor_from_pool,
+                        allow_no_reply_override=False,
                     )
                     _, msgs = await _load_room_and_messages(room_id)
                     model_key, aion_from_pool = _resolve_aion_chat_model(body.model, allow_random=True)
@@ -4642,6 +4854,7 @@ async def trigger_ai_chat(room_id: str, body: AiChatTrigger):
                         room_id, msgs, context_limit, query_text, model_key, _q,
                         tts_enabled=tts_enabled, tts_voice=tts_aion_voice, digest_result=digest,
                         random_pool=aion_from_pool,
+                        allow_no_reply_override=False,
                     )
 
                 # 重新加载消息
@@ -4981,3 +5194,151 @@ async def delete_memory(mem_id: str):
         await db.execute("DELETE FROM chatroom_memories WHERE id=?", (mem_id,))
         await db.commit()
     return {"ok": True}
+
+
+
+class ChatroomUserReactionRequest(BaseModel):
+    emoji: str = ""
+
+
+class ChatroomUserReadStampRequest(BaseModel):
+    model: Optional[str] = None
+    connor_model: Optional[str] = None
+    whisper_mode: bool = False
+    tts_enabled: bool = False
+    tts_aion_voice: str = ""
+    tts_connor_voice: str = ""
+
+
+@router.post("/messages/{msg_id}/user-reaction")
+async def set_chatroom_user_reaction(msg_id: str, body: ChatroomUserReactionRequest):
+    """用户给聊天室 AI 消息贴/取消 emoji（静默记录，不唤醒回复）。"""
+    async with get_db() as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT id, room_id, sender FROM chatroom_messages WHERE id=?",
+            (msg_id,),
+        )
+        row = await cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="message not found")
+    if row["sender"] not in ("aion", "connor"):
+        raise HTTPException(status_code=400, detail="only AI messages can receive user reactions")
+
+    raw_emoji = (body.emoji or "").strip()
+    if not raw_emoji:
+        state = await remove_message_reaction("chatroom", msg_id, "user")
+    else:
+        clean_emoji = extract_single_emoji(raw_emoji)
+        if not clean_emoji:
+            raise HTTPException(status_code=400, detail="invalid emoji")
+        state = await upsert_message_reaction("chatroom", msg_id, "user", clean_emoji)
+    await broadcast_reaction_update("chatroom", row["room_id"], msg_id, state)
+    return {"ok": True, "msg_id": msg_id, **state}
+
+
+@router.delete("/messages/{msg_id}/user-read-stamp")
+async def clear_chatroom_user_read_stamp(msg_id: str):
+    """用户取消聊天室 AI 消息上的「已阅」章（不触发回复）。"""
+    async with get_db() as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT id, room_id, sender FROM chatroom_messages WHERE id=?",
+            (msg_id,),
+        )
+        row = await cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="message not found")
+    if row["sender"] not in ("aion", "connor"):
+        raise HTTPException(status_code=400, detail="only AI messages can be stamped")
+
+    state = await remove_message_read("chatroom", msg_id, "user")
+    await broadcast_reaction_update("chatroom", row["room_id"], msg_id, state)
+    return {"ok": True, "stamped": False, "msg_id": msg_id, **state}
+
+
+@router.post("/messages/{msg_id}/user-read-stamp")
+@cancellable("chatroom", _save_cancelled_reply)
+async def stamp_chatroom_message_read(msg_id: str, body: ChatroomUserReadStampRequest):
+    """用户给聊天室 AI 消息盖「已阅」章，并单人通知该消息对应的 AI 响应一次。"""
+    async with get_db() as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM chatroom_messages WHERE id=?", (msg_id,))
+        target = await cur.fetchone()
+    if not target:
+        raise HTTPException(status_code=404, detail="message not found")
+    target_actor = str(target["sender"] or "").strip().lower()
+    if target_actor not in ("aion", "connor"):
+        raise HTTPException(status_code=400, detail="only AI messages can be stamped")
+
+    room_id = target["room_id"]
+    state = await record_message_read("chatroom", msg_id, "user", silent_skip=True)
+    await broadcast_reaction_update("chatroom", room_id, msg_id, state)
+
+    room, msgs = await _load_room_and_messages(room_id)
+    if not room:
+        raise HTTPException(status_code=404, detail="房间不存在")
+
+    room_type = room["type"]
+    await record_chatroom_active(room_id, room_type)
+    if room_type == "group":
+        cam.reset_patrol_timer()
+
+    user_name, _, _ = get_chatroom_names()
+    user_emoji = ""
+    for item in state.get("reactions") or []:
+        if item.get("actor") == "user" and item.get("emoji"):
+            user_emoji = str(item["emoji"])
+            break
+    stamp_notice = build_user_read_stamp_notice(user_name, target["content"] or "", emoji=user_emoji)
+
+    context_limit = room.get("context_minutes", 30)
+    model_key, aion_from_pool = _resolve_aion_chat_model(body.model, allow_random=True)
+    connor_model_key, connor_from_pool = _resolve_connor_chat_model(body.connor_model, allow_random=True)
+    _q: asyncio.Queue = GenerationQueue()
+
+    async def _bg_generate():
+        try:
+            if room_type == "connor_1v1":
+                await _generate_connor_reply(
+                    room_id, room, msgs, _q, context_limit,
+                    connor_model_key=connor_model_key,
+                    tts_enabled=body.tts_enabled,
+                    tts_connor_voice=body.tts_connor_voice,
+                    whisper_mode=body.whisper_mode,
+                    stamp_context=stamp_notice,
+                    random_pool=connor_from_pool,
+                )
+            elif target_actor == "aion":
+                await _reply_aion(
+                    room_id, msgs, context_limit, stamp_notice, model_key, _q,
+                    tts_enabled=body.tts_enabled,
+                    tts_voice=body.tts_aion_voice,
+                    whisper_mode=body.whisper_mode,
+                    stamp_context=stamp_notice,
+                    random_pool=aion_from_pool,
+                )
+            else:
+                await _reply_connor(
+                    room_id, msgs, context_limit, stamp_notice, _q,
+                    connor_model_key=connor_model_key,
+                    tts_enabled=body.tts_enabled,
+                    tts_voice=body.tts_connor_voice,
+                    whisper_mode=body.whisper_mode,
+                    stamp_context=stamp_notice,
+                    random_pool=connor_from_pool,
+                )
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            await _save_chatroom_generation_failure(room_id, _q, e)
+        finally:
+            await _q.put({"type": "done"})
+
+    spawn_generation_task(_bg_generate())
+
+    return StreamingResponse(
+        stream_generation_queue(_q),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

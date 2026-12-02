@@ -593,6 +593,7 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('chapter', studio._speech)
 
     async def test_reading_progress_keeps_newer_places_for_every_address(self):
+        self.assertIsNone((await studio.get_book('book'))['progress']['book'])
         place = lambda t, **kw: studio.ProgressPatch(**{k: {**v, 't': t} if k == 'book' else
                                                         {n: {**p, 't': t} for n, p in v.items()} for k, v in kw.items()})
         await studio.put_progress('book', place(20, book={'chapter': 'chapter', 'view': 'reader'},

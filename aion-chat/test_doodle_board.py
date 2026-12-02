@@ -237,7 +237,13 @@ def test_summon_both_actors_sequentially_and_new_canvas(store: db_mod.DoodleBoar
     assert "早点休息" in seen_calls[1][1]
 
     assert result["turns"][0]["opened_new_canvas"] is False
+    assert result["turns"][0]["summary"] == (
+        f"{result['turns'][0]['actor_name']}在涂鸦板画了 1 笔，贴了 1 个像素磁贴，留了 1 张便签"
+    )
     assert result["turns"][1]["opened_new_canvas"] is True
+    assert result["turns"][1]["summary"] == (
+        f"{result['turns'][1]['actor_name']}在涂鸦板开了新画布《新木板涂鸦》，画了 1 笔，留了 1 张便签"
+    )
     assert result["board"]["title"] == "新木板涂鸦"
     assert result["board"]["theme"] == "warm-cork"
     assert result["board"]["created_by"] == "connor"
@@ -432,98 +438,27 @@ def test_autonomous_visit_board_and_autonomy_registration(store: db_mod.DoodleBo
     res_draw = asyncio.run(ai_mod.autonomous_visit_board("connor", store=store, call_actor_fn=draw_turn))
     assert res_draw["acted"] is True
     assert res_draw["added_count"] == 2
+    assert res_draw["summary"] == f"{res_draw['actor_name']}在涂鸦板画了 1 笔，留了 1 张便签"
     assert store.get_board_detail(res_draw["board_id"])["item_count"] == 2
 
 
-def test_notify_doodle_board_visit_drops_system_notices(monkeypatch: pytest.MonkeyPatch):
-    import database
-    import ws
-
-    async def _run():
-        await database.init_db()
-        async with database.get_db() as db:
-            await db.execute("DELETE FROM messages")
-            await db.execute("DELETE FROM conversations")
-            await db.execute("DELETE FROM chatroom_messages")
-            await db.execute("DELETE FROM chatroom_rooms")
-            await db.execute(
-                "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES ('conv_1', '私聊', 'm', 1, 1)"
-            )
-            await db.execute(
-                "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES ('u1', 'conv_1', 'user', 'hi', 2, '[]')"
-            )
-            await db.execute(
-                "INSERT INTO chatroom_rooms (id, title, type, created_at, updated_at) VALUES ('room_g', '小家群聊', 'group', 1, 5)"
-            )
-            await db.commit()
-
-        monkeypatch.setattr(ws.manager, "get_aion_last_active", lambda: "private")
-        monkeypatch.setattr(ws.manager, "get_connor_last_active", lambda: "chatroom:room_g")
-
-        priv_notice = await ai_mod.notify_doodle_board_visit(
-            "aion", board_id="db_1", board_title="今日冰箱门", detail_text="画了 2 笔，贴了 1 个像素磁贴"
-        )
-        assert priv_notice is not None
-        assert priv_notice["role"] == "system"
-        assert priv_notice["conv_id"] == "conv_1"
-        assert "《今日冰箱门》画了 2 笔" in priv_notice["content"]
-        assert any(a["type"] == "system_model_context" for a in priv_notice["attachments"])
-        assert any(a["type"] == "doodle_board_visit" for a in priv_notice["attachments"])
-
-        connor_notice = await ai_mod.notify_doodle_board_visit(
-            "connor", board_id="db_2", board_title="新木板", detail_text="开了新画布《新木板》，留了 1 张便签"
-        )
-        assert connor_notice is not None
-        assert connor_notice["sender"] == "system"
-        assert connor_notice["room_id"] == "room_g"
-        assert "去涂鸦板开了新画布《新木板》" in connor_notice["content"]
-
-        # When Aion's last active window is group chat, Aion's notice goes to that chatroom.
-        monkeypatch.setattr(ws.manager, "get_aion_last_active", lambda: "chatroom:room_g")
-        group_notice = await ai_mod.notify_doodle_board_visit(
-            "aion", board_id="db_1", board_title="今日冰箱门", detail_text="留了 1 张便签"
-        )
-        assert group_notice is not None
-        assert group_notice["room_id"] == "room_g"
-        assert group_notice["sender"] == "system"
-
-    asyncio.run(_run())
-
-
-def test_autonomy_run_doodle_board_notifies_only_when_acted(monkeypatch: pytest.MonkeyPatch):
+def test_autonomy_run_doodle_board_returns_summary_without_chat_notice(monkeypatch: pytest.MonkeyPatch):
     import autonomy
 
-    notified: list[dict] = []
+    assert not hasattr(ai_mod, "notify_doodle_board_visit")
 
     async def fake_visit(actor: str):
-        if actor == "aion":
-            return {
-                "acted": True,
-                "board_id": "db_a",
-                "board_title": "今日冰箱门",
-                "action_clause": "画了 3 笔",
-                "summary": "Aion画了 3 笔",
-            }
         return {
-            "acted": False,
+            "acted": True,
             "board_id": "db_a",
             "board_title": "今日冰箱门",
-            "summary": "Connor去看了看涂鸦板，这次没动笔",
+            "action_clause": "画了 3 笔，留了 1 张便签",
+            "summary": "Aion在涂鸦板画了 3 笔，留了 1 张便签",
         }
 
-    async def fake_notify(actor: str, **kwargs):
-        notified.append({"actor": actor, **kwargs})
-        return {"id": "doodle_mock", "content": kwargs["detail_text"]}
-
     monkeypatch.setattr(ai_mod, "autonomous_visit_board", fake_visit)
-    monkeypatch.setattr(ai_mod, "notify_doodle_board_visit", fake_notify)
 
     res_aion = asyncio.run(autonomy._run_doodle_board("aion"))
-    assert res_aion["chat_notice"] is not None
-    assert len(notified) == 1
-    assert notified[0]["actor"] == "aion"
-
-    res_connor = asyncio.run(autonomy._run_doodle_board("connor"))
-    assert "chat_notice" not in res_connor
-    assert len(notified) == 1
+    assert res_aion["summary"] == "Aion在涂鸦板画了 3 笔，留了 1 张便签"
+    assert "chat_notice" not in res_aion
 

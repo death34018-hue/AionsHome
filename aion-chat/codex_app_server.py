@@ -205,6 +205,7 @@ async def stream_codex_app_server(
     prompt: str,
     image_paths: list[str] | tuple[str, ...],
     reasoning_summary: str,
+    developer_instructions: str | None = None,
     image_results: bool = False,
     spawn: Callable[..., Awaitable[object]] | None = None,
 ) -> AsyncIterator[CodexAppServerEvent]:
@@ -248,17 +249,20 @@ async def stream_codex_app_server(
         )
         await _write_json(process.stdin, {"method": "initialized", "params": {}})
 
+        thread_params = {
+            "model": model,
+            "cwd": cwd,
+            "approvalPolicy": "never",
+            "sandbox": "read-only",
+            "ephemeral": True,
+        }
+        if developer_instructions:
+            thread_params["developerInstructions"] = developer_instructions
         thread_result = await _request(
             process,
             2,
             "thread/start",
-            {
-                "model": model,
-                "cwd": cwd,
-                "approvalPolicy": "never",
-                "sandbox": "read-only",
-                "ephemeral": True,
-            },
+            thread_params,
             pending,
         )
         thread_id = str((thread_result.get("thread") or {}).get("id") or "")

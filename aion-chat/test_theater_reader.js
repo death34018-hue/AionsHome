@@ -547,6 +547,9 @@ test('reading positions follow paragraphs and the newest place wins across addre
   const merged=c.mergePlaces(local,remote);
   assert.equal(merged.book.chapter,'three');assert.equal(merged.positions.one.offset,9);
   assert.deepEqual(Object.keys(merged.listen).sort(),['a','b']);
+  const healed=c.mergePlaces({book:{},positions:{},listen:{}},remote);
+  assert.equal(healed.book.chapter,'three','empty legacy book objects must not shadow newer server progress');
+  assert.equal(c.mergePlaces({book:{}},{book:{}}).book,null);
 });
 
 test('font preference applies immediately and persists within the supported range', () => {

@@ -37,7 +37,8 @@ const Studio = (() => {
   // Places are kept on the server so the LAN and remote addresses resume at the same spot.
   const places=new Map(), unsentPlaces=new Map();
   let placeTimer=null;
-  const newerPlace=(a,b)=>b && (!a || b.t>=a.t) ? b : a;
+  const validPlace=x=>x && typeof x.t==='number' && Number.isFinite(x.t);
+  const newerPlace=(a,b)=>validPlace(b) && (!validPlace(a) || b.t>=a.t) ? b : (validPlace(a) ? a : null);
   function mergePlaces(a,b) {
     const merged={book:newerPlace(a?.book,b?.book),positions:{...a?.positions},listen:{...a?.listen}};
     for(const field of ['positions','listen'])
@@ -90,12 +91,13 @@ const Studio = (() => {
     }
     return null;
   }
-  let restoreTarget=null, readingTimer=null;
+  let restoreTarget=null, readingTimer=null, restoringScrollAt=0;
   function restoreReading() {
     const id=restoreTarget, el=$('messages');
     if(!id || id!==selected || planningView)return;
     const saved=place(currentConvId).positions[id];
     if(!saved || (!saved.offset && !saved.frac)) {
+      restoringScrollAt=Date.now();
       el.scrollTop=saved?0:Number(localStorage.getItem('studio_read_'+id)||0);
       restoreTarget=null;return;
     }
@@ -103,6 +105,7 @@ const Studio = (() => {
       .filter(p=>Number(p.dataset.sourceStart)<=saved.offset).pop();
     if(!paragraph)return;
     const r=paragraph.getBoundingClientRect();
+    restoringScrollAt=Date.now();
     el.scrollTop+=r.top+saved.frac*r.height-readerTop(el);
     restoreTarget=null;
   }
@@ -110,7 +113,10 @@ const Studio = (() => {
     clearTimeout(readingTimer);readingTimer=null;
     if(!novel() || planningView || !selected || restoreTarget)return;
     const point=readingPoint();
-    if(point)remember(currentConvId,'positions',selected,point);
+    if(point) {
+      remember(currentConvId,'positions',selected,point);
+      if(place(currentConvId).book?.chapter!==selected)remember(currentConvId,'book',null,{chapter:selected,view:'reader'});
+    }
   }
   function readerSize(value) {
     const size=Math.max(12,Math.min(24,Number(value)||16));
@@ -273,6 +279,7 @@ const Studio = (() => {
       }
     });
     $('messages').addEventListener('scroll', () => {
+      if (restoreTarget || Date.now() - restoringScrollAt < 250) return;
       if (!readingTimer) readingTimer = setTimeout(saveReading, 1000);
     }, {passive:true});
   }
@@ -453,6 +460,21 @@ const Studio = (() => {
       if (cid!==currentConvId) return;
       book=data.book; outlineDraft=data.outline_draft; discussion=data.discussion||discussion; chapters=data.chapters.map(c=>({...chapters.find(old=>old.id===c.id),...c}));
       progressAt=performance.now();
+      if (data.progress) {
+        const prevBook=place(cid).book;
+        keepPlace(cid, mergePlaces(place(cid), data.progress));
+        const nextBook=place(cid).book;
+        if (nextBook && nextBook!==prevBook && nextBook.chapter && nextBook.chapter!==selected
+            && chapters.some(c=>c.id===nextBook.chapter) && !chapters.some(c=>c.writing)) {
+          selected=nextBook.chapter;
+          restoreTarget=selected;
+          if (!chapters.find(c=>c.id===selected)?.content) {
+            const full=await request('/books/'+cid+'?chapter='+encodeURIComponent(selected));
+            if (cid!==currentConvId) return;
+            chapters=full.chapters.map(c=>({...chapters.find(old=>old.id===c.id),...c}));
+          }
+        }
+      }
       if (!chapters.some(c=>c.id===selected) && chapters.length) selected=chapters.find(c=>!c.content)?.id||chapters[0].id;
       modeUI(); renderNovel();
     } catch(e) { /* A later poll restores connectivity; user actions report errors. */ }

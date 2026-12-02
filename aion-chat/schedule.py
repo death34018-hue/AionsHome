@@ -862,6 +862,8 @@ class ScheduleManager:
         music_atts = [{"type": "music", "name": s["name"], "artist": s["artist"], "id": s["id"]} for s in music_cards] if music_cards else []
         if not has_error:
             music_atts.extend(web_attachments)
+        if not full_text.strip() and not music_atts:
+            return
         att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
         reasoning_content = (usage_meta.get("reasoning_content") or "").strip()
 
@@ -1220,6 +1222,8 @@ class ScheduleManager:
         music_atts = [{"type": "music", "name": s["name"], "artist": s["artist"], "id": s["id"]} for s in music_cards] if music_cards else []
         if not has_error:
             music_atts.extend(web_attachments)
+        if not full_text.strip() and not music_atts:
+            return
         att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
         reasoning_content = (usage_meta.get("reasoning_content") or "").strip()
         snapshot_attachment = monitor_context.snapshot_attachment
@@ -1297,6 +1301,8 @@ async def process_schedule_commands(full_text: str, conv_id: str = None, origin:
             await notify(message)
         elif conv_id:
             await _sys_msg(conv_id, message, after_msg_id=after_msg_id)
+        elif origin_room_id:
+            await _chatroom_sys_msg(origin_room_id, message, after_msg_id=after_msg_id)
 
     async def created_notice(result, label, dt, content):
         result = result or {"created": True}
@@ -1554,6 +1560,8 @@ async def _process_background_reply_commands(
     cleaned = await process_widget_control_commands(
         cleaned, "connor" if sender == "connor" else "aion"
     )
+    from message_reactions import strip_reaction_commands
+    cleaned = strip_reaction_commands(cleaned)
     if image_prompt and source_id and is_capability_enabled("image_gen"):
         if target_type == "chatroom":
             from routes.chatroom import _chatroom_image_gen

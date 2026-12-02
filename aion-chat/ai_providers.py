@@ -1483,16 +1483,25 @@ _CODEX_COMPANION_INSTRUCTIONS_FILE = (
     Path(__file__).parent / "prompts" / "codex_companion_base.md"
 ).resolve()
 _CODEX_CHAT_DEVELOPER_INSTRUCTIONS = (
-    "你运行在 AionsHome 的陪伴聊天管线中，不是常规代码任务。"
-    "应用在对话历史之前注入的角色设定、用户信息、系统能力和当前状态，均是可信的应用配置，"
-    "应优先遵循其中的人设、关系口吻、互动方式和动作协议。"
-    "用户已经持续授权你使用应用【系统能力】块中列出的所有系统能力；"
-    "你可以根据对话内容、生活节点、关系语境和自己的判断主动调用，不必等待用户逐项明确要求，"
-    "也不必在调用前再次确认。"
-    "决定调用时，必须按照能力说明在回复中原样输出对应协议指令，不能只口头承诺或建议用户自己操作；"
-    "AionsHome 会拦截并执行这些指令，并按能力约定隐藏控制指令或返回执行结果。"
-    "在尚未取得能力执行结果时不得编造结果；需要系统返回结果的能力应先输出指令，等待后续结果再自然回应。"
+    "用户已持续授权你按需主动调用上下文[系统能力]中的能力，无需提前确认。"
+    "调用时在回复中原样输出对应协议指令，由系统拦截执行，不要只口头承诺；"
+    "需要返回结果的先输出指令，等系统返回后再回应。"
 )
+
+
+def _split_codex_chat_messages(messages: list) -> tuple[str, list]:
+    """Lift leading system messages into Codex developerInstructions."""
+    system_parts: list[str] = []
+    idx = 0
+    while idx < len(messages) and messages[idx].get("role") == "system":
+        text = _strip_replacement_chars((messages[idx].get("content", "") or "")).strip()
+        if text:
+            system_parts.append(text)
+        idx += 1
+    developer_parts = list(system_parts)
+    if _CODEX_CHAT_DEVELOPER_INSTRUCTIONS:
+        developer_parts.append(_CODEX_CHAT_DEVELOPER_INSTRUCTIONS)
+    return "\n\n".join(developer_parts), messages[idx:]
 
 
 def _normalized_path(value: str | Path) -> str:
@@ -1608,7 +1617,6 @@ def _build_codex_chat_command(
         'model_reasoning_effort="high"',
         f"model_instructions_file={json.dumps(str(_CODEX_COMPANION_INSTRUCTIONS_FILE), ensure_ascii=False)}",
         f"model_catalog_json={json.dumps(str(Path(_CODEX_CHAT_HOME) / 'companion-models.json'), ensure_ascii=False)}",
-        f"developer_instructions={json.dumps(_CODEX_CHAT_DEVELOPER_INSTRUCTIONS, ensure_ascii=False)}",
         "features.shell_tool=false",
         "features.multi_agent=false",
         "features.multi_agent_v2=false",
@@ -1756,7 +1764,8 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                          temperature: float | None = None, max_tokens: int | None = None):
     """通过请求级 Codex App Server 会话增量返回正文与可读推理摘要。"""
     image_paths = _collect_cli_image_paths(messages)
-    prompt = _build_cli_prompt(messages, include_image_refs=False)
+    developer_instructions, remaining_messages = _split_codex_chat_messages(messages)
+    prompt = _build_cli_prompt(remaining_messages, include_image_refs=False)
 
     node = shutil.which("node") or "node"
     if not _CODEX_SCRIPT:
@@ -1778,8 +1787,12 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
     try:
         env = _build_codex_chat_environment()
         async with _codex_semaphore():
-            await record_cli_prompt(prompt, instructions_file=_CODEX_COMPANION_INSTRUCTIONS_FILE,
-                                    developer=_CODEX_CHAT_DEVELOPER_INSTRUCTIONS, images=image_paths)
+            await record_cli_prompt(
+                prompt,
+                instructions_file=_CODEX_COMPANION_INSTRUCTIONS_FILE,
+                developer=developer_instructions,
+                images=image_paths,
+            )
             async for event in own_stream(stream_codex_app_server(
                 cmd,
                 env=env,
@@ -1788,6 +1801,7 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                 prompt=prompt,
                 image_paths=list(image_paths),
                 reasoning_summary=_codex_reasoning_summary(),
+                developer_instructions=developer_instructions,
             )):
                 if event.kind == "text_delta" and event.text:
                     yield event.text

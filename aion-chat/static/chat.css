@@ -1657,7 +1657,7 @@ body[data-theme="light"] .msg-row.assistant .msg-bubble {
 body[data-theme="light"] .msg-row.user .msg-bubble {
   background: linear-gradient(180deg, rgba(230, 205, 255, 0.36), rgba(205, 185, 255, 0.30));
 }
-.msg-row.user .msg-bubble::after,
+/* user bubble bottom-right star removed to leave room for reaction/read badges */
 .msg-row.assistant .msg-bubble::after {
   content: "✧";
   position: absolute;
@@ -1915,7 +1915,7 @@ body[data-theme="light"] .plus-menu-item { text-shadow: none; }
   }
   .msg-row.user .msg-bubble { border-bottom-right-radius: 4px; }
   .msg-row.assistant .msg-bubble { border-bottom-left-radius: 4px; }
-  .msg-row.user .msg-bubble::after,
+  /* user bubble bottom-right star removed to leave room for reaction/read badges */
   .msg-row.assistant .msg-bubble::after {
     font-size: 15px;
     bottom: -9px;

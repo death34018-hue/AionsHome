@@ -11,6 +11,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#ff8359">
 <link rel="stylesheet" href="/static/home-popups.css?v=20260923">
+<link rel="stylesheet" href="/static/mood-status.css?v=20261202-2">
 <style>
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html, body { height: 100%; overflow: hidden; }
@@ -300,10 +301,13 @@ body[data-theme="dark"] .drag-ghost .icon-label {
   cursor: pointer;
 }
 body[data-theme="dark"] .global-search-trigger {
-  border-color: rgba(157,166,255,0.26);
-  background: rgba(9,14,45,0.42);
+  border-color: rgba(255,255,255,0.20);
+  background: rgba(255,255,255,0.07);
   color: #f4f6ff;
-  box-shadow: 0 10px 28px rgba(0,0,0,0.18);
+  text-shadow: 0 1px 6px rgba(0,0,0,0.55);
+  box-shadow: 0 6px 18px rgba(0,0,0,0.16);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 .home-quick-row {
   display: flex;
@@ -535,6 +539,9 @@ body[data-theme="dark"] .gsi-title { color: rgba(244,246,255,0.70); }
       <div class="clock-date" id="clockDate"></div>
     </div>
 
+    <!-- 心情状态条 -->
+    <div class="mood-status-wrap" id="moodStatusMount"></div>
+
     <!-- 应用网格 -->
     <div class="home-quick-row">
       <button class="global-search-trigger" onclick="openGlobalSearch()">搜索聊天记录</button>
@@ -551,6 +558,7 @@ body[data-theme="dark"] .gsi-title { color: rgba(244,246,255,0.70); }
 
     <!-- Toast -->
     <div class="toast" id="toast"></div>
+    <div class="mood-modal-overlay" id="moodModalOverlay"></div>
 
     <div class="global-search-overlay" id="globalSearchOverlay">
       <div class="global-search-panel">
@@ -1395,5 +1403,6 @@ setInterval(checkMomentsUnread, 60000);
 <script src="/static/kitchen-cards.js?v=20261103-lookup3"></script>
 <script>setInterval(() => window.KitchenCards?.refreshBadge(), 60000); window.addEventListener('focus', () => window.KitchenCards?.refreshBadge());</script>
 <script src="/lounge-board/assets/home_board_notice.js?v=20260925"></script>
+<script src="/static/mood-status.js?v=20261202"></script>
 </body>
 </html>

@@ -51,8 +51,195 @@
       .sort((a, b) => a.day - b.day);
   }
 
+  function attachTrend(points) {
+    const alpha = 0.15;
+    let ema = null;
+    let prevDay = null;
+    return points.map(p => {
+      if (ema === null || p.day - prevDay > 30) {
+        ema = p.value;
+      } else {
+        const dt = Math.min(Math.max(p.day - prevDay, 1), 14);
+        const effAlpha = 1 - Math.pow(1 - alpha, dt);
+        ema = ema + effAlpha * (p.value - ema);
+      }
+      prevDay = p.day;
+      return Object.assign({}, p, { trend: round(ema, 2) });
+    });
+  }
+
+  function weekMonday(day) {
+    return day - ((new Date(day * DAY_MS).getUTCDay() + 6) % 7);
+  }
+
+  function computePeriodStatus(periods, todayDay) {
+    const parsed = (periods || [])
+      .map(p => {
+        const start = parseDay(p.start_date);
+        const end = p.end_date ? parseDay(p.end_date) : start;
+        if (start === null || end === null || end < start) return null;
+        return { start, end };
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.start - a.start);
+    if (!parsed.length) return null;
+
+    const active = parsed.find(p => todayDay >= p.start && todayDay <= p.end);
+    if (active) {
+      return { kind: 'ongoing', cycleDay: todayDay - active.start + 1, cycleLength: null };
+    }
+
+    const dedupedStarts = [];
+    parsed.forEach(p => {
+      if (!dedupedStarts.length || dedupedStarts[dedupedStarts.length - 1] - p.start > 14) {
+        dedupedStarts.push(p.start);
+      }
+    });
+
+    const intervals = [];
+    for (let i = 0; i < dedupedStarts.length - 1; i++) {
+      const gap = dedupedStarts[i] - dedupedStarts[i + 1];
+      if (gap >= 21 && gap <= 45) intervals.push(gap);
+    }
+
+    let cycleLength = 30;
+    if (intervals.length >= 2) {
+      const sorted = intervals.slice().sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      cycleLength = sorted.length % 2
+        ? sorted[mid]
+        : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+    }
+
+    const cycleDay = todayDay - dedupedStarts[0] + 1;
+    if (cycleDay >= cycleLength - 6 && cycleDay <= cycleLength + 3) {
+      return { kind: 'premenstrual', cycleDay, cycleLength };
+    }
+    return null;
+  }
+
+  function computePace(points, latest) {
+    const candidates = [
+      { days: 14, minSpan: 5 },
+      { days: 28, minSpan: 7 },
+    ];
+    let windowPts = null;
+    let windowDays = 0;
+    for (const c of candidates) {
+      const startDay = latest.day - (c.days - 1);
+      const pts = points.filter(p => p.day >= startDay && p.day <= latest.day);
+      if (pts.length >= 4 && pts[pts.length - 1].day - pts[0].day >= c.minSpan) {
+        windowPts = pts;
+        windowDays = c.days;
+        break;
+      }
+    }
+    if (!windowPts) return null;
+
+    const d0 = windowPts[0].day;
+    const xs = windowPts.map(p => p.day - d0);
+    const ys = windowPts.map(p => p.value);
+    const mx = xs.reduce((a, b) => a + b, 0) / xs.length;
+    const my = ys.reduce((a, b) => a + b, 0) / ys.length;
+    let num = 0;
+    let den = 0;
+    for (let i = 0; i < xs.length; i++) {
+      const dx = xs[i] - mx;
+      num += dx * (ys[i] - my);
+      den += dx * dx;
+    }
+    if (!den) return null;
+
+    const kgPerWeek = round((num / den) * 7, 2);
+    const pctPerWeek = latest.trend > 0 ? round((kgPerWeek / latest.trend) * 100, 2) : null;
+    const impliedDeficitKcal = Math.round(-kgPerWeek * 1100);
+    let status = 'up';
+    if (pctPerWeek !== null) {
+      if (pctPerWeek <= -1.05) status = 'fast';
+      else if (pctPerWeek <= -0.35) status = 'steady';
+      else if (pctPerWeek <= 0.25) status = 'flat';
+    }
+    return { kgPerWeek, pctPerWeek, impliedDeficitKcal, windowDays, count: windowPts.length, status };
+  }
+
+  function computeInsights(weights, periods, todayStr, precomputedPoints) {
+    const points = precomputedPoints || attachTrend(normalizePoints(weights));
+    let todayDay = parseDay(todayStr);
+    if (todayDay === null) todayDay = Math.floor(Date.now() / DAY_MS);
+    const periodStatus = computePeriodStatus(periods, todayDay);
+
+    if (!points.length) {
+      return { latest: null, prev: null, trendDelta: null, rolling7: null, weekly: [], pace: null, periodStatus };
+    }
+
+    const latest = points[points.length - 1];
+    const prev = points.length > 1 ? points[points.length - 2] : null;
+    const trendDelta = prev ? round(latest.trend - prev.trend, 2) : null;
+
+    const curStart = latest.day - 6;
+    const prevStart = latest.day - 13;
+    const prevEnd = latest.day - 7;
+    const curPoints = points.filter(p => p.day >= curStart && p.day <= latest.day);
+    const prevPoints = points.filter(p => p.day >= prevStart && p.day <= prevEnd);
+    const curAvg = curPoints.length ? round(curPoints.reduce((s, p) => s + p.value, 0) / curPoints.length, 2) : null;
+    const prevAvg = prevPoints.length ? round(prevPoints.reduce((s, p) => s + p.value, 0) / prevPoints.length, 2) : null;
+    const rolling7 = {
+      curAvg,
+      prevAvg,
+      curCount: curPoints.length,
+      prevCount: prevPoints.length,
+      delta: curAvg !== null && prevAvg !== null ? round(curAvg - prevAvg, 2) : null,
+      reliable: curPoints.length >= 3 && prevPoints.length >= 3,
+    };
+
+    const weekMap = new Map();
+    points.forEach(p => {
+      const ws = weekMonday(p.day);
+      if (!weekMap.has(ws)) weekMap.set(ws, []);
+      weekMap.get(ws).push(p);
+    });
+    const curWeekStart = weekMonday(todayDay);
+    const sortedWeeks = Array.from(weekMap.keys()).sort((a, b) => a - b);
+    const weeklyAsc = [];
+    for (let i = 0; i < sortedWeeks.length; i++) {
+      const ws = sortedWeeks[i];
+      const we = ws + 6;
+      const pts = weekMap.get(ws);
+      const vals = pts.map(p => p.value);
+      const avg = round(vals.reduce((a, b) => a + b, 0) / vals.length, 2);
+      const prevWeek = i > 0 ? weeklyAsc[i - 1] : null;
+      const delta = prevWeek && ws - prevWeek.weekStart <= 14 ? round(avg - prevWeek.avg, 2) : null;
+      weeklyAsc.push({
+        weekStart: ws,
+        weekEnd: we,
+        startStr: dayToStr(ws),
+        endStr: dayToStr(we),
+        label: `${dayLabel(ws, false)}–${dayLabel(we, false)}`,
+        count: vals.length,
+        avg,
+        min: Math.min(...vals),
+        max: Math.max(...vals),
+        delta,
+        lowSample: vals.length < 3,
+        isCurrentWeek: ws === curWeekStart,
+        isLastWeek: ws === curWeekStart - 7,
+      });
+    }
+    const weekly = weeklyAsc.slice(-6).reverse();
+
+    return {
+      latest,
+      prev,
+      trendDelta,
+      rolling7,
+      weekly,
+      pace: computePace(points, latest),
+      periodStatus,
+    };
+  }
+
   function computeView(weights, periods, range, todayStr) {
-    const points = normalizePoints(weights);
+    const points = attachTrend(normalizePoints(weights));
     let end = parseDay(todayStr);
     if (end === null) end = Math.floor(Date.now() / DAY_MS);
     if (points.length && points[points.length - 1].day > end) end = points[points.length - 1].day;
@@ -78,12 +265,16 @@
         count: visible.length,
         first: visible[0],
         last: visible[visible.length - 1],
-        change: visible.length > 1 ? round(visible[visible.length - 1].value - visible[0].value, 1) : null
+        change: visible.length > 1 ? round(visible[visible.length - 1].value - visible[0].value, 2) : null
       };
-      const padY = Math.max((max - min) * 0.15, 0.3);
-      y = niceTicks(min - padY, max + padY, 5);
+      const yValues = values.concat(visible.map(p => p.trend));
+      const yMin = Math.min(...yValues);
+      const yMax = Math.max(...yValues);
+      const padY = Math.max((yMax - yMin) * 0.15, 0.3);
+      y = niceTicks(yMin - padY, yMax + padY, 5);
     }
-    return { start, end, points, visible, bands, stats, y, totalCount: points.length };
+    const insights = computeInsights(weights, periods, todayStr, points);
+    return { start, end, points, visible, bands, stats, y, totalCount: points.length, insights };
   }
 
   function svgEl(tag, attrs) {
@@ -141,7 +332,7 @@
       state.geom = g;
       svg = svgEl('svg', {
         class: 'wc-svg', width: g.W, height: g.H, viewBox: `0 0 ${g.W} ${g.H}`, role: 'img',
-        'aria-label': `体重曲线，${v.stats.count} 条记录，最低 ${v.stats.min.toFixed(1)} 公斤，最高 ${v.stats.max.toFixed(1)} 公斤`
+        'aria-label': `体重曲线，${v.stats.count} 条记录，最低 ${v.stats.min.toFixed(2)} 公斤，最高 ${v.stats.max.toFixed(2)} 公斤`
       });
       const defs = svgEl('defs');
       const grad = svgEl('linearGradient', { id: `${uid}-fill`, x1: 0, y1: 0, x2: 0, y2: 1 });
@@ -181,6 +372,9 @@
         const area = `${line} L${coords[coords.length - 1][0].toFixed(1)},${baseY} L${coords[0][0].toFixed(1)},${baseY} Z`;
         svg.append(svgEl('path', { class: 'wc-area', d: area, fill: `url(#${uid}-fill)` }));
         svg.append(svgEl('path', { class: 'wc-line', d: line }));
+        const trendCoords = v.visible.map(p => [g.x(p.day), g.y(p.trend)]);
+        const trendLine = trendCoords.map((c, i) => `${i ? 'L' : 'M'}${c[0].toFixed(1)},${c[1].toFixed(1)}`).join(' ');
+        svg.append(svgEl('path', { class: 'wc-trend-line', d: trendLine }));
       }
       if (coords.length <= 45) {
         coords.forEach(c => svg.append(svgEl('circle', { class: 'wc-dot', cx: c[0], cy: c[1], r: 2.6 })));
@@ -230,9 +424,15 @@
       const when = document.createElement('span');
       when.textContent = `${dayLabel(point.day, false)} 周${weekday(point.day)}`;
       const value = document.createElement('strong');
-      value.textContent = `${point.value.toFixed(1)} kg`;
+      value.textContent = `${point.value.toFixed(2)} kg`;
       head.append(when, value);
       tip.append(head);
+      if (Number.isFinite(point.trend)) {
+        const trendEl = document.createElement('div');
+        trendEl.className = 'wc-tip-trend';
+        trendEl.textContent = `趋势 ${point.trend.toFixed(2)} kg`;
+        tip.append(trendEl);
+      }
       if (point.note) {
         const note = document.createElement('div');
         note.className = 'wc-tip-note';
@@ -308,7 +508,7 @@
     };
   }
 
-  const api = { create, computeView, niceTicks, parseDay, dayToStr };
+  const api = { create, computeView, computeInsights, niceTicks, parseDay, dayToStr };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.HealthWeightChart = api;
 })(typeof window !== 'undefined' ? window : globalThis);

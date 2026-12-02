@@ -1223,6 +1223,7 @@ async def build_aion_group_context(
     include_web_cards: bool = False,
     digest_result: dict = None,
     whisper_mode: bool = False,
+    excluded_capabilities: set[str] | None = None,
 ) -> list[dict]:
     """为 Aion 在群聊中构建完整上下文（含系统能力、记忆召回、时间感知）。
     room_messages 仅用于提取 recent_for_digest，实际消息历史由统一时间线构建。"""
@@ -1248,6 +1249,7 @@ async def build_aion_group_context(
         whisper_mode=whisper_mode,
         include_private_whisper=True,
         profile_query=query_text,
+        excluded_capabilities=excluded_capabilities,
     )
     if ability_block:
         history.append({"role": "user", "content": ability_block})
@@ -1323,6 +1325,7 @@ async def build_connor_group_context(
     include_web_cards: bool = False,
     digest_result: dict = None,
     whisper_mode: bool = False,
+    excluded_capabilities: set[str] | None = None,
 ) -> list[dict]:
     """为 Connor 在群聊中构建完整上下文（含系统能力、记忆召回、时间感知）。
     room_messages 仅用于提取 recent_for_digest，实际消息历史由统一时间线构建。
@@ -1349,6 +1352,7 @@ async def build_connor_group_context(
         whisper_mode=whisper_mode,
         include_private_whisper=True,
         profile_query=query_text,
+        excluded_capabilities=excluded_capabilities,
     )
     if ability_block:
         history.append({"role": "user", "content": ability_block})
@@ -1437,6 +1441,7 @@ async def build_connor_1v1_context(
     include_web_cards: bool = False,
     digest_result: dict = None,
     whisper_mode: bool = False,
+    excluded_capabilities: set[str] | None = None,
 ) -> tuple[list[dict], dict]:
     """为 Connor 1v1 聊天构建 messages 列表（含本地路由、背景浮现、原文追溯、附件图片）。
     返回 (messages, digest_result)。"""
@@ -1455,7 +1460,7 @@ async def build_connor_1v1_context(
         messages.append({"role": "system", "content": f"[{user_name}信息]\n{wb['user_persona']}"})
 
     ability_block = await build_ability_block(user_name, who="connor", whisper_mode=whisper_mode,
-                                             include_kitchen=include_kitchen, include_web_cards=include_web_cards, profile_query=query_text)
+                                             include_kitchen=include_kitchen, include_web_cards=include_web_cards, profile_query=query_text, excluded_capabilities=excluded_capabilities)
     if ability_block:
         messages.append({"role": "user", "content": ability_block})
     merged = await fetch_merged_timeline("connor", context_limit)

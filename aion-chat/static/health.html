@@ -64,19 +64,26 @@ body[data-theme="dark"] {
 
 /* 体重主卡片 */
 .weight-hero { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-.weight-hero-main { min-width: 0; }
+.weight-hero-main { flex: 1; min-width: 0; }
 .weight-big { display: flex; align-items: baseline; gap: 4px; margin-top: 4px; color: var(--text); }
 .weight-big strong { font-size: 38px; line-height: 1.05; font-weight: 800; letter-spacing: -.5px; font-variant-numeric: tabular-nums; }
 .weight-big small { color: var(--text2); font-size: 14px; font-weight: 600; }
-.weight-meta { margin-top: 5px; color: var(--text3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.weight-deltas { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex-shrink: 0; padding-top: 2px; }
+.weight-meta { margin-top: 5px; color: var(--text3); font-size: 12px; line-height: 1.35; }
+.weight-deltas { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0; padding-top: 2px; }
 .delta-chip { display: inline-flex; align-items: center; gap: 3px; padding: 4px 10px; border-radius: 999px; background: var(--surface2); color: var(--text2); font-size: 12px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.delta-chip.good { background: rgba(65, 166, 122, .14); color: var(--health2); }
+.delta-chip.up { background: var(--health-soft); color: var(--health); }
 .delta-sub { color: var(--text3); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.delta-sub[hidden] { display: none; }
 .range-seg { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; margin: 14px 0 8px; padding: 3px; background: var(--surface2); border-radius: 10px; }
 .range-seg button { border: 0; background: transparent; color: var(--text2); border-radius: 8px; min-height: 32px; font-size: 13px; font-weight: 600; cursor: pointer; }
 .range-seg button.active { background: var(--surface-solid); color: var(--health); font-weight: 700; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
 .weight-chart { position: relative; min-height: 188px; margin: 0 -4px; }
 .weight-legend { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px; color: var(--text3); font-size: 11px; }
+.weight-legend-items { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.legend-line { display: inline-flex; align-items: center; gap: 5px; }
+.legend-line i { display: inline-block; width: 12px; height: 2px; border-radius: 2px; background: var(--health); }
+.legend-line.trend i { height: 0; border-top: 2px dashed var(--health2); background: transparent; }
 .legend-band { display: inline-flex; align-items: center; gap: 5px; }
 .legend-band i { width: 10px; height: 10px; border-radius: 3px; background: var(--health-soft); border: 1px solid var(--health-line); }
 .legend-band[hidden] { display: none; }
@@ -96,19 +103,53 @@ body[data-theme="dark"] {
 .wc-stop-top { stop-color: var(--health); stop-opacity: .24; }
 .wc-stop-bottom { stop-color: var(--health); stop-opacity: 0; }
 .wc-line { fill: none; stroke: var(--health); stroke-width: 2.2; stroke-linejoin: round; stroke-linecap: round; }
+.wc-trend-line { fill: none; stroke: var(--health2); stroke-width: 1.8; stroke-dasharray: 4 3; stroke-linecap: round; stroke-linejoin: round; opacity: .9; }
 .wc-dot { fill: var(--health); }
 .wc-last { fill: var(--health); stroke: var(--surface-solid); stroke-width: 2.5; }
 .wc-cross { stroke: var(--text3); stroke-width: 1; stroke-dasharray: 3 3; }
 .wc-sel-dot { fill: var(--health); stroke: var(--surface-solid); stroke-width: 3; }
 .wc-hit { fill: transparent; cursor: crosshair; }
-.wc-tip { position: absolute; z-index: 2; min-width: 116px; max-width: 200px; padding: 7px 9px; border-radius: 10px; background: var(--surface-solid); border: 1px solid var(--border); box-shadow: 0 6px 18px rgba(0,0,0,.14); color: var(--text2); font-size: 12px; }
+.wc-tip { position: absolute; z-index: 2; min-width: 124px; max-width: 210px; padding: 7px 9px; border-radius: 10px; background: var(--surface-solid); border: 1px solid var(--border); box-shadow: 0 6px 18px rgba(0,0,0,.14); color: var(--text2); font-size: 12px; }
 .wc-tip[hidden] { display: none; }
 .wc-tip-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; white-space: nowrap; }
 .wc-tip-head strong { color: var(--text); font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.wc-tip-trend { margin-top: 2px; color: var(--health2); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .wc-tip-note { margin-top: 3px; color: var(--text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wc-tip-edit { width: 100%; margin-top: 6px; padding: 6px 0; border: 0; border-radius: 7px; background: var(--health-soft); color: var(--health); font-size: 12px; font-weight: 700; cursor: pointer; }
 .wc-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; border: 1px dashed var(--border); border-radius: 12px; color: var(--text3); font-size: 13px; text-align: center; }
 .wc-empty-hint { font-size: 12px; }
+
+/* 减脂成果与每周对比 */
+.insight-card { display: flex; flex-direction: column; gap: 10px; }
+.insight-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.insight-badge { padding: 3px 9px; border-radius: 999px; background: var(--surface2); color: var(--text2); font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+.insight-badge.steady { background: rgba(65, 166, 122, .14); color: var(--health2); }
+.insight-badge.fast { background: rgba(79, 125, 217, .14); color: var(--health3); }
+.insight-badge.flat { background: var(--surface2); color: var(--text2); }
+.insight-badge.up { background: var(--health-soft); color: var(--health); }
+.insight-summary { padding: 9px 11px; border-radius: 12px; background: var(--tile-bg); border: 1px solid var(--border); color: var(--text2); font-size: 12.5px; line-height: 1.5; }
+.insight-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.insight-metric { min-width: 0; padding: 9px 4px; border-radius: 12px; background: var(--tile-bg); border: 1px solid var(--border); text-align: center; }
+.insight-metric-label { color: var(--text3); font-size: 11px; }
+.insight-metric-val { display: flex; align-items: baseline; justify-content: center; gap: 2px; margin-top: 3px; color: var(--text); font-size: 15.5px; line-height: 1.2; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.insight-metric-val small { font-size: 10.5px; font-weight: 600; opacity: .85; }
+.insight-metric-val.good { color: var(--health2); }
+.insight-metric-val.up { color: var(--health); }
+.insight-metric-sub { margin-top: 2px; color: var(--text3); font-size: 10.5px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.weekly-section { padding-top: 2px; }
+.weekly-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.weekly-chart { margin: 4px 0 0; padding: 6px 4px 2px; border-radius: 12px; background: var(--tile-bg); border: 1px solid var(--border); }
+.wlc-svg { display: block; width: 100%; height: auto; overflow: visible; }
+.wlc-grid { stroke: var(--border); stroke-width: 1; stroke-dasharray: 2 3; }
+.wlc-line { fill: none; stroke: var(--health2); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.wlc-stop-top { stop-color: var(--health2); stop-opacity: .18; }
+.wlc-stop-bottom { stop-color: var(--health2); stop-opacity: 0; }
+.wlc-dot { fill: var(--health2); }
+.wlc-dot.low { fill: var(--surface-solid); stroke: var(--health2); stroke-width: 2; }
+.wlc-dot.last { fill: var(--health2); stroke: var(--surface-solid); stroke-width: 2; }
+.wlc-val { fill: var(--text); font-size: 10px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.wlc-xlabel { fill: var(--text3); font-size: 10px; font-variant-numeric: tabular-nums; }
+.weekly-empty { color: var(--text3); font-size: 12px; text-align: center; padding: 14px 0; }
 
 /* 姨妈期、步数小卡 */
 .mini-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -140,7 +181,7 @@ body[data-theme="dark"] .day-cell.period { background: var(--health-soft); }
 body[data-theme="dark"] .day-cell.today { border-color: var(--health); }
 .day-num { color: var(--text2); font-size: 11px; }
 .day-cell.today .day-num { color: var(--health); font-weight: 800; }
-.day-weight { margin-top: auto; color: var(--health2); font-size: 10.5px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.day-weight { margin-top: auto; color: var(--health2); font-size: 9.5px; font-weight: 700; letter-spacing: -.3px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .day-period { position: absolute; top: 6px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--health); }
 .calendar-legend { display: flex; gap: 14px; margin-top: 8px; color: var(--text3); font-size: 11px; }
 .calendar-legend span { display: inline-flex; align-items: center; gap: 5px; }
@@ -164,7 +205,7 @@ body[data-theme="dark"] .day-cell.today { border-color: var(--health); }
 .stepper { display: grid; grid-template-columns: 52px minmax(0, 1fr) 52px; align-items: center; gap: 10px; }
 .step-btn { width: 52px; height: 52px; border: 1px solid var(--border); border-radius: 50%; background: var(--surface2); color: var(--text); font-size: 26px; line-height: 1; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
 .stepper-value { display: flex; align-items: baseline; justify-content: center; gap: 4px; min-width: 0; }
-.stepper-value input { width: 4.4ch; max-width: 100%; padding: 0; border: 0; background: transparent; color: var(--text); font-size: 42px; font-weight: 800; text-align: center; font-variant-numeric: tabular-nums; outline: none; -moz-appearance: textfield; }
+.stepper-value input { width: 5.4ch; max-width: 100%; padding: 0; border: 0; background: transparent; color: var(--text); font-size: 42px; font-weight: 800; text-align: center; font-variant-numeric: tabular-nums; outline: none; -moz-appearance: textfield; }
 @supports (field-sizing: content) {
   .stepper-value input { width: auto; min-width: 1.5ch; field-sizing: content; }
 }
@@ -348,7 +389,8 @@ body[data-theme="dark"] .sleep-session-item { background: rgba(31, 39, 101, 0.4)
           </div>
           <div class="weight-deltas">
             <span class="delta-chip" id="weightDeltaPrev">较上次 --</span>
-            <span class="delta-sub" id="weightDeltaRange"></span>
+            <span class="delta-sub" id="weightDeltaRange" hidden></span>
+            <span class="delta-sub" id="weightDeltaLast" hidden></span>
           </div>
         </div>
         <div class="range-seg" id="weightRangeSeg" role="group" aria-label="体重曲线时间范围">
@@ -359,8 +401,12 @@ body[data-theme="dark"] .sleep-session-item { background: rgba(31, 39, 101, 0.4)
         </div>
         <div class="weight-chart" id="weightChart"></div>
         <div class="weight-legend">
-          <span>按住曲线左右滑动看每天体重</span>
-          <span class="legend-band" id="weightLegendBand" hidden><i></i>姨妈期</span>
+          <span class="weight-legend-items">
+            <span class="legend-line"><i></i>每日</span>
+            <span class="legend-line trend"><i></i>真实趋势</span>
+            <span class="legend-band" id="weightLegendBand" hidden><i></i>姨妈期</span>
+          </span>
+          <span>滑动画看每天</span>
         </div>
         <div class="weight-stats">
           <div class="weight-stat"><span>最低</span><strong id="weightStatMin">--</strong></div>
@@ -368,6 +414,40 @@ body[data-theme="dark"] .sleep-session-item { background: rgba(31, 39, 101, 0.4)
           <div class="weight-stat"><span>最高</span><strong id="weightStatMax">--</strong></div>
         </div>
         <button class="primary-btn" type="button" onclick="openWeightModal()"><span aria-hidden="true">＋</span>记录体重</button>
+      </section>
+
+      <section class="section insight-card" id="weightInsightCard">
+        <div class="insight-head">
+          <div class="section-title">近期减脂成果</div>
+          <span class="insight-badge" id="weightPaceBadge">记录中</span>
+        </div>
+        <div class="insight-summary" id="weightInsightSummary">多记录几天体重，这里会自动算出每周对比和掉秤节奏。</div>
+        <div class="insight-grid">
+          <div class="insight-metric">
+            <div class="insight-metric-label">近7天对比</div>
+            <div class="insight-metric-val" id="insightRollingDelta">--</div>
+            <div class="insight-metric-sub" id="insightRollingSub">对比前7天</div>
+          </div>
+          <div class="insight-metric">
+            <div class="insight-metric-label">掉秤速度</div>
+            <div class="insight-metric-val" id="insightPaceVal">--</div>
+            <div class="insight-metric-sub" id="insightPaceSub">记满4天解锁</div>
+          </div>
+          <div class="insight-metric">
+            <div class="insight-metric-label">日均热量缺口</div>
+            <div class="insight-metric-val" id="insightDeficitVal">--</div>
+            <div class="insight-metric-sub" id="insightDeficitSub">按近期趋势估算</div>
+          </div>
+        </div>
+        <div class="weekly-section">
+          <div class="weekly-head">
+            <div class="eyebrow">每周平均体重</div>
+            <span class="muted">周一至周日 · 实心点≥3天</span>
+          </div>
+          <div class="weekly-chart" id="weightWeeklyChart">
+            <div class="weekly-empty">记录满 2 周后显示周均走势</div>
+          </div>
+        </div>
       </section>
 
       <div class="mini-grid">
@@ -687,7 +767,7 @@ body[data-theme="dark"] .sleep-session-item { background: rgba(31, 39, 101, 0.4)
       </div>
       <div class="stepper">
         <button class="step-btn" type="button" aria-label="减 0.1 kg" data-weight-step="-0.1">−</button>
-        <label class="stepper-value"><input type="number" id="weightValue" step="0.1" min="1" max="500" inputmode="decimal" placeholder="--" aria-label="体重 kg"><small>kg</small></label>
+        <label class="stepper-value"><input type="number" id="weightValue" step="0.01" min="1" max="500" inputmode="decimal" placeholder="--" aria-label="体重 kg"><small>kg</small></label>
         <button class="step-btn" type="button" aria-label="加 0.1 kg" data-weight-step="0.1">+</button>
       </div>
       <div class="stepper-hint" id="weightLastHint"></div>
@@ -755,7 +835,7 @@ body[data-theme="dark"] .sleep-session-item { background: rgba(31, 39, 101, 0.4)
 </div>
 <script src="/static/theme.js?v=theme-20260606"></script>
 <script src="/static/common.js"></script>
-<script src="/static/health-weight-chart.js?v=20261110"></script>
+<script src="/static/health-weight-chart.js?v=20261201"></script>
 <script>
 const DT_HEALTH_HEART = 0x0506;
 const DT_HEALTH_BLOOD = 0x0508;
@@ -1147,11 +1227,11 @@ function fillWeightSheet(ds, keepInput = false) {
   weightSheetExisting = existing;
   $('weightDate').value = ds;
   if (existing) {
-    $('weightValue').value = Number(existing.weight_kg).toFixed(1);
+    $('weightValue').value = fmtWeight(existing.weight_kg);
     $('weightNote').value = existing.note || '';
   } else if (!keep) {
     const ref = previousWeightBefore(ds) || sortedWeights()[0];
-    $('weightValue').value = ref ? Number(ref.weight_kg).toFixed(1) : '';
+    $('weightValue').value = ref ? fmtWeight(ref.weight_kg) : '';
     $('weightNote').value = '';
   }
   $('weightModalTitle').textContent = existing ? '修改体重' : '记录体重';
@@ -1160,8 +1240,8 @@ function fillWeightSheet(ds, keepInput = false) {
   resetDeleteConfirm(del);
   const prev = previousWeightBefore(ds);
   $('weightLastHint').textContent = existing
-    ? `${fmtDate(ds)} 已记录 ${Number(existing.weight_kg).toFixed(1)} kg`
-    : prev ? `上次 ${Number(prev.weight_kg).toFixed(1)} kg · ${fmtDate(prev.date)}` : '第一次记录，直接输入体重';
+    ? `${fmtDate(ds)} 已记录 ${fmtWeight(existing.weight_kg)} kg`
+    : prev ? `上次 ${fmtWeight(prev.weight_kg)} kg · ${fmtDate(prev.date)}` : '第一次记录，直接输入体重';
   const today = todayStr();
   document.querySelectorAll('#weightModal [data-day-offset]').forEach(chip => {
     chip.classList.toggle('active', shiftDateStr(today, -Number(chip.dataset.dayOffset)) === ds);
@@ -1179,8 +1259,8 @@ function stepWeight(delta) {
   const current = parseFloat(input.value);
   const latest = sortedWeights()[0];
   const base = Number.isFinite(current) ? current : (latest ? Number(latest.weight_kg) : 60);
-  const next = Math.min(500, Math.max(1, Math.round((base + delta) * 10) / 10));
-  input.value = next.toFixed(1);
+  const next = Math.min(500, Math.max(1, Math.round((base + delta) * 100) / 100));
+  input.value = next.toFixed(2);
 }
 function bindWeightStepper() {
   document.querySelectorAll('[data-weight-step]').forEach(btn => {
@@ -2313,10 +2393,15 @@ function fmtHeartTime(ts) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+function fmtWeight(value) {
+  const num = Number(value);
+  return Number.isFinite(num) ? num.toFixed(2) : '--';
+}
+
 function fmtDelta(value) {
   if (!Number.isFinite(value)) return '--';
-  if (Math.abs(value) < 0.05) return '持平';
-  return `${value > 0 ? '+' : '−'}${Math.abs(value).toFixed(1)} kg`;
+  if (Math.abs(value) < 0.005) return '持平';
+  return `${value > 0 ? '+' : '−'}${Math.abs(value).toFixed(2)} kg`;
 }
 
 function daysBetween(fromDs, toDs) {
@@ -2363,31 +2448,249 @@ function renderWeightChart() {
   if (weightChart) view = weightChart.update(input);
   else if (window.HealthWeightChart) view = window.HealthWeightChart.computeView(input.weights, input.periods, input.range, input.today);
   const stats = view && view.stats;
-  $('weightStatMin').textContent = stats ? stats.min.toFixed(1) : '--';
-  $('weightStatAvg').textContent = stats ? stats.avg.toFixed(1) : '--';
-  $('weightStatMax').textContent = stats ? stats.max.toFixed(1) : '--';
-  $('weightDeltaRange').textContent = stats && stats.change !== null
+  $('weightStatMin').textContent = stats ? fmtWeight(stats.min) : '--';
+  $('weightStatAvg').textContent = stats ? fmtWeight(stats.avg) : '--';
+  $('weightStatMax').textContent = stats ? fmtWeight(stats.max) : '--';
+  $('weightLegendBand').hidden = !(view && view.visible.length && view.bands.length);
+  const weights = sortedWeights();
+  const dayDelta = (weights[0] && weights[1]) ? (Number(weights[0].weight_kg) - Number(weights[1].weight_kg)) : null;
+  const insights = view && view.insights;
+  const rangePart = stats && stats.change !== null
     ? `${WEIGHT_RANGE_LABELS[weightRange]} ${fmtDelta(stats.change)}`
     : '';
-  $('weightLegendBand').hidden = !(view && view.visible.length && view.bands.length);
+  const rangeEl = $('weightDeltaRange');
+  rangeEl.textContent = rangePart;
+  rangeEl.hidden = !rangePart;
+  const lastPart = (insights && insights.rolling7 && insights.rolling7.delta !== null && dayDelta !== null)
+    ? `较上次 ${fmtDelta(dayDelta)}`
+    : '';
+  const lastEl = $('weightDeltaLast');
+  lastEl.textContent = lastPart;
+  lastEl.hidden = !lastPart;
+  return view;
+}
+
+function renderWeightInsights(view, latest, dayDelta) {
+  const insights = view && view.insights
+    ? view.insights
+    : (window.HealthWeightChart && window.HealthWeightChart.computeInsights
+      ? window.HealthWeightChart.computeInsights(healthState.weights || [], healthState.periods || [], todayStr())
+      : null);
+
+  const badge = $('weightPaceBadge');
+  const summaryEl = $('weightInsightSummary');
+  const rollingVal = $('insightRollingDelta');
+  const rollingSub = $('insightRollingSub');
+  const paceVal = $('insightPaceVal');
+  const paceSub = $('insightPaceSub');
+  const deficitVal = $('insightDeficitVal');
+  const deficitSub = $('insightDeficitSub');
+  const weeklyChartEl = $('weightWeeklyChart');
+
+  if (!insights || !insights.latest) {
+    badge.className = 'insight-badge';
+    badge.textContent = '记录中';
+    summaryEl.textContent = '多记录几天体重，这里会自动算出每周对比和掉秤节奏。';
+    rollingVal.className = 'insight-metric-val';
+    rollingVal.textContent = '--';
+    rollingSub.textContent = '对比前7天';
+    paceVal.className = 'insight-metric-val';
+    paceVal.textContent = '--';
+    paceSub.textContent = '记满4天解锁';
+    deficitVal.className = 'insight-metric-val';
+    deficitVal.textContent = '--';
+    deficitSub.textContent = '按近期趋势估算';
+    weeklyChartEl.innerHTML = '<div class="weekly-empty">记录满 2 周后显示周均走势</div>';
+    return;
+  }
+
+  const { rolling7, pace, weekly, trendDelta, periodStatus } = insights;
+
+  // 1. Status badge
+  const paceBadgeMap = {
+    steady: { text: '稳步掉秤', cls: 'insight-badge steady' },
+    fast: { text: '节奏偏快', cls: 'insight-badge fast' },
+    flat: { text: '平台微调', cls: 'insight-badge flat' },
+    up: { text: '小幅回升', cls: 'insight-badge up' },
+  };
+  const badgeInfo = pace && paceBadgeMap[pace.status] ? paceBadgeMap[pace.status] : { text: '记录中', cls: 'insight-badge' };
+  badge.className = badgeInfo.cls;
+  badge.textContent = badgeInfo.text;
+
+  // 2. Rolling 7-day metric
+  if (rolling7 && rolling7.delta !== null) {
+    if (Math.abs(rolling7.delta) < 0.005) {
+      rollingVal.textContent = '持平';
+    } else {
+      rollingVal.innerHTML = `${rolling7.delta > 0 ? '+' : '−'}${Math.abs(rolling7.delta).toFixed(2)}<small>kg</small>`;
+    }
+    rollingVal.className = 'insight-metric-val' + (rolling7.delta <= -0.05 ? ' good' : rolling7.delta >= 0.2 ? ' up' : '');
+    rollingSub.textContent = `${fmtWeight(rolling7.curAvg)} ← ${fmtWeight(rolling7.prevAvg)}${rolling7.reliable ? '' : ' (少)'}`;
+  } else {
+    rollingVal.className = 'insight-metric-val';
+    if (rolling7 && rolling7.curAvg !== null) {
+      rollingVal.innerHTML = `${fmtWeight(rolling7.curAvg)}<small>kg</small>`;
+      rollingSub.textContent = `近7天(${rolling7.curCount}天)`;
+    } else {
+      rollingVal.textContent = '--';
+      rollingSub.textContent = '对比前7天';
+    }
+  }
+
+  // 3. Pace & Implied Deficit
+  if (pace) {
+    if (Math.abs(pace.kgPerWeek) < 0.02) {
+      paceVal.textContent = '持平';
+      paceVal.className = 'insight-metric-val';
+    } else {
+      paceVal.innerHTML = `${pace.kgPerWeek > 0 ? '+' : '−'}${Math.abs(pace.kgPerWeek).toFixed(2)}<small>kg/周</small>`;
+      paceVal.className = 'insight-metric-val' + (pace.kgPerWeek <= -0.1 ? ' good' : pace.kgPerWeek >= 0.2 ? ' up' : '');
+    }
+    const paceHintMap = {
+      steady: '健康 0.5–1%/周',
+      fast: '偏快 · 注意恢复',
+      flat: '缓降巩固中',
+      up: '观察7天走势',
+    };
+    paceSub.textContent = paceHintMap[pace.status] || `近${pace.windowDays}天趋势`;
+
+    if (pace.impliedDeficitKcal >= 50) {
+      const kcal = Math.round(pace.impliedDeficitKcal / 10) * 10;
+      deficitVal.innerHTML = `约${kcal}<small>千卡</small>`;
+      deficitVal.className = 'insight-metric-val good';
+    } else if (pace.impliedDeficitKcal <= -50) {
+      const kcal = Math.round(-pace.impliedDeficitKcal / 10) * 10;
+      deficitVal.innerHTML = `盈余${kcal}<small>千卡</small>`;
+      deficitVal.className = 'insight-metric-val up';
+    } else {
+      deficitVal.textContent = '接近平衡';
+      deficitVal.className = 'insight-metric-val';
+    }
+    deficitSub.textContent = `近${pace.windowDays}天估算`;
+  } else {
+    paceVal.className = 'insight-metric-val';
+    paceVal.textContent = '--';
+    paceSub.textContent = '记满4天解锁';
+    deficitVal.className = 'insight-metric-val';
+    deficitVal.textContent = '--';
+    deficitSub.textContent = '按近期趋势估算';
+  }
+
+  // 4. Plain-language summary
+  const summaryParts = [];
+  if (rolling7 && rolling7.delta !== null) {
+    const absDelta = Math.abs(rolling7.delta);
+    const jin = (absDelta * 2).toFixed(2);
+    if (rolling7.delta <= -0.05) {
+      summaryParts.push(`近7天均重 ${fmtWeight(rolling7.curAvg)} kg，比前7天降了 ${absDelta.toFixed(2)} kg（约 ${jin} 斤）`);
+    } else if (rolling7.delta >= 0.05) {
+      summaryParts.push(`近7天均重 ${fmtWeight(rolling7.curAvg)} kg，比前7天升了 ${absDelta.toFixed(2)} kg`);
+    } else {
+      summaryParts.push(`近7天均重 ${fmtWeight(rolling7.curAvg)} kg，与前7天基本持平`);
+    }
+  } else if (rolling7 && rolling7.curAvg !== null) {
+    summaryParts.push(`近7天均重 ${fmtWeight(rolling7.curAvg)} kg，再连续记录几天就能解锁每周对比`);
+  }
+
+  if (Number.isFinite(dayDelta) && dayDelta > 0.05 && trendDelta !== null && trendDelta <= 0) {
+    summaryParts.push('今日小涨多为水分波动，真实趋势仍在下降');
+  }
+
+  if (periodStatus && periodStatus.kind === 'ongoing') {
+    summaryParts.push(`正值姨妈期第 ${periodStatus.cycleDay} 天，体内留水会偏重一些，放宽心`);
+  } else if (periodStatus && periodStatus.kind === 'premenstrual') {
+    summaryParts.push(`当前处于周期第 ${periodStatus.cycleDay} 天，接近经期容易短暂储水，看趋势线更准`);
+  }
+
+  summaryEl.textContent = summaryParts.length
+    ? summaryParts.join('；') + '。'
+    : '继续保持规律称重，趋势线会帮你把真实掉秤记录下来。';
+
+  // 5. Weekly average chart
+  renderWeeklyChart(weekly);
+}
+
+function renderWeeklyChart(weekly) {
+  const el = $('weightWeeklyChart');
+  if (!weekly || weekly.length < 2) {
+    el.innerHTML = '<div class="weekly-empty">记录满 2 周后显示周均走势</div>';
+    return;
+  }
+  const asc = weekly.slice().reverse();
+  const W = 320, H = 126, L = 28, R = 28, T = 24, B = 24;
+  const avgs = asc.map(w => w.avg);
+  const wMin = Math.min(...avgs);
+  const wMax = Math.max(...avgs);
+  const pad = Math.max((wMax - wMin) * 0.2, 0.15);
+  const yLo = wMin - pad;
+  const yHi = wMax + pad;
+  const spanX = Math.max(asc.length - 1, 1);
+  const xAt = i => L + (i / spanX) * (W - L - R);
+  const yAt = v => T + ((yHi - v) / (yHi - yLo)) * (H - T - B);
+  const pts = asc.map((w, i) => ({ x: xAt(i), y: yAt(w.avg), w, isLast: i === asc.length - 1 }));
+  const lineD = pts.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  const baseY = H - B;
+  const areaD = `${lineD} L${pts[pts.length - 1].x.toFixed(1)},${baseY} L${pts[0].x.toFixed(1)},${baseY} Z`;
+
+  const dotsAndLabels = pts.map(p => {
+    const dotCls = p.w.lowSample ? 'wlc-dot low' : p.isLast ? 'wlc-dot last' : 'wlc-dot';
+    const r = p.isLast ? 4.2 : 3.4;
+    const xLabel = p.w.isCurrentWeek ? '本周' : p.w.isLastWeek ? '上周' : p.w.label.split('–')[0];
+    return `<circle class="${dotCls}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${r}"/>`
+      + `<text class="wlc-val" x="${p.x.toFixed(1)}" y="${(p.y - 8).toFixed(1)}" text-anchor="middle">${fmtWeight(p.w.avg)}</text>`
+      + `<text class="wlc-xlabel" x="${p.x.toFixed(1)}" y="${H - 6}" text-anchor="middle">${escHtml(xLabel)}</text>`;
+  }).join('');
+
+  el.innerHTML = `<svg class="wlc-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="每周平均体重走势曲线">
+    <defs><linearGradient id="wlcGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="wlc-stop-top"/><stop offset="1" class="wlc-stop-bottom"/></linearGradient></defs>
+    <line class="wlc-grid" x1="${L - 12}" x2="${W - R + 12}" y1="${T}" y2="${T}"/>
+    <line class="wlc-grid" x1="${L - 12}" x2="${W - R + 12}" y1="${baseY}" y2="${baseY}"/>
+    <path d="${areaD}" fill="url(#wlcGrad)"/>
+    <path class="wlc-line" d="${lineD}"/>
+    ${dotsAndLabels}
+  </svg>`;
+  el.hidden = false;
 }
 
 function renderBodySummary() {
   const weights = sortedWeights();
   const latest = weights[0];
+  const prev = weights[1];
+  const dayDelta = (latest && prev) ? (Number(latest.weight_kg) - Number(prev.weight_kg)) : null;
+  const view = renderWeightChart();
+  const insights = view && view.insights
+    ? view.insights
+    : (window.HealthWeightChart && window.HealthWeightChart.computeInsights
+      ? window.HealthWeightChart.computeInsights(healthState.weights || [], healthState.periods || [], todayStr())
+      : null);
+
   if (latest) {
-    $('latestWeightValue').textContent = Number(latest.weight_kg).toFixed(1);
-    $('latestWeightMeta').textContent = `${fmtDate(latest.date)}${latest.note ? ' · ' + latest.note : ''}`;
-    const prev = weights[1];
-    $('weightDeltaPrev').textContent = prev
-      ? `较上次 ${fmtDelta(Number(latest.weight_kg) - Number(prev.weight_kg))}`
-      : '第一条记录';
+    $('latestWeightValue').textContent = fmtWeight(latest.weight_kg);
+    const trendPart = insights && insights.latest ? ` · 趋势 ${fmtWeight(insights.latest.trend)} kg` : '';
+    const notePart = latest.note ? ` · ${latest.note}` : '';
+    $('latestWeightMeta').textContent = `${fmtDate(latest.date)}${trendPart}${notePart}`;
+
+    const deltaChip = $('weightDeltaPrev');
+    if (insights && insights.rolling7 && insights.rolling7.delta !== null) {
+      const rDelta = insights.rolling7.delta;
+      deltaChip.textContent = `近7天 ${fmtDelta(rDelta)}`;
+      deltaChip.className = 'delta-chip' + (rDelta <= -0.05 ? ' good' : rDelta >= 0.2 ? ' up' : '');
+    } else if (dayDelta !== null) {
+      deltaChip.textContent = `较上次 ${fmtDelta(dayDelta)}`;
+      deltaChip.className = 'delta-chip' + (dayDelta <= -0.05 ? ' good' : dayDelta >= 0.2 ? ' up' : '');
+    } else {
+      deltaChip.textContent = '第一条记录';
+      deltaChip.className = 'delta-chip';
+    }
   } else {
     $('latestWeightValue').textContent = '--';
     $('latestWeightMeta').textContent = '暂无记录';
-    $('weightDeltaPrev').textContent = '较上次 --';
+    const deltaChip = $('weightDeltaPrev');
+    deltaChip.textContent = '较上次 --';
+    deltaChip.className = 'delta-chip';
   }
-  renderWeightChart();
+
+  renderWeightInsights(view, latest, dayDelta);
   renderPeriodSummary();
 }
 
@@ -2626,7 +2929,7 @@ function renderCalendar() {
     const w = weightMap.get(ds);
     const period = isPeriodDate(ds);
     const classes = ['day-cell', d.getMonth() !== m && 'out', period && 'period', ds === today && 'today'].filter(Boolean).join(' ');
-    const kg = w ? Number(w.weight_kg).toFixed(1) : '';
+    const kg = w ? fmtWeight(w.weight_kg) : '';
     const label = `${ds}${kg ? ` 体重 ${kg} 公斤` : ''}${period ? ' 姨妈期' : ''}`;
     html += `<button type="button" class="${classes}" data-date="${ds}" aria-label="${label}">
       <span class="day-num">${d.getDate()}</span>

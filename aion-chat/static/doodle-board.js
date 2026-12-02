@@ -4,6 +4,15 @@
   const BOARD_W = 900;
   const BOARD_H = 1200;
 
+  const {
+    clampView,
+    getPinchMetrics,
+    computePinchView,
+    computeWheelZoom,
+    shouldDiscardStrokeOnMultiTouch,
+    strokeMinStepForScale,
+  } = window.DoodleBoardViewport;
+
   const HAND_FONTS = {
     user: '"STKaiti", "KaiTi", "FangSong", "Segoe Print", cursive, sans-serif',
     aion: '"STFangsong", "FangSong", "KaiTi", "Georgia", serif',
@@ -41,7 +50,13 @@
     noteStyle: 'sticky',
     notePaper: '#fff3b8',
     drawingStroke: null,
+    strokeMeta: null,
     dragState: null,
+    pinchState: null,
+    panState: null,
+    pendingTap: null,
+    multiTouchLock: false,
+    view: { scale: 1, tx: 0, ty: 0 },
     animatingItems: new Map(),
     animRaf: null,
     summoning: false,
@@ -51,6 +66,10 @@
     ws: null,
   };
 
+  const canvasSlot = document.getElementById('canvasSlot');
+  const boardFrame = document.getElementById('boardFrame');
+  const zoomHud = document.getElementById('zoomHud');
+  const zoomPercentLabel = document.getElementById('zoomPercentLabel');
   const canvas = document.getElementById('doodleCanvas');
   const ctx = canvas.getContext('2d');
   const strokeCanvas = document.createElement('canvas');
@@ -58,11 +77,39 @@
   strokeCanvas.height = BOARD_H;
   const strokeCtx = strokeCanvas.getContext('2d');
 
+  function getFrameBaseSize() {
+    return {
+      width: boardFrame?.offsetWidth || canvas.offsetWidth || 1,
+      height: boardFrame?.offsetHeight || canvas.offsetHeight || 1,
+    };
+  }
+
+  function applyViewTransform() {
+    if (!canvasSlot || !boardFrame) return;
+    const base = getFrameBaseSize();
+    state.view = clampView(state.view, {
+      slotWidth: canvasSlot.clientWidth,
+      slotHeight: canvasSlot.clientHeight,
+      frameWidth: base.width,
+      frameHeight: base.height,
+    });
+    const isZoomed = state.view.scale > 1.01;
+    boardFrame.style.transform = state.view.scale <= 1.001
+      ? ''
+      : `translate(${state.view.tx}px, ${state.view.ty}px) scale(${state.view.scale})`;
+    if (zoomHud) zoomHud.classList.toggle('hidden', !isZoomed);
+    if (zoomPercentLabel) zoomPercentLabel.textContent = `${Math.round(state.view.scale * 100)}%`;
+  }
+
+  function resetViewport() {
+    state.view = { scale: 1, tx: 0, ty: 0 };
+    applyViewTransform();
+  }
+
   function fitBoardFrame() {
-    const slot = document.getElementById('canvasSlot');
-    if (!slot) return;
-    const availW = Math.max(120, slot.clientWidth - 20);
-    const availH = Math.max(160, slot.clientHeight - 20);
+    if (!canvasSlot) return;
+    const availW = Math.max(120, canvasSlot.clientWidth - 20);
+    const availH = Math.max(160, canvasSlot.clientHeight - 20);
     let targetW = availW;
     let targetH = Math.round((targetW * BOARD_H) / BOARD_W);
     if (targetH > availH) {
@@ -71,6 +118,7 @@
     }
     canvas.style.width = `${targetW}px`;
     canvas.style.height = `${targetH}px`;
+    applyViewTransform();
   }
 
   function showToast(msg) {
@@ -618,11 +666,15 @@
   }
 
   function applyStatePayload(payload, { animateNew = false, prevIds = null } = {}) {
+    const prevBoardId = state.board?.id;
     if (payload.themes) state.themes = payload.themes;
     if (payload.actors) state.actors = payload.actors;
     if (payload.magnets) state.magnets = payload.magnets;
     if (typeof payload.wall_count === 'number') state.wallCount = payload.wall_count;
     if (payload.board) state.board = payload.board;
+    if (payload.board && prevBoardId && payload.board.id !== prevBoardId) {
+      resetViewport();
+    }
 
     document.getElementById('boardTitleInput').value = state.board?.title || '今日冰箱门';
     document.getElementById('wallCountBadge').textContent = String(state.wallCount);
@@ -902,15 +954,94 @@
     }
   }
 
+  async function commitStroke(stroke) {
+    if (!stroke || !state.board) return;
+    if (stroke.points.length < 2) {
+      const [x, y] = stroke.points[0];
+      stroke.points.push([Math.min(BOARD_W, x + 2), Math.min(BOARD_H, y + 2)]);
+    }
+    try {
+      const res = await apiJson(`/api/doodle-board/boards/${state.board.id}/items`, {
+        method: 'POST',
+        body: JSON.stringify({ kind: 'stroke', author: 'user', payload: stroke }),
+      });
+      state.board = res.board;
+      updateUndoRedoButtons();
+      renderCanvas();
+    } catch (err) {
+      showToast(err.message);
+      renderCanvas();
+    }
+  }
+
   /* ── 画布指针事件 ── */
   function bindCanvasEvents() {
-    canvas.addEventListener('pointerdown', evt => {
+    const activePointers = new Map();
+
+    function beginPinch() {
+      const pts = [...activePointers.values()];
+      if (pts.length < 2) return;
+      const { distance, mid } = getPinchMetrics(pts[0], pts[1], canvasSlot.getBoundingClientRect());
+      state.pinchState = {
+        scale: state.view.scale,
+        tx: state.view.tx,
+        ty: state.view.ty,
+        startDist: distance,
+        startMid: mid,
+      };
+    }
+
+    function isPointInsideCanvas(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
+    }
+
+    canvasSlot.addEventListener('pointerdown', evt => {
       if (!state.board) return;
+      if (evt.pointerType === 'mouse' && evt.button !== 0) return;
+      if (evt.target.closest('.selection-bar, .zoom-hud')) return;
+
+      activePointers.set(evt.pointerId, { x: evt.clientX, y: evt.clientY });
+      try {
+        canvasSlot.setPointerCapture(evt.pointerId);
+      } catch {}
+
+      if (activePointers.size >= 2) {
+        state.pendingTap = null;
+        state.panState = null;
+        state.multiTouchLock = true;
+
+        if (state.drawingStroke) {
+          const stroke = state.drawingStroke;
+          const meta = state.strokeMeta;
+          state.drawingStroke = null;
+          state.strokeMeta = null;
+          if (shouldDiscardStrokeOnMultiTouch(meta, performance.now())) {
+            renderCanvas();
+          } else {
+            commitStroke(stroke);
+          }
+        }
+
+        if (state.dragState) {
+          state.dragState.item.payload.x = state.dragState.origX;
+          state.dragState.item.payload.y = state.dragState.origY;
+          state.dragState = null;
+          renderCanvas();
+        }
+
+        beginPinch();
+        return;
+      }
+
+      if (state.multiTouchLock) return;
+
+      const onCanvas = evt.target === canvas || isPointInsideCanvas(evt.clientX, evt.clientY);
       const pt = canvasPoint(evt);
 
       if (state.mode === 'draw' || state.mode === 'erase') {
+        if (!onCanvas) return;
         const isErase = state.mode === 'erase';
-        canvas.setPointerCapture(evt.pointerId);
         state.drawingStroke = {
           points: [pt],
           color: state.strokeColor,
@@ -921,73 +1052,170 @@
           closed: false,
           fill: '',
         };
+        state.strokeMeta = {
+          pointerId: evt.pointerId,
+          startedAt: performance.now(),
+          startClientX: evt.clientX,
+          startClientY: evt.clientY,
+          maxClientDist: 0,
+        };
         renderCanvas();
         return;
       }
 
       if (state.mode === 'note') {
-        openNoteModal({ pos: pt });
+        if (!onCanvas) return;
+        state.pendingTap = {
+          pointerId: evt.pointerId,
+          mode: 'note',
+          startX: evt.clientX,
+          startY: evt.clientY,
+          pt,
+        };
         return;
       }
 
       if (state.mode === 'magnet') {
-        openDrawer('drawerMagnetSection');
+        if (!onCanvas) return;
+        state.pendingTap = {
+          pointerId: evt.pointerId,
+          mode: 'magnet',
+          startX: evt.clientX,
+          startY: evt.clientY,
+        };
         return;
       }
 
       if (state.mode === 'move') {
-        const hit = hitTestItem(pt[0], pt[1]);
+        const hit = onCanvas ? hitTestItem(pt[0], pt[1]) : null;
         state.selectedItemId = hit ? hit.id : null;
         updateSelectionUI();
         renderCanvas();
         if (hit) {
-          canvas.setPointerCapture(evt.pointerId);
+          const origX = Number(hit.payload.x || pt[0]);
+          const origY = Number(hit.payload.y || pt[1]);
           state.dragState = {
+            pointerId: evt.pointerId,
             item: hit,
-            offsetX: Number(hit.payload.x || pt[0]) - pt[0],
-            offsetY: Number(hit.payload.y || pt[1]) - pt[1],
+            origX,
+            origY,
+            offsetX: origX - pt[0],
+            offsetY: origY - pt[1],
+          };
+        } else if (state.view.scale > 1.01) {
+          state.panState = {
+            pointerId: evt.pointerId,
+            startX: evt.clientX,
+            startY: evt.clientY,
+            startTx: state.view.tx,
+            startTy: state.view.ty,
           };
         }
       }
     });
 
-    canvas.addEventListener('pointermove', evt => {
-      const pt = canvasPoint(evt);
-      if (state.drawingStroke) {
+    canvasSlot.addEventListener('pointermove', evt => {
+      if (!activePointers.has(evt.pointerId)) return;
+      activePointers.set(evt.pointerId, { x: evt.clientX, y: evt.clientY });
+
+      if (activePointers.size >= 2 && state.pinchState) {
+        state.view = computePinchView(
+          state.pinchState,
+          [...activePointers.values()].slice(0, 2),
+          canvasSlot.getBoundingClientRect(),
+          getFrameBaseSize()
+        );
+        applyViewTransform();
+        return;
+      }
+
+      if (state.multiTouchLock) return;
+
+      if (state.drawingStroke && state.strokeMeta?.pointerId === evt.pointerId) {
+        const pt = canvasPoint(evt);
+        state.strokeMeta.maxClientDist = Math.max(
+          state.strokeMeta.maxClientDist,
+          Math.hypot(evt.clientX - state.strokeMeta.startClientX, evt.clientY - state.strokeMeta.startClientY)
+        );
         const pts = state.drawingStroke.points;
         const last = pts[pts.length - 1];
-        if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= 4) {
+        const minStep = strokeMinStepForScale(state.view.scale);
+        if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= minStep) {
           pts.push(pt);
           renderCanvas();
         }
-      } else if (state.dragState) {
+      } else if (state.dragState && state.dragState.pointerId === evt.pointerId) {
+        const pt = canvasPoint(evt);
         state.dragState.item.payload.x = Math.max(48, Math.min(BOARD_W - 48, pt[0] + state.dragState.offsetX));
         state.dragState.item.payload.y = Math.max(48, Math.min(BOARD_H - 48, pt[1] + state.dragState.offsetY));
         renderCanvas();
+      } else if (state.panState && state.panState.pointerId === evt.pointerId) {
+        const base = getFrameBaseSize();
+        state.view = clampView(
+          {
+            scale: state.view.scale,
+            tx: state.panState.startTx + (evt.clientX - state.panState.startX),
+            ty: state.panState.startTy + (evt.clientY - state.panState.startY),
+          },
+          {
+            slotWidth: canvasSlot.clientWidth,
+            slotHeight: canvasSlot.clientHeight,
+            frameWidth: base.width,
+            frameHeight: base.height,
+          }
+        );
+        applyViewTransform();
+      } else if (state.pendingTap && state.pendingTap.pointerId === evt.pointerId) {
+        if (Math.hypot(evt.clientX - state.pendingTap.startX, evt.clientY - state.pendingTap.startY) > 14) {
+          state.pendingTap = null;
+        }
       }
     });
 
-    async function finishPointer() {
+    async function finishPointer(evt) {
+      if (!activePointers.has(evt.pointerId)) return;
+      activePointers.delete(evt.pointerId);
+
+      if (activePointers.size >= 2) {
+        beginPinch();
+        return;
+      }
+      if (activePointers.size === 1) {
+        state.pinchState = null;
+        return;
+      }
+
+      if (state.multiTouchLock) {
+        state.multiTouchLock = false;
+        state.pinchState = null;
+        state.panState = null;
+        state.pendingTap = null;
+        return;
+      }
+
+      state.panState = null;
+
+      if (state.pendingTap) {
+        const tap = state.pendingTap;
+        state.pendingTap = null;
+        if (evt.type === 'pointerup') {
+          if (tap.mode === 'note') openNoteModal({ pos: tap.pt });
+          else if (tap.mode === 'magnet') openDrawer('drawerMagnetSection');
+        }
+      }
+
       if (state.drawingStroke) {
         const stroke = state.drawingStroke;
+        const meta = state.strokeMeta;
         state.drawingStroke = null;
-        if (stroke.points.length < 2) {
-          const [x, y] = stroke.points[0];
-          stroke.points.push([Math.min(BOARD_W, x + 2), Math.min(BOARD_H, y + 2)]);
-        }
-        try {
-          const res = await apiJson(`/api/doodle-board/boards/${state.board.id}/items`, {
-            method: 'POST',
-            body: JSON.stringify({ kind: 'stroke', author: 'user', payload: stroke }),
-          });
-          state.board = res.board;
-          updateUndoRedoButtons();
-          renderCanvas();
-        } catch (err) {
-          showToast(err.message);
+        state.strokeMeta = null;
+        if (evt.type === 'pointerup' || !shouldDiscardStrokeOnMultiTouch(meta, performance.now())) {
+          await commitStroke(stroke);
+        } else {
           renderCanvas();
         }
       }
+
       if (state.dragState) {
         const moved = state.dragState.item;
         state.dragState = null;
@@ -1005,8 +1233,20 @@
       }
     }
 
-    canvas.addEventListener('pointerup', finishPointer);
-    canvas.addEventListener('pointercancel', finishPointer);
+    canvasSlot.addEventListener('pointerup', finishPointer);
+    canvasSlot.addEventListener('pointercancel', finishPointer);
+    canvasSlot.addEventListener('lostpointercapture', finishPointer);
+
+    canvasSlot.addEventListener('wheel', evt => {
+      if (!state.board) return;
+      if (evt.target.closest('.selection-bar, .zoom-hud')) return;
+      evt.preventDefault();
+      state.view = computeWheelZoom(state.view, evt, canvasSlot.getBoundingClientRect(), getFrameBaseSize());
+      applyViewTransform();
+    }, { passive: false });
+
+    canvasSlot.addEventListener('gesturestart', evt => evt.preventDefault());
+    canvasSlot.addEventListener('gesturechange', evt => evt.preventDefault());
   }
 
   /* ── WebSocket 实时同步 ── */
@@ -1028,7 +1268,7 @@
     ws.addEventListener('message', evt => {
       try {
         const msg = JSON.parse(evt.data);
-        if (msg.type === 'doodle_board_updated' && !state.drawingStroke && !state.dragState) {
+        if (msg.type === 'doodle_board_updated' && !state.drawingStroke && !state.dragState && !state.pinchState && !state.panState) {
           refreshState({ animateNew: msg.data?.reason === 'ai_summon' });
         }
       } catch {}
@@ -1303,6 +1543,7 @@
     document.getElementById('summonAionBtn').addEventListener('click', () => summon('aion'));
     document.getElementById('summonConnorBtn').addEventListener('click', () => summon('connor'));
     document.getElementById('summonBothBtn').addEventListener('click', () => summon('both'));
+    document.getElementById('zoomResetBtn')?.addEventListener('click', resetViewport);
   }
 
   initPixelStudio();

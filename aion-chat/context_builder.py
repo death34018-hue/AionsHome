@@ -38,6 +38,12 @@ from memory import (
 # ── 工具指令正则（供调用方做后处理用，集中定义） ──
 from game_invites import GAME_COMMAND_PATTERN
 from chat_ambience import AMBIENCE_COMMAND_PATTERN
+from message_reactions import (
+    NO_REPLY_CMD_PATTERN,
+    REACTION_CMD_PATTERN,
+    attach_reactions_to_timeline,
+    format_reaction_context_note,
+)
 MUSIC_CMD_PATTERN = re.compile(r'\[MUSIC:([^\]]+)\]')
 MOMENT_CMD_PATTERN = re.compile(r'\[MOMENT:(.+?)(?:\|(true|false))?\]')
 MEMORY_CMD_PATTERN = re.compile(
@@ -79,6 +85,7 @@ _ALL_CMD_PATTERNS = [
     WECHAT_MESSAGE_PATTERN, WEB_SEARCH_CMD_PATTERN, WEB_EXTRACT_CMD_PATTERN,
     APP_COMMAND_PATTERN, MEMORY_SEARCH_CMD_PATTERN, PAT_COMMAND_PATTERN, RPS_COMMAND_PATTERN, GAME_COMMAND_PATTERN,
     AMBIENCE_COMMAND_PATTERN,
+    REACTION_CMD_PATTERN, NO_REPLY_CMD_PATTERN,
     KITCHEN_MENU_CMD_PATTERN, KITCHEN_CMD_PATTERN,
 ]
 
@@ -408,6 +415,14 @@ async def build_memory_blocks(
     health_text = await build_health_summary()
     if health_text:
         time_block += health_text
+    # 用户主动挂出的心情/状态签
+    try:
+        from user_mood_status import build_mood_status_prompt_block
+        mood_status_text = await build_mood_status_prompt_block()
+        if mood_status_text:
+            time_block += f"\n\n{mood_status_text}"
+    except Exception:
+        pass
     memory_block = ""
 
     if skip_digest:
@@ -908,6 +923,9 @@ async def fetch_merged_timeline(
     for message, card in cards:
         if card is not None:
             message["taobao_products"] = products.get(card.get("trip_id"))
+    if any(m.get("sender") in ("user", "assistant", "aion", "connor") and m.get("id") for m in results):
+        async with get_db() as db:
+            await attach_reactions_to_timeline(db, results)
     return results
 
 
@@ -1089,6 +1107,12 @@ def render_merged_timeline(
         )
         if user_images and not user_images_retained:
             content = (content + f"\n[发送了{len(user_images)}张图片]").strip()
+        if raw_sender in ("user", "assistant", "aion", "connor"):
+            reaction_note = format_reaction_context_note(
+                msg, ai_name=ai_name, connor_name=connor_name, user_name=user_name
+            )
+            if reaction_note:
+                content = (content + "\n" + reaction_note).strip()
         rps_context = [a['content'] for a in message_attachments
                        if isinstance(a, dict) and a.get('type') == 'rps_context' and a.get('content')]
         if rps_context:

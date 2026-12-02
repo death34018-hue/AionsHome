@@ -124,6 +124,7 @@ from wechat_openclaw_runtime import openclaw_weixin_runtime
 from wechat_mode_dispatcher import wechat_mode_dispatcher
 from qq_social_process import supervise as supervise_qq_social
 from routes import qq_social as qq_social_routes
+from routes import mood_status as mood_status_routes
 
 
 security_access_service = SecurityAccessService(DATA_DIR / "security_access")
@@ -426,6 +427,7 @@ app.include_router(web_card_routes.router)
 app.include_router(english_corner_routes.router)
 app.include_router(wechat_routes.router)
 app.include_router(qq_social_routes.router)
+app.include_router(mood_status_routes.router)
 app.include_router(sync_routes.router)
 app.include_router(app_supervision_routes.router)
 app.include_router(homecoming_routes.router)

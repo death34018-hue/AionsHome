@@ -64,6 +64,13 @@ test('opening the second novel moves it first and restores it on the next visit 
   assert.equal(remote.currentConvId, 'reading', 'another address opens the last story');
   assert.equal(remote.selected, 'two', 'and the last chapter');
   assert.equal(remote.planningView, false);
+  const poisonedWifi = new Map([
+    ['studio_place_reading', JSON.stringify({ book: {}, positions: {}, listen: {} })],
+    ['studio_chapter_reading', 'one'],
+  ]);
+  const healedWifi = await openPage(poisonedWifi);
+  assert.equal(healedWifi.selected, 'two', 'poisoned empty book place heals from server progress instead of falling back to old chapter');
+  assert.equal(JSON.parse(poisonedWifi.get('studio_place_reading')).book.chapter, 'two');
   ids = ['old'];
   assert.equal((await openPage()).currentConvId, 'old', 'a deleted story falls back to the first available one');
 });

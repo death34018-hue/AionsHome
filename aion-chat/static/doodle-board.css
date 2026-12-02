@@ -162,6 +162,7 @@ body[data-theme="dark"] .doodle-pill-btn {
 }
 
 .doodle-canvas-slot {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
@@ -169,6 +170,7 @@ body[data-theme="dark"] .doodle-pill-btn {
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  touch-action: none;
 }
 
 .doodle-frame {
@@ -184,6 +186,8 @@ body[data-theme="dark"] .doodle-pill-btn {
   display: flex;
   align-items: center;
   justify-content: center;
+  transform-origin: center center;
+  will-change: transform;
 }
 
 .frame-pin {
@@ -208,10 +212,43 @@ body[data-theme="dark"] .doodle-pill-btn {
   cursor: crosshair;
 }
 
+.zoom-hud {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 8;
+  background: rgba(45, 35, 28, 0.84);
+  color: #fff8ef;
+  border-radius: 999px;
+  padding: 4px 6px 4px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
+}
+
+.zoom-hud-label {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.zoom-hud-reset {
+  border: none;
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .selection-bar {
   position: absolute;
   left: 50%;
-  bottom: 16px;
+  bottom: 12px;
   transform: translateX(-50%);
   background: rgba(45, 35, 28, 0.92);
   color: #fff8ef;
@@ -222,7 +259,7 @@ body[data-theme="dark"] .doodle-pill-btn {
   gap: 6px;
   font-size: 12px;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
-  z-index: 7;
+  z-index: 8;
   white-space: nowrap;
 }
 .sel-btn {

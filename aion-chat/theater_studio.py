@@ -211,12 +211,17 @@ PLACE_LIMIT = 200
 
 
 def _newer(old, new):
-    return new if not old or new['t'] >= old.get('t', 0) else old
+    return new if not old or not isinstance(old.get('t'), (int, float)) or new['t'] >= old['t'] else old
 
 
 async def reading_progress(cid):
     doc = await load('progress_'+cid) or {}
-    return {k: doc.get(k) or {} for k in ('book', 'positions', 'listen')}
+    book = doc.get('book')
+    return {
+        'book': book if isinstance(book, dict) and isinstance(book.get('t'), (int, float)) else None,
+        'positions': doc.get('positions') or {},
+        'listen': doc.get('listen') or {},
+    }
 
 
 @router.put('/books/{cid}/progress')

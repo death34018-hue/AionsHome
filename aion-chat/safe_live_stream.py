@@ -68,8 +68,9 @@ _BRACKET_COMMAND_PREFIXES = tuple(value.upper() for value in (
     "[MONITOR", "[SCHEDULE_DEL", "[SCHEDULE_LIST", "[NEXT_CHAT", "[HEART",
     "[视频电话", "[CAM_CHECK", "[微信消息", "[拍拍抱枕", "[剧场属性", "[剧场道具",
     "[DATE_", "[APP_", "[DEVICE_", "[COME_HOME", "[LOOK_AT_ME", "[PAT:", "[PAT：",
+    "[贴表情", "[不回复",
 ))
-_FULLWIDTH_COMMAND_PREFIXES = ("【小组件", "【横幅")
+_FULLWIDTH_COMMAND_PREFIXES = ("【小组件", "【横幅", "【贴表情", "【不回复")
 _ANGLE_COMMAND_PREFIXES = ("<META", "<AUTONOMY_STATE")
 
 _LONG_FORM_BRACKET_PREFIXES = (

@@ -39,6 +39,7 @@ _ENTITY_BY_EVENT = {
     "moment_comment_deleted": "moment_comment",
     "moment_reaction": "moment_reaction",
     "moment_reaction_removed": "moment_reaction",
+    "msg_reaction_updated": "message_reaction",
     "chatroom_settings_updated": "chatroom_settings",
 }
 
@@ -60,7 +61,7 @@ def sanitize_sync_event(event: dict) -> dict:
 def _entity_id(event_type: str, data: Any) -> str:
     if not isinstance(data, dict):
         return ""
-    for key in ("id", "message_id", "comment_id", "moment_id", "room_id", "conv_id"):
+    for key in ("id", "msg_id", "message_id", "comment_id", "moment_id", "room_id", "conv_id"):
         value = data.get(key)
         if value is not None and str(value):
             return str(value)

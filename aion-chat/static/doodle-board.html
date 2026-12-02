@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>小家涂鸦板</title>
 <link rel="stylesheet" href="/static/common.css">
-<link rel="stylesheet" href="/static/doodle-board.css?v=20261129-4">
+<link rel="stylesheet" href="/static/doodle-board.css?v=20261201-1">
 <script src="/static/common.js"></script>
 </head>
 <body class="doodle-page-body">
@@ -30,14 +30,19 @@
         <div class="frame-pin frame-pin-right" aria-hidden="true"></div>
 
         <canvas id="doodleCanvas" width="900" height="1200"></canvas>
+      </div>
 
-        <div class="selection-bar hidden" id="selectionBar">
-          <span class="sel-label" id="selectionLabel">已选中</span>
-          <button type="button" class="sel-btn" id="selRotateLeftBtn" title="左转">↺</button>
-          <button type="button" class="sel-btn" id="selRotateRightBtn" title="右转">↻</button>
-          <button type="button" class="sel-btn hidden" id="selEditBtn">改字</button>
-          <button type="button" class="sel-btn danger" id="selDeleteBtn">删掉</button>
-        </div>
+      <div class="zoom-hud hidden" id="zoomHud">
+        <span class="zoom-hud-label" id="zoomPercentLabel">100%</span>
+        <button type="button" class="zoom-hud-reset" id="zoomResetBtn" title="恢复原始大小">还原</button>
+      </div>
+
+      <div class="selection-bar hidden" id="selectionBar">
+        <span class="sel-label" id="selectionLabel">已选中</span>
+        <button type="button" class="sel-btn" id="selRotateLeftBtn" title="左转">↺</button>
+        <button type="button" class="sel-btn" id="selRotateRightBtn" title="右转">↻</button>
+        <button type="button" class="sel-btn hidden" id="selEditBtn">改字</button>
+        <button type="button" class="sel-btn danger" id="selDeleteBtn">删掉</button>
       </div>
     </div>
 
@@ -278,6 +283,7 @@
 
 <div class="doodle-toast hidden" id="doodleToast"></div>
 
-<script src="/static/doodle-board.js?v=20261129-4"></script>
+<script src="/static/doodle-board-viewport.js?v=20261201-1"></script>
+<script src="/static/doodle-board.js?v=20261201-1"></script>
 </body>
 </html>

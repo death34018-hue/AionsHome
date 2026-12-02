@@ -93,6 +93,20 @@ CAPABILITY_DEFS: list[CapabilityDef] = [
     CapabilityDef("rps", "猜拳", "core", "遇到商议不决的事情时，可以通过猜拳决胜。关闭后不再向 AI 提示这项能力，已有邀请仍可继续。"),
     CapabilityDef("mini_game", "小游戏邀请", "core", "让 AI 在你无聊或时机合适时邀请你玩桌球、斗地主、德州扑克、吹牛骰子，点击聊天中的邀请按钮进入游戏。关闭后不再发起新邀请，已有按钮仍可使用。"),
     CapabilityDef("chat_ambience", "小家氛围", "core", "让 AI 根据聊天内容调整日夜模式、氛围动效和叠加颜色，也可以放撒花、烟花、流星。关闭后仍可手动调整。"),
+    CapabilityDef(
+        "message_emoji_reaction",
+        "消息贴表情",
+        "core",
+        "允许 AI 给你的最后一条消息贴一个 emoji 表情（正常回复时也可顺手贴，不影响正文）。关闭后不再注入该指令，也不执行贴表情。",
+        default_enabled=True,
+    ),
+    CapabilityDef(
+        "autonomous_no_reply",
+        "自主已读不回",
+        "core",
+        "允许 AI 根据上下文和情绪自主选择不回复文字（只贴表情或纯已读不回）。关闭后恢复默认，你说话必回。",
+        default_enabled=True,
+    ),
     CapabilityDef("memory_write", "写入记忆", "social", "注入 [MEMORY:内容]，让模型可以记录重要记忆。"),
     CapabilityDef(
         "memory_search",
@@ -629,6 +643,28 @@ async def build_capability_prompt_items(
 
     if "pat" not in excluded_capabilities and is_capability_enabled("pat"):
         abilities.append(build_pat_ability_text(user_name))
+
+    _emoji_reaction_on = (
+        "message_emoji_reaction" not in excluded_capabilities
+        and is_capability_enabled("message_emoji_reaction")
+    )
+    _no_reply_on = (
+        "autonomous_no_reply" not in excluded_capabilities
+        and is_capability_enabled("autonomous_no_reply")
+    )
+    if _emoji_reaction_on or _no_reply_on:
+        from message_reactions import (
+            build_emoji_reaction_ability_text,
+            build_no_reply_ability_text,
+        )
+        if _emoji_reaction_on:
+            abilities.append(
+                build_emoji_reaction_ability_text(user_name, allow_no_reply=_no_reply_on)
+            )
+        if _no_reply_on:
+            abilities.append(
+                build_no_reply_ability_text(user_name, allow_emoji=_emoji_reaction_on)
+            )
 
     if "mini_game" not in excluded_capabilities and is_capability_enabled("mini_game"):
         abilities.append(

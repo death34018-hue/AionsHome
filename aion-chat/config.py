@@ -265,11 +265,9 @@ ANTIGRAVITY_MODELS_PATH = DATA_DIR / "antigravity_models.json"
 # AGY 只走 ACP 线路。开关：只展示列出的官方 slug，修改后重启服务器、刷新页面。
 # antigravity_models.json 是自动生成的缓存，不要在那里修改开关。
 ANTIGRAVITY_ACP_ENABLED_MODELS = (
-    "gemini-4-neon-low", "gemini-4-neon-high",
-    "gemini-4-carbon-low",
+    "gemini-4-neon-low", "gemini-4-neon-high","gemini-4-carbon-low",
     "gemini-4-hydrogen-low", "gemini-4-hydrogen-high",
-    "gemini-4-argon-low", "gemini-4-argon-medium", "gemini-4-argon-high",
-    "gemini-3.8-flash-high", "claude-opus-5-5-medium",
+    "claude-opus-5-5-medium","claude-sonnet-5-5-medium",
 )
 ANTIGRAVITY_CATALOG_MODELS = set(ANTIGRAVITY_ACP_ENABLED_MODELS)
 
