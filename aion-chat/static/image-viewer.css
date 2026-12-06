@@ -33,5 +33,6 @@
 .aion-viewer-prev { left:10px; }
 .aion-viewer-next { right:10px; }
 .aion-viewer-error { position:absolute; pointer-events:none; color:#ddd; padding:24px; text-align:center; }
+.aion-viewer-loading { position:absolute; top:max(62px,calc(env(safe-area-inset-top) + 48px)); left:50%; transform:translateX(-50%); pointer-events:none; padding:5px 12px; border-radius:999px; background:#14161cd1; border:1px solid #ffffff26; color:#f2f4f8; font-size:12px; white-space:nowrap; z-index:2; }
 .aion-image-viewer.controls-hidden .aion-viewer-controls { visibility:hidden; }
 @media (prefers-reduced-motion:no-preference) { .chat-image-toggle { transition:background .15s; } }

@@ -69,6 +69,45 @@ class SystemLogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry["response_text"], "收到。[伙伴私聊：接着聊]")
         self.assertEqual(entry["reasoning_content"], "这轮带了三条历史。")
 
+    async def test_acp_log_places_core_identity_at_top_of_system_prompt_without_duplicating_user(self):
+        import antigravity_acp
+        import antigravity_cli
+        from test_antigravity_cli import FakeProcess
+
+        process = FakeProcess([
+            {"id": 1, "result": {"protocolVersion": 1}},
+            {"id": 2, "result": {"sessionId": "s", "configOptions": [
+                {"id": "model", "currentValue": "test"}, {"id": "thought_level", "currentValue": "high"}]}},
+            {"method": "session/update", "params": {"sessionId": "s", "update": {
+                "sessionUpdate": "available_commands_update", "availableCommands": []}}},
+            {"method": "session/update", "params": {"sessionId": "s", "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "在的"}}}},
+            {"id": 3, "result": {"stopReason": "end_turn"}},
+        ])
+        timeline = [
+            {"role": "user", "content": "[系统设定 - Connor人设]\n[核心身份]\n你是Connor。\n\n[关系锚点]\n和用户住在一起。"},
+            {"role": "assistant", "content": "收到，我会自然融入对话。"},
+            {"role": "user", "content": "晚上好"},
+        ]
+        workspace = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        prepare = antigravity_cli.prepare_chat_workspace
+        with patch.object(antigravity_cli, "find_binary", return_value="agy.exe"), \
+                patch.object(antigravity_cli, "require_chat_permissions"), \
+                patch.object(antigravity_cli, "prepare_chat_workspace",
+                             lambda vision=False, system_identity="": prepare(
+                                 workspace, vision=vision, system_identity=system_identity
+                             )), \
+                patch.object(antigravity_acp.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)), \
+                patch.object(antigravity_acp, "terminate_process_tree", new=AsyncMock()):
+            async for _ in ai_providers.call_antigravity_acp(timeline, "test-high"):
+                pass
+        entry, = system_logs.list_logs()
+        system, = [m["content"] for m in entry["prompt_messages"] if m["role"] == "system"]
+        user, = [m["content"] for m in entry["prompt_messages"] if m["role"] == "user"]
+        self.assertTrue(system.startswith("# System Prompt\n\n你是Connor。"))
+        self.assertNotIn("[核心身份]", user)
+        self.assertIn("[关系锚点]\n和用户住在一起。", user)
+
     async def test_background_provider_call_records_prompt_and_usage(self):
         async def respond(request):
             return httpx.Response(200, text='data: ' + json.dumps({

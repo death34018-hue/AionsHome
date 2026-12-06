@@ -20,7 +20,7 @@ from ai_providers import (
     _messages_have_images, _sentinel_describe_images,
 )
 from chatroom import (
-    load_chatroom_config, send_to_connor, stream_connor_cli,
+    load_chatroom_config, resolve_aion_model_with_pool, send_to_connor, stream_connor_cli,
     _read_connor_persona, recall_chatroom_memories,
 )
 from context_builder import strip_tool_commands
@@ -387,16 +387,23 @@ async def _ai_reply_to_moment(who: str, moment_id: str, target_comment_id: str =
 
     # 调用 AI
     full_text = ""
+    used_model_key = ""
+    need_vision = _messages_have_images(messages)
     try:
         if who == "aion":
-            # 取用户最近私聊会话选用的模型
+            # 取用户最近私聊会话选用的模型作为回退，开启随机池时优先从池中抽取
             async with get_db() as _mdb:
                 _mdb.row_factory = aiosqlite.Row
                 _cur = await _mdb.execute(
                     "SELECT model FROM conversations ORDER BY updated_at DESC LIMIT 1"
                 )
                 _row = await _cur.fetchone()
-            _model = resolve_model_key(_row["model"] if _row else DEFAULT_MODEL)
+            _model, _ = resolve_aion_model_with_pool(
+                _row["model"] if _row else DEFAULT_MODEL,
+                allow_random=True,
+                require_vision=need_vision,
+            )
+            used_model_key = _model
             _temp = SETTINGS.get("temperature")
             model_messages = await _prepare_moment_messages_for_model(messages, _model)
             async for chunk in stream_ai(model_messages, _model, temperature=_temp):
@@ -409,8 +416,14 @@ async def _ai_reply_to_moment(who: str, moment_id: str, target_comment_id: str =
             if result and result != "__CONNOR_STILL_PROCESSING__":
                 full_text = result
             else:
+                from routes.chatroom import _resolve_connor_chat_model
                 cfg = load_chatroom_config()
-                _connor_key = (cfg.get("connor_model") or "Codex").strip() or "Codex"
+                _connor_key, _ = _resolve_connor_chat_model(
+                    cfg.get("connor_model"),
+                    allow_random=True,
+                    require_vision=need_vision,
+                )
+                used_model_key = _connor_key
                 model_messages = await _prepare_moment_messages_for_model(messages, _connor_key)
                 if _connor_key == "Codex":
                     async for chunk in stream_connor_cli(messages=model_messages):
@@ -455,7 +468,7 @@ async def _ai_reply_to_moment(who: str, moment_id: str, target_comment_id: str =
     if send_chat_message:
         try:
             from autonomy import _save_private_message
-            await _save_private_message(who, chat_message)
+            await _save_private_message(who, chat_message, model_key=used_model_key)
         except Exception as e:
             print(f"[moments] 朋友圈聊天续话发送失败 ({who}): {e}")
 

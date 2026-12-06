@@ -24,6 +24,23 @@ PROFILE_SOURCE = Path(__file__).parent / 'prompts' / 'antigravity_companion.md'
 VISION_PROFILE_SOURCE = PROFILE_SOURCE.with_name('antigravity_companion_vision.md')
 CLI_SETTINGS = Path.home() / '.gemini' / 'antigravity-cli' / 'settings.json'
 CHAT_DENIALS = ('write_file(*)', 'command(*)', 'unsandboxed(*)', 'mcp(*)', 'execute_url(*)')
+MAX_SYSTEM_IDENTITY_CHARS = 1200
+MAX_FALLBACK_PERSONA_CHARS = 400
+_FAKE_ACK_PREFIXES = (
+    '收到，我会',
+    '好的，需要时我会',
+    '好的，我会',
+    '明白了，我会',
+    '收到，我会自然',
+    '收到，我会按照',
+)
+_PERSONA_HEADER_RE = re.compile(
+    r'^(?:\[系统设定\s*-\s*(?:[^\]]*人设|你的角色设定)\]|\[(?:你的角色设定|你的人设|[^\]]+的人设)\])\s*\n'
+)
+_IDENTITY_CORE_RE = re.compile(
+    r'(?:^|\n)\[核心身份\]\s*\n(?P<body>.*?)(?=\n\[[^\]\n]{1,32}\]\s*(?:\n|$)|\Z)',
+    re.DOTALL,
+)
 _requests = asyncio.Semaphore(1)
 _catalog_lock = asyncio.Lock()
 CATALOG_TTL = 6 * 3600
@@ -69,7 +86,124 @@ def find_binary():
     return str(candidate) if candidate and candidate.is_file() else None
 
 
-def prepare_chat_workspace(workspace=CHAT_WORKSPACE, *, vision=False):
+def _trim_identity(text: str, limit: int) -> str:
+    text = text.replace('\r\n', '\n').strip()
+    text = re.sub(r'^#\s*System Prompt\s*\n+', '', text, flags=re.IGNORECASE).strip()
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    min_cut = int(limit * 0.6)
+    best = -1
+    for sep in ('\n', '。', '！', '？', '.', '!', '?'):
+        pos = head.rfind(sep)
+        if pos >= min_cut:
+            cut = pos if sep == '\n' else pos + 1
+            if cut > best:
+                best = cut
+    if best > min_cut:
+        return head[:best].rstrip()
+    return head.rstrip()
+
+
+def extract_persona_identity_core(messages) -> tuple[str, list[dict]]:
+    """Extract the active AI's core identity from leading persona setup messages."""
+    if not messages:
+        return '', []
+    prefix_indices = []
+    i = 0
+    while i < len(messages):
+        m = messages[i]
+        if not isinstance(m, dict):
+            break
+        role = m.get('role')
+        if role == 'system':
+            prefix_indices.append((i, False))
+            i += 1
+        elif role == 'user' and isinstance(m.get('content'), str):
+            nxt = messages[i + 1] if i + 1 < len(messages) else None
+            if (
+                isinstance(nxt, dict)
+                and nxt.get('role') in ('assistant', 'model')
+                and isinstance(nxt.get('content'), str)
+                and nxt['content'].strip().startswith(_FAKE_ACK_PREFIXES)
+            ):
+                prefix_indices.append((i, True))
+                i += 2
+            elif _PERSONA_HEADER_RE.match(m['content'].lstrip()):
+                prefix_indices.append((i, False))
+                i += 1
+            else:
+                break
+        else:
+            break
+
+    for idx, has_fake_ack in prefix_indices:
+        content = messages[idx].get('content')
+        if not isinstance(content, str):
+            continue
+        normalized = content.replace('\r\n', '\n')
+        match = _IDENTITY_CORE_RE.search(normalized)
+        if not match:
+            continue
+        raw_body = re.sub(
+            r'^#\s*System Prompt\s*\n+', '', match.group('body').strip(), flags=re.IGNORECASE
+        ).strip()
+        if not raw_body:
+            continue
+        if len(raw_body) <= MAX_SYSTEM_IDENTITY_CHARS:
+            prefix_part = normalized[:match.start()]
+            suffix_part = normalized[match.end():]
+            joiner = '\n' if (match.start() > 0 and suffix_part) else ''
+            remaining = re.sub(r'\n{3,}', '\n\n', prefix_part + joiner + suffix_part).strip()
+            is_empty_or_bare = (not remaining) or bool(_PERSONA_HEADER_RE.fullmatch(remaining + '\n'))
+            updated = list(messages)
+            if is_empty_or_bare:
+                if has_fake_ack:
+                    updated[idx] = {**messages[idx], 'content': ''}
+                else:
+                    del updated[idx]
+            else:
+                updated[idx] = {**messages[idx], 'content': remaining}
+            return _trim_identity(raw_body, MAX_SYSTEM_IDENTITY_CHARS), updated
+        return _trim_identity(raw_body, MAX_SYSTEM_IDENTITY_CHARS), list(messages)
+
+    for idx, _ in prefix_indices:
+        content = messages[idx].get('content')
+        if not isinstance(content, str):
+            continue
+        stripped = content.replace('\r\n', '\n').lstrip()
+        header_match = _PERSONA_HEADER_RE.match(stripped)
+        if not header_match:
+            continue
+        body = stripped[header_match.end():].strip()
+        if not body:
+            continue
+        first_para = next((p.strip() for p in re.split(r'\n\s*\n', body) if p.strip()), '')
+        identity = _trim_identity(first_para, MAX_FALLBACK_PERSONA_CHARS)
+        if identity:
+            return identity, list(messages)
+
+    return '', list(messages)
+
+
+def _render_companion_profile(text: str, *, vision: bool, system_identity: str = '') -> str:
+    text = text.replace('\r\n', '\n')
+    identity = _trim_identity(system_identity, MAX_SYSTEM_IDENTITY_CHARS) if system_identity else ''
+    if not identity:
+        return text
+    marker = '# System Prompt'
+    idx = text.find(marker)
+    if idx == -1:
+        return text
+    rule = (
+        '请严格按上述身份与上下文中的关系、记忆、近期消息自然回复。若列出了本地附件路径，回答前只用 read_file（旧版 CLI 为 view_file）读取这些列出的路径，已内嵌在消息中的附件无需再读；听取原始音频的语气与环境声，转写文字仅作参考。需要时直接按提供的文本协议输出，由应用侧执行并返回结果；直接以角色身份回应，不要提及内部路径、文件链接、工具调用或多余确认语。'
+        if vision
+        else '请严格按上述身份与上下文中的关系、记忆、近期消息自然回复。需要时直接按提供的文本协议输出，由应用侧执行并返回结果；直接以角色身份回应，不要附加确认语、状态汇报或多余规划。'
+    )
+    return f'{text[:idx]}# System Prompt\n\n{identity}\n\n{rule}'
+
+
+def prepare_chat_workspace(workspace=CHAT_WORKSPACE, *, vision=False, system_identity=''):
     workspace = Path(workspace)
     source = VISION_PROFILE_SOURCE if vision else PROFILE_SOURCE
     agent = VISION_AGENT_NAME if vision else AGENT_NAME
@@ -77,10 +211,12 @@ def prepare_chat_workspace(workspace=CHAT_WORKSPACE, *, vision=False):
     if vision:
         hook_source = (workspace / '.agents/hooks.json').resolve().as_posix().replace("'", "''")
         text = text.replace('hooks: [home-image-reader]', "hooks: ['" + hook_source + "']")
+    text = _render_companion_profile(text, vision=vision, system_identity=system_identity)
     target = workspace / '.agents' / 'agents' / f'{agent}.md'
     target.parent.mkdir(parents=True, exist_ok=True)
-    if not target.is_file() or target.read_text(encoding='utf-8') != text:
-        target.write_text(text, encoding='utf-8')
+    existing = target.read_text(encoding='utf-8').replace('\r\n', '\n') if target.is_file() else None
+    if existing != text:
+        target.write_text(text, encoding='utf-8', newline='\n')
     if vision:
         hook_path = workspace / '.agents' / 'hooks.json'
         command_parts = [sys.executable, str(Path(__file__).with_name('antigravity_image_hook.py').resolve()),
@@ -248,7 +384,7 @@ def _stage_image(source, target):
     return target
 
 
-async def stream_chat(binary, prompt, model, workspace=CHAT_WORKSPACE, timeout='10m', *, image_paths=(), audio_paths=()):
+async def stream_chat(binary, prompt, model, workspace=CHAT_WORKSPACE, timeout='10m', *, image_paths=(), audio_paths=(), system_identity=''):
     """Stage attachments in the sole read-allowed directory for this turn."""
     from config import antigravity_model_supports_audio
 
@@ -256,7 +392,10 @@ async def stream_chat(binary, prompt, model, workspace=CHAT_WORKSPACE, timeout='
     workspace = Path(workspace)
     images_directory = workspace / 'images'
     require_chat_permissions()
-    prepare_chat_workspace(workspace, vision=bool(image_paths or audio_paths))
+    if system_identity:
+        prepare_chat_workspace(workspace, vision=bool(image_paths or audio_paths), system_identity=system_identity)
+    else:
+        prepare_chat_workspace(workspace, vision=bool(image_paths or audio_paths))
     if not image_paths and not audio_paths:
         async for event in _stream_chat(binary, prompt, model, workspace, timeout):
             yield event

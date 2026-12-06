@@ -1565,7 +1565,8 @@ async def _chatroom_cam_check(
         ai_msg_id=reply_msg_id,
     )
     full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(full_text), model_key)
-    await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model)
+    saved_model_key = _resolve_connor_model(model_key) if sender == "connor" else model_key
+    await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model, model_key=saved_model_key)
     print(f"[CHATROOM_CAM_CHECK] {sender} 查看监控完成, room={room_id}")
 
 
@@ -1635,7 +1636,8 @@ async def _chatroom_activity_check(room_id: str, sender: str, model_key: str, n:
         ai_msg_id=reply_msg_id,
     )
     full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(full_text), model_key)
-    await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model)
+    saved_model_key = _resolve_connor_model(model_key) if sender == "connor" else model_key
+    await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model, model_key=saved_model_key)
     print(f"[CHATROOM_ACTIVITY] {sender} 查看动态完成, room={room_id}, n={n}")
 
 
@@ -1753,7 +1755,8 @@ async def _chatroom_poi_check(room_id: str, sender: str, model_key: str, categor
         ai_msg_id=reply_msg_id,
     )
     full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(full_text), model_key)
-    await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model)
+    saved_model_key = _resolve_connor_model(model_key) if sender == "connor" else model_key
+    await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model, model_key=saved_model_key)
     searched_cats = "、".join(c.strip() for c in categories)
     print(f"[CHATROOM_POI] {sender} 搜索完成, room={room_id}, categories={searched_cats}")
 
@@ -1843,7 +1846,8 @@ async def _chatroom_web_search(room_id: str, sender: str, model_key: str, payloa
     full_text = _normalize_cli_bubble_breaks(_visible_chatroom_text(clean_web_command_text(full_text)), model_key)
     if not full_text.strip():
         return
-    await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model)
+    saved_model_key = _resolve_connor_model(model_key) if sender == "connor" else model_key
+    await _save_msg(room_id, sender, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model, model_key=saved_model_key)
     print(f"[CHATROOM_WEB_SEARCH] {sender} 搜索完成, room={room_id}, searches={len(searches)}, extracts={len(extracts)}")
 
 
@@ -1951,8 +1955,9 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
         full_text = _rewrite_connor_paths(full_text)
     if not full_text.strip():
         return
+    saved_model_key = _resolve_connor_model(model_key) if actor == "connor" else model_key
     await _save_msg(
-        room_id, actor, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model
+        room_id, actor, full_text, msg_id=reply_msg_id, auto_tts=tts_from_model, model_key=saved_model_key
     )
     print(
         f"[CHATROOM_MEMORY_SEARCH] {actor} 搜索完成, room={room_id}, "
@@ -2244,17 +2249,37 @@ def _resolve_connor_model(model_key: str | None = None) -> str:
     return "Codex"
 
 
-def _resolve_aion_chat_model(model_key: str | None = None, *, allow_random: bool = True) -> tuple[str, bool]:
+def _resolve_aion_chat_model(
+    model_key: str | None = None,
+    *,
+    allow_random: bool = True,
+    require_vision: bool = False,
+) -> tuple[str, bool]:
     if allow_random:
-        picked = pick_random_model_from_pool("aion", load_chatroom_config(), available_models=MODELS)
+        picked = pick_random_model_from_pool(
+            "aion",
+            load_chatroom_config(),
+            available_models=MODELS,
+            require_vision=require_vision,
+        )
         if picked:
             return picked, True
     return _resolve_aion_model(model_key), False
 
 
-def _resolve_connor_chat_model(model_key: str | None = None, *, allow_random: bool = True) -> tuple[str, bool]:
+def _resolve_connor_chat_model(
+    model_key: str | None = None,
+    *,
+    allow_random: bool = True,
+    require_vision: bool = False,
+) -> tuple[str, bool]:
     if allow_random:
-        picked = pick_random_model_from_pool("connor", load_chatroom_config(), available_models=MODELS)
+        picked = pick_random_model_from_pool(
+            "connor",
+            load_chatroom_config(),
+            available_models=MODELS,
+            require_vision=require_vision,
+        )
         if picked:
             return _resolve_connor_model(picked), True
     return _resolve_connor_model(model_key), False

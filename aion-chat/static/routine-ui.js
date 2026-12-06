@@ -114,9 +114,11 @@
     }).join('');
   }
 
-  function mount(root, { api, toast = () => {} }) {
+  function mount(root, { api, toast = () => {}, storage = null }) {
     const doc = root.ownerDocument;
     const find = id => root.querySelector('#' + id);
+    const SNAPSHOT_KEY = 'aion_snapshot_routine_v1';
+    const dateCache = new Map();
     const state = { date: dateKey(new Date()), weekly: false, data: null, requestId: 0, positionCurrent: true };
     const editor = find('routineEditor');
     const form = find('routineForm');
@@ -130,6 +132,45 @@
     let reminderEvent = null;
     let sharingBusy = false;
     let editing = null;
+    let lastMutationAt = 0;
+
+    function markLocalMutation() {
+      lastMutationAt = Date.now();
+    }
+
+    function loadPersistedCache() {
+      if (!storage?.get) return;
+      try {
+        const raw = storage.get(SNAPSHOT_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        const dates = parsed?.dates;
+        if (!dates || typeof dates !== 'object') return;
+        for (const [key, value] of Object.entries(dates)) {
+          if (value && Array.isArray(value.items)) dateCache.set(key, value);
+        }
+      } catch (_) {}
+    }
+
+    function persistCache() {
+      if (!storage?.put) return;
+      try {
+        while (dateCache.size > 7) {
+          const oldest = dateCache.keys().next().value;
+          if (oldest === state.date) break;
+          dateCache.delete(oldest);
+        }
+        const dates = {};
+        for (const [key, value] of dateCache.entries()) dates[key] = value;
+        storage.put(SNAPSHOT_KEY, JSON.stringify({ dates }));
+      } catch (_) {}
+    }
+
+    function cacheDateData(date, data) {
+      dateCache.delete(date);
+      dateCache.set(date, data);
+      persistCache();
+    }
 
     function dayText() {
       return `${Number(state.date.slice(5, 7))}月${Number(state.date.slice(8))}日`;
@@ -211,24 +252,28 @@
       positionCurrent();
     }
 
-    async function reload() {
+    async function reload({ silent = false } = {}) {
       const requestId = ++state.requestId;
       const date = state.date;
       find('routineError').hidden = true;
       find('routineError').parentElement.hidden = true;
       find('routineRetry').hidden = true;
       root.setAttribute('aria-busy', 'true');
-      list.innerHTML = '<div class="routine-empty">正在读取安排…</div>';
-      list.dataset.empty = 'true';
+      if (!state.data && !silent) {
+        list.innerHTML = '<div class="routine-empty">正在读取安排…</div>';
+        list.dataset.empty = 'true';
+      }
       try {
         const data = await api('GET', `/api/routines/timeline?date=${date}`);
         if (requestId !== state.requestId) return;
         state.data = data;
+        cacheDateData(date, data);
         renderList();
       } catch (error) {
         if (requestId !== state.requestId) return;
-        state.data = null;
-        list.innerHTML = '<div class="routine-empty">暂时无法读取安排</div>';
+        if (!state.data) {
+          list.innerHTML = '<div class="routine-empty">暂时无法读取安排</div>';
+        }
         showError(find('routineError'), error);
         renderChrome();
       } finally {
@@ -238,10 +283,16 @@
 
     function selectDate(date) {
       state.date = date;
-      state.data = null;
       state.positionCurrent = true;
-      renderChrome();
-      reload();
+      const cached = dateCache.get(date) || null;
+      state.data = cached;
+      if (cached) {
+        renderList();
+        reload({ silent: true });
+      } else {
+        renderChrome();
+        reload();
+      }
     }
 
     function updateScopeLabel() {
@@ -300,9 +351,10 @@
       setBusy(reminderForm, true);
       try {
         await api(id ? 'PUT' : 'POST', '/api/schedules' + (id ? '/' + encodeURIComponent(id) : ''), body);
+        markLocalMutation();
         reminderEditor.close();
-        await reload();
         toast('已保存日程');
+        reload({ silent: true });
       } catch(error) { showError(find('routineScheduleError'),error); }
       finally { setBusy(reminderForm,false); }
     }
@@ -310,14 +362,32 @@
     async function cancelReminder() {
       const id = reminderForm.elements.record.value;
       if (!id || !doc.defaultView.confirm('取消这条提醒或记录？')) return;
-      setBusy(reminderForm, true);
+      const previousData = state.data ? JSON.parse(JSON.stringify(state.data)) : null;
+      if (state.data) {
+        state.data.items = state.data.items
+          .filter(row => !(row.kind === 'schedule' && row.schedule_id === id && (row.schedule_records?.length || 0) <= 1))
+          .map(row => ({
+            ...row,
+            reminders: (row.reminders || []).filter(r => r.id !== id),
+            schedule_records: (row.schedule_records || []).filter(r => r.id !== id),
+          }));
+        cacheDateData(state.date, state.data);
+        renderList();
+      }
+      reminderEditor.close();
+      toast('已取消这条提醒');
       try {
         await api('DELETE','/api/schedules/'+encodeURIComponent(id));
-        reminderEditor.close();
-        await reload();
-        toast('已取消这条提醒');
-      } catch(error) { showError(find('routineScheduleError'),error); }
-      finally { setBusy(reminderForm,false); }
+        markLocalMutation();
+        reload({ silent: true });
+      } catch(error) {
+        if (previousData) {
+          state.data = previousData;
+          cacheDateData(state.date, previousData);
+          renderList();
+        }
+        toast(errorText(error));
+      }
     }
 
     async function save(event) {
@@ -335,9 +405,15 @@
       setBusy(form, true);
       try {
         await api(id ? 'PUT' : 'POST', '/api/routines/items' + (id ? '/' + encodeURIComponent(id) : ''), body);
+        markLocalMutation();
+        if (body.scope === 'weekly') {
+          for (const key of [...dateCache.keys()]) {
+            if (key !== state.date) dateCache.delete(key);
+          }
+        }
         editor.close();
-        await reload();
         toast(body.scope === 'weekly' ? `已保存每周${DAYS[weekday()]}的安排` : '已保存当天调整');
+        reload({ silent: true });
       } catch (error) {
         showError(find('routineFormError'), error);
       } finally {
@@ -348,16 +424,32 @@
     async function removeItem() {
       const scope = form.elements.scope.value;
       if (!editing || !doc.defaultView.confirm(`确定删除${scope === 'weekly' ? '每周' + DAYS[weekday()] : dayText()}的“${editing.content}”？`)) return;
-      setBusy(form, true);
+      const deletedId = editing.id;
+      const previousData = state.data ? JSON.parse(JSON.stringify(state.data)) : null;
+      if (state.data) {
+        state.data.items = state.data.items.filter(row => row.id !== deletedId);
+        if (scope === 'weekly' && Array.isArray(state.data.weekly_items)) {
+          state.data.weekly_items = state.data.weekly_items.filter(row => row.id !== deletedId);
+          for (const key of [...dateCache.keys()]) {
+            if (key !== state.date) dateCache.delete(key);
+          }
+        }
+        cacheDateData(state.date, state.data);
+        renderList();
+      }
+      editor.close();
+      toast('已删除安排');
       try {
-        await api('DELETE', `/api/routines/items/${encodeURIComponent(editing.id)}?date=${state.date}&scope=${scope}`);
-        editor.close();
-        await reload();
-        toast('已删除安排');
+        await api('DELETE', `/api/routines/items/${encodeURIComponent(deletedId)}?date=${state.date}&scope=${scope}`);
+        markLocalMutation();
+        reload({ silent: true });
       } catch (error) {
-        showError(find('routineFormError'), error);
-      } finally {
-        setBusy(form, false);
+        if (previousData) {
+          state.data = previousData;
+          cacheDateData(state.date, previousData);
+          renderList();
+        }
+        toast(errorText(error));
       }
     }
 
@@ -376,9 +468,11 @@
       setBusy(copyForm, true);
       try {
         await api('POST', '/api/routines/copy', { source_weekday: weekday(), target_weekdays: targets });
+        markLocalMutation();
+        dateCache.clear();
         copyDialog.close();
         toast('已复制，每个星期仍可单独修改');
-        await reload();
+        reload({ silent: true });
       } catch (error) {
         showError(find('routineCopyError'), error);
       } finally {
@@ -474,8 +568,20 @@
       if (!root.isConnected) { clearInterval(timer); return; }
       refreshClock();
     }, 30000);
-    renderChrome();
-    return { reload, onVisible() { refreshClock(); positionCurrent(); } };
+    if (typeof timer?.unref === 'function') timer.unref();
+    loadPersistedCache();
+    if (dateCache.has(state.date)) {
+      state.data = dateCache.get(state.date);
+      renderList();
+    } else {
+      renderChrome();
+    }
+    return {
+      reload,
+      hasCachedDate: () => dateCache.has(state.date),
+      isRecentLocalMutation: (windowMs = 1500) => Date.now() - lastMutationAt < windowMs,
+      onVisible() { refreshClock(); positionCurrent(); },
+    };
   }
 
   return { mount, weekDates, shiftDate, activeItemId, renderRows };

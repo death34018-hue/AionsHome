@@ -8,20 +8,25 @@ import re
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response, FileResponse
-from pydantic import BaseModel, Field
-from typing import Any, Dict, Optional, Literal
+from pydantic import BaseModel, Field, AfterValidator
+from typing import Annotated, Any, Dict, Optional, Literal
 
 import httpx
 
 from config import SETTINGS, save_settings, get_key, get_sentinel_config, load_worldbook, save_worldbook, load_chat_status, TTS_CACHE_DIR, TTS_CACHE_MAX_BYTES, THEATER_TTS_CACHE_DIR, normalize_custom_model_routes, normalize_model_transport_modes, normalize_sentinel_route, refresh_custom_models, iter_visible_models, resolve_model_transport_mode, model_supports_safe_live
 from tts import cleanup_tts_cache_dir, _request_tts_audio, EDGE_VOICES, MINIMAX_TTS_MODELS, MINIMAX_VOICE_PREFIX
-from config import EXPRESSIVE_VOICE_DIR
+from config import EXPRESSIVE_VOICE_DIR, validate_flowai_model
 from ws import manager
 import elevenlabs_tts
 import antigravity_cli
 from config import ANTIGRAVITY_MODELS, replace_antigravity_models
-from config import GROK_MODEL_EFFORTS, normalize_grok_reasoning_efforts, resolve_grok_reasoning_effort
 from asr import ASR_FIELDS, normalize_asr_settings
+from image_gen import (
+    get_image_gen_presets,
+    normalize_image_gen_presets,
+    resolve_openai_image_preset,
+    validate_image_gen_base_url,
+)
 
 router = APIRouter()
 
@@ -93,11 +98,13 @@ class SettingsUpdate(BaseModel):
     embedding_base_url: Optional[str] = None
     embedding_api_key: Optional[str] = None
     embedding_model: Optional[str] = None
-    image_gen_provider: Optional[Literal['existing', 'codex', 'flowai', 'grok']] = None
-    flowai_image_model: Optional[Literal['gpt_image2_5_flare', 'seedream_5_0_flash', 'grok_imagine_image_2_0']] = None
+    image_gen_provider: Optional[Literal['existing', 'codex', 'flowai', 'gemini']] = None
+    flowai_image_model: Optional[Annotated[str, AfterValidator(validate_flowai_model)]] = None
     image_gen_base_url: Optional[str] = None
     image_gen_api_key: Optional[str] = None
     image_gen_model: Optional[str] = None
+    image_gen_api_presets: Optional[list[Dict[str, Any]]] = None
+    image_gen_active_preset_id: Optional[str] = None
     luckin_mcp_enabled: Optional[bool] = None
     luckin_mcp_token: Optional[str] = None
     luckin_default_longitude: Optional[str] = None
@@ -105,7 +112,6 @@ class SettingsUpdate(BaseModel):
     luckin_default_shop_keyword: Optional[str] = None
     custom_model_routes: Optional[list[Dict[str, Any]]] = None
     model_transport_modes: Optional[Dict[str, str]] = None
-    grok_reasoning_efforts: Optional[Dict[str, str]] = None
 
 class HomeLayoutUpdate(BaseModel):
     version: Optional[int] = 2
@@ -149,6 +155,8 @@ async def get_settings():
         _user_name, minimax_aion_name, minimax_connor_name = get_chatroom_names()
     except Exception:
         minimax_aion_name, minimax_connor_name = "AI", "第二AI"
+    image_presets = get_image_gen_presets()
+    active_image_preset = resolve_openai_image_preset()
     return {
         "gemini_key": SETTINGS.get("gemini_key", ""),
         **{field: SETTINGS.get(field, "openai" if field == "asr_provider" else "") for field in ASR_FIELDS},
@@ -176,9 +184,11 @@ async def get_settings():
         "embedding_model": SETTINGS.get("embedding_model", ""),
         "image_gen_provider": SETTINGS.get("image_gen_provider", "existing"),
         "flowai_image_model": SETTINGS.get("flowai_image_model", "gpt_image2_5_flare"),
-        "image_gen_base_url": SETTINGS.get("image_gen_base_url", ""),
-        "image_gen_api_key": SETTINGS.get("image_gen_api_key", ""),
-        "image_gen_model": SETTINGS.get("image_gen_model", ""),
+        "image_gen_base_url": active_image_preset["base_url"] if active_image_preset else SETTINGS.get("image_gen_base_url", ""),
+        "image_gen_api_key": active_image_preset["api_key"] if active_image_preset else SETTINGS.get("image_gen_api_key", ""),
+        "image_gen_model": active_image_preset["model"] if active_image_preset else SETTINGS.get("image_gen_model", ""),
+        "image_gen_api_presets": image_presets,
+        "image_gen_active_preset_id": active_image_preset["id"] if active_image_preset else "",
         "luckin_mcp_enabled": SETTINGS.get("luckin_mcp_enabled", False),
         "luckin_mcp_token": SETTINGS.get("luckin_mcp_token", ""),
         "luckin_default_longitude": SETTINGS.get("luckin_default_longitude", ""),
@@ -186,11 +196,6 @@ async def get_settings():
         "luckin_default_shop_keyword": SETTINGS.get("luckin_default_shop_keyword", ""),
         "custom_model_routes": normalize_custom_model_routes(SETTINGS.get("custom_model_routes")),
         "model_transport_modes": normalize_model_transport_modes(SETTINGS.get("model_transport_modes")),
-        "grok_models": [
-            {"model": cfg["model"], "name": key, "efforts": GROK_MODEL_EFFORTS[cfg["model"]],
-             "reasoning_effort": resolve_grok_reasoning_effort(cfg["model"])}
-            for key, cfg in iter_visible_models() if cfg["provider"] == "grok_cli"
-        ],
         "gemini_key_masked": mask(SETTINGS.get("gemini_key", "")),
         "siliconflow_key_masked": mask(SETTINGS.get("siliconflow_key", "")),
         "minimax_tts_key_masked": mask(SETTINGS.get("minimax_tts_key", "")),
@@ -201,6 +206,17 @@ async def get_settings():
         "sentinel_api_key_masked": mask(SETTINGS.get("sentinel_api_key", "")),
         "embedding_api_key_masked": mask(SETTINGS.get("embedding_api_key", "")),
     }
+
+def _sync_legacy_image_fields(preset: Optional[Dict[str, Any]]):
+    if preset:
+        SETTINGS["image_gen_base_url"] = preset["base_url"]
+        SETTINGS["image_gen_api_key"] = preset["api_key"]
+        SETTINGS["image_gen_model"] = preset["model"]
+    else:
+        SETTINGS["image_gen_base_url"] = ""
+        SETTINGS["image_gen_api_key"] = ""
+        SETTINGS["image_gen_model"] = ""
+
 
 @router.put("/api/settings")
 async def update_settings(body: SettingsUpdate):
@@ -213,7 +229,48 @@ async def update_settings(body: SettingsUpdate):
             raise HTTPException(status_code=400, detail=str(error))
     image_fields = ("image_gen_base_url", "image_gen_api_key", "image_gen_model")
     image_config = {}
-    if any(getattr(body, key) is not None for key in image_fields):
+    pending_presets: Optional[list[Dict[str, Any]]] = None
+    pending_active_preset: Optional[Dict[str, Any]] = None
+    pending_active_id: Optional[str] = None
+    has_preset_update = False
+
+    if body.image_gen_api_presets is not None:
+        try:
+            pending_presets = normalize_image_gen_presets(body.image_gen_api_presets, strict=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not pending_presets:
+            pending_active_id = ""
+            pending_active_preset = None
+        else:
+            requested_id = (body.image_gen_active_preset_id or "").strip() if body.image_gen_active_preset_id is not None else ""
+            if requested_id:
+                pending_active_preset = next((p for p in pending_presets if p["id"] == requested_id), None)
+                if pending_active_preset is None:
+                    raise HTTPException(status_code=400, detail="所选自定义生图线路不存在")
+            else:
+                current_id = str(SETTINGS.get("image_gen_active_preset_id") or "").strip()
+                pending_active_preset = next((p for p in pending_presets if p["id"] == current_id), pending_presets[0])
+            pending_active_id = pending_active_preset["id"]
+        has_preset_update = True
+    elif body.image_gen_active_preset_id is not None:
+        current_presets = get_image_gen_presets()
+        target_id = body.image_gen_active_preset_id.strip()
+        if target_id:
+            matched = next((p for p in current_presets if p["id"] == target_id), None)
+            if matched is None:
+                raise HTTPException(status_code=400, detail="所选自定义生图线路不存在")
+            pending_presets = current_presets
+            pending_active_preset = matched
+            pending_active_id = matched["id"]
+        elif not current_presets:
+            pending_presets = []
+            pending_active_preset = None
+            pending_active_id = ""
+        else:
+            raise HTTPException(status_code=400, detail="所选自定义生图线路不存在")
+        has_preset_update = True
+    elif any(getattr(body, key) is not None for key in image_fields):
         image_config = {
             key: (getattr(body, key) if getattr(body, key) is not None else SETTINGS.get(key) or "").strip()
             for key in image_fields
@@ -223,11 +280,9 @@ async def update_settings(body: SettingsUpdate):
         base_url = image_config["image_gen_base_url"]
         if base_url:
             try:
-                parsed_url = httpx.URL(base_url)
-                if parsed_url.scheme not in ("http", "https") or not parsed_url.host or parsed_url.query or parsed_url.fragment or parsed_url.userinfo:
-                    raise ValueError("invalid base URL")
-            except (httpx.InvalidURL, ValueError):
-                raise HTTPException(status_code=400, detail="生图 API 地址须为 HTTP(S) 地址，不能包含账号、查询参数或片段")
+                validate_image_gen_base_url(base_url)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
     if body.elevenlabs_tts_model is not None and body.elevenlabs_tts_model not in elevenlabs_tts.MODELS:
         raise HTTPException(400, "ElevenLabs 模型无效")
     for field in ("elevenlabs_aion_voice_id", "elevenlabs_connor_voice_id"):
@@ -238,7 +293,45 @@ async def update_settings(body: SettingsUpdate):
         value = getattr(body, field)
         if value is not None:
             SETTINGS[field] = value.strip()
-    SETTINGS.update(image_config)
+    if has_preset_update:
+        SETTINGS["image_gen_api_presets"] = pending_presets or []
+        SETTINGS["image_gen_active_preset_id"] = pending_active_id or ""
+        _sync_legacy_image_fields(pending_active_preset)
+    elif image_config:
+        SETTINGS.update(image_config)
+        if "image_gen_api_presets" in SETTINGS:
+            existing_presets = get_image_gen_presets()
+            if all(image_config.values()):
+                active = resolve_openai_image_preset()
+                if active:
+                    for item in existing_presets:
+                        if item["id"] == active["id"]:
+                            item.update({
+                                "base_url": image_config["image_gen_base_url"],
+                                "api_key": image_config["image_gen_api_key"],
+                                "model": image_config["image_gen_model"],
+                            })
+                            break
+                    SETTINGS["image_gen_active_preset_id"] = active["id"]
+                else:
+                    existing_presets.append({
+                        "id": "default",
+                        "name": image_config["image_gen_model"],
+                        "base_url": image_config["image_gen_base_url"],
+                        "api_key": image_config["image_gen_api_key"],
+                        "model": image_config["image_gen_model"],
+                    })
+                    SETTINGS["image_gen_active_preset_id"] = "default"
+                SETTINGS["image_gen_api_presets"] = existing_presets
+            else:
+                active = resolve_openai_image_preset()
+                if active:
+                    remaining = [p for p in existing_presets if p["id"] != active["id"]]
+                    SETTINGS["image_gen_api_presets"] = remaining
+                    SETTINGS["image_gen_active_preset_id"] = remaining[0]["id"] if remaining else ""
+                else:
+                    SETTINGS["image_gen_api_presets"] = []
+                    SETTINGS["image_gen_active_preset_id"] = ""
     if body.image_gen_provider is not None:
         SETTINGS['image_gen_provider'] = body.image_gen_provider
     if body.flowai_image_model is not None:
@@ -303,8 +396,6 @@ async def update_settings(body: SettingsUpdate):
         refresh_custom_models()
     if body.model_transport_modes is not None:
         SETTINGS["model_transport_modes"] = normalize_model_transport_modes(body.model_transport_modes)
-    if body.grok_reasoning_efforts is not None:
-        SETTINGS["grok_reasoning_efforts"] = normalize_grok_reasoning_efforts(body.grok_reasoning_efforts)
     if body.netease_music_u is not None:
         old_mu = SETTINGS.get("netease_music_u", "")
         SETTINGS["netease_music_u"] = body.netease_music_u
@@ -324,7 +415,12 @@ async def update_settings(body: SettingsUpdate):
             await mcp_manager.disconnect(LUCKIN_SERVER_NAME)
         except Exception:
             pass
-    return {"ok": True}
+    active_image_preset = resolve_openai_image_preset()
+    return {
+        "ok": True,
+        "image_gen_api_presets": get_image_gen_presets(),
+        "image_gen_active_preset_id": active_image_preset["id"] if active_image_preset else "",
+    }
 
 # ── 温度设置 ──────────────────────────────────────
 class TempUpdate(BaseModel):
@@ -334,7 +430,12 @@ class TempUpdate(BaseModel):
 async def update_temperature(body: TempUpdate):
     SETTINGS["temperature"] = body.temperature
     save_settings(SETTINGS)
-    return {"ok": True}
+    active_image_preset = resolve_openai_image_preset()
+    return {
+        "ok": True,
+        "image_gen_api_presets": get_image_gen_presets(),
+        "image_gen_active_preset_id": active_image_preset["id"] if active_image_preset else "",
+    }
 
 # ── 视频通话开关 ──────────────────────────────────
 @router.get("/api/settings/video-call")
@@ -560,7 +661,12 @@ async def update_worldbook(body: WorldBookUpdate):
     payload = body.model_dump() if hasattr(body, "model_dump") else body.dict()
     current.update(payload)
     save_worldbook(current)
-    return {"ok": True}
+    active_image_preset = resolve_openai_image_preset()
+    return {
+        "ok": True,
+        "image_gen_api_presets": get_image_gen_presets(),
+        "image_gen_active_preset_id": active_image_preset["id"] if active_image_preset else "",
+    }
 
 # ── 聊天状态 ──────────────────────────────────────
 @router.get("/api/chat_status")

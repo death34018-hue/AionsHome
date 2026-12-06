@@ -19,7 +19,7 @@
   const amount = n => state?.wallet ? `¥${(n / 100).toFixed(2)}` : String(n);
   const signed = n => `${n > 0 ? '+' : n < 0 ? '−' : ''}${amount(Math.abs(n))}`;
   const inputAmount = n => state?.wallet ? (n / 100).toFixed(2) : n;
-  let names = {user: '你', aion: '第一位伴侣', connor: '第二位伴侣'};
+  let names = {user: '你', aion: '第一位伴侣', connor: '第二位伴侣', seeky: 'Seeky'};
   const name = player => names[player] || player || '';
   const streets = {preflop: '翻牌前', flop: '翻牌', turn: '转牌', river: '河牌'};
   const pips = {1:[5], 2:[1,9], 3:[1,5,9], 4:[1,3,7,9], 5:[1,3,5,7,9], 6:[1,3,4,6,7,9]};
@@ -42,18 +42,34 @@
       return data;
     } finally { clearTimeout(timeout); }
   }
+  function syncSeekyToggle() {
+    $('seekySetting').hidden = $('opponent').value === 'seeky';
+  }
   async function accept(data, animate = false, showFinal = true) {
     const previous = state;
     state = data.state; names = {...names, ...data.names};
     wallets = data.wallets || wallets;
-    $('walletInfo').textContent = `${names.aion} 钱包 ¥${(wallets.aion / 100).toFixed(2)} · ${names.connor} 钱包 ¥${(wallets.connor / 100).toFixed(2)}${!diceGame ? `；你的新桌额度 ¥${(Math.max(wallets.aion, wallets.connor) / 100).toFixed(2)}` : ''}。0 元可免费练习。`;
+    $('walletInfo').textContent = `${names.aion} 钱包 ¥${(wallets.aion / 100).toFixed(2)} · ${names.connor} 钱包 ¥${(wallets.connor / 100).toFixed(2)}${!diceGame ? `；你的新桌额度 ¥${(Math.max(wallets.aion, wallets.connor) / 100).toFixed(2)}` : ''}；${names.seeky} 与你同额入桌（仅记本桌）。0 元可免费练习。`;
     document.body.classList.toggle('table-in-game', !!state);
+    $('opponent').options[0].textContent = `两位伴侣（${names.aion} & ${names.connor}）`;
     $('opponent').options[1].textContent = `和 ${names.aion} 双人玩`;
     $('opponent').options[2].textContent = `和 ${names.connor} 双人玩`;
+    $('opponent').options[3].textContent = `只和 ${names.seeky} 玩`;
+    $('seekyLabel').textContent = `拉上 ${names.seeky} 一起玩（无记忆纯人设）`;
     if (state) {
-      $('opponent').value = state.players.length === 3 ? 'both' : state.players.find(p => p !== 'user');
+      const others = state.players.filter(p => p !== 'user');
+      const hasSeeky = others.includes('seeky');
+      const companions = others.filter(p => p !== 'seeky');
+      if (companions.length === 0 && hasSeeky) {
+        $('opponent').value = 'seeky';
+        $('includeSeeky').checked = true;
+      } else {
+        $('opponent').value = companions.length === 2 ? 'both' : companions[0];
+        $('includeSeeky').checked = hasSeeky;
+      }
       if (diceGame) $('wild').value = state.wild ? 'yes' : 'no';
     }
+    syncSeekyToggle();
     if (animate) document.body.classList.add('table-presenting');
     render();
     tableCompanion.update(state, names);
@@ -126,7 +142,7 @@
   function seatHTML(player) {
     const seat = state.seats[player];
     const active = state.phase === 'playing' && state.turn === player;
-    const avatar = `<span class="seat-portrait"><img class="seat-avatar" src="${{user:'/public/UserIcon.png', aion:'/public/gropicon1.png', connor:'/public/codexicon.png'}[player]}" alt="" loading="eager">${active ? `<span class="turn-badge">${failed ? '已暂停' : player === 'user' ? (busy ? '确认中' : '到你了') : '思考中'}</span>` : ''}</span>`;
+    const avatar = `<span class="seat-portrait"><img class="seat-avatar" src="${{user:'/public/UserIcon.png', aion:'/public/gropicon1.png', connor:'/public/codexicon.png', seeky:'/public/funIcon_0022_Seeky.png'}[player] || '/public/funIcon_0022_Seeky.png'}" alt="" loading="eager">${active ? `<span class="turn-badge">${failed ? '已暂停' : player === 'user' ? (busy ? '确认中' : '到你了') : '思考中'}</span>` : ''}</span>`;
     let meta, pieces;
     if (diceGame) {
       meta = seat.count ? `剩余 ${seat.count} 颗骰子` : '本局已淘汰';
@@ -151,6 +167,7 @@
     $('newGame').textContent = state ? '重新开一局' : '入座开局';
     if (!state) {
       $('roundLabel').textContent = '一起玩一局';
+      $('opponents').dataset.count = '0';
       $('opponents').innerHTML = ''; $('selfSeat').innerHTML = ''; clearBubbles();
       $('actionArea').innerHTML = button('设置并入座', 'settings', 'primary');
       $('centerpiece').innerHTML = `<span class="empty-table-label">${diceGame ? '等你摇盅' : '等你入座'}</span>`;
@@ -161,7 +178,9 @@
     }
     const over = state.phase !== 'playing';
     $('roundLabel').textContent = `第 ${state.round}${state.round_limit ? ' / ' + state.round_limit : ''} ${diceGame ? '轮' : '手'}${state.closed ? ' · 已收桌' : ''}`;
-    $('opponents').innerHTML = state.players.filter(p => p !== 'user').map(seatHTML).join('');
+    const opponents = state.players.filter(p => p !== 'user');
+    $('opponents').dataset.count = String(opponents.length);
+    $('opponents').innerHTML = opponents.map(seatHTML).join('');
     $('selfSeat').innerHTML = seatHTML('user');
     syncBubbles();
     if (diceGame) {
@@ -196,7 +215,10 @@
     if (diceGame) {
       text = `<strong>${esc(name(state.result.loser))}</strong> 输一颗骰子${state.seats[state.result.loser].count === 0 ? '，本局淘汰' : ''}。<br>叫了 ${state.result.bid.count} 个 ${state.result.bid.face} 点，实际有 ${state.result.actual} 个。`;
       if (state.wallet) text += state.wallet.status === 'settled' ? '<br>' + state.players.map(p => `${esc(name(p))} ${signed(state.wallet.net[p])}`).join(' · ') : `<br><span class="muted">${state.wallet.status === 'refunded' ? '约定已取消，金额全额退回。' : `约定每位输家支付 ${amount(state.wallet.stake)}，整局结束后结算。`}</span>`;
-      if (state.dice_mode === 'three_rounds') text = `<strong>${esc(name(state.result.winner))}</strong> 赢，${esc(name(state.result.loser))} 输。<br>${state.wallet ? `${esc(name(state.result.loser))} 支付 ${amount(state.wallet.stake)} 给 ${esc(name(state.result.winner))}` : '赢家 +1 分，输家 −1 分'}${state.players.length === 3 ? ' · 第三人不输不赢' : ''}`;
+      if (state.dice_mode === 'three_rounds') {
+        const bystanderNote = state.players.length === 3 ? ' · 第三人不输不赢' : state.players.length === 4 ? ' · 其余两人不输不赢' : '';
+        text = `<strong>${esc(name(state.result.winner))}</strong> 赢，${esc(name(state.result.loser))} 输。<br>${state.wallet ? `${esc(name(state.result.loser))} 支付 ${amount(state.wallet.stake)} 给 ${esc(name(state.result.winner))}` : '赢家 +1 分，输家 −1 分'}${bystanderNote}`;
+      }
     } else {
       text = '<span class="round-results">' + state.players.map(p => `<span class="result-player"><span>${esc(name(p))}${state.result.hand_names[p] ? ` · ${state.result.hand_names[p]}` : ''}</span><span><strong>${signed(state.result.net[p])}</strong>${state.wallet ? ` · 累计 ${signed(state.wallet.net[p])}` : ''}</span></span>`).join('') + '</span>';
     }
@@ -256,7 +278,13 @@
   function startNew() {
     if (!$('stake').reportValidity()) return;
     if (state && !state.closed && state.phase !== 'game_over' && !confirm('结束当前场次并重开？已完成的输赢保留，未完成的这一轮作废，不发群总结。')) return;
-    command('/new', {opponent:$('opponent').value, wild:$('wild').value === 'yes', stake:Number($('stake').value)});
+    const opponent = $('opponent').value;
+    command('/new', {
+      opponent,
+      include_seeky: opponent === 'seeky' ? true : $('includeSeeky').checked,
+      wild: $('wild').value === 'yes',
+      stake: Number($('stake').value),
+    });
   }
   let bubbleGame = null, bubbleRound = null;
   const bubbleSeen = new Set(), activeBubbles = new Map();
@@ -331,9 +359,11 @@
   $('wildSetting').hidden = !diceGame;
   $('stake').value = diceGame ? '50' : '200';
   $('stakeLabel').textContent = diceGame ? '每轮输家支付（元）' : '本桌带入上限（元）';
-  $('setupNote').textContent = (diceGame ? '共 3 轮，每轮重新摇 5 颗。输家付约定金额给赢家，第三人不输不赢；开局暂存 3 轮金额。' : '最多 3 手后自动收桌。小盲 ¥5 / 大盲 ¥10；默认带入 ¥200，不超过各自额度。') + ' 完整结束才同步全员总账；随时可结束或重开，未完成的这一轮作废并退回下注。';
+  $('setupNote').textContent = (diceGame ? '共 3 轮，每轮重新摇 5 颗。输家付约定金额给赢家，其余人不输不赢；开局暂存 3 轮金额。' : '最多 3 手后自动收桌。小盲 ¥5 / 大盲 ¥10；默认带入 ¥200，不超过各自额度。') + ' 完整结束才同步全员总账；随时可结束或重开，未完成的这一轮作废并退回下注。';
   $('rulesText').innerHTML = diceGame ? '<p><strong>1. 看自己的骰子。</strong>你只知道自己杯子里的点数。</p><p><strong>2. 猜全桌，轮流叫数。</strong>“四个 5”表示所有人的骰子加起来，至少有四个 5。下一家可以叫“五个 2”，也可以叫“四个 6”。</p><p><strong>3. 不信就开。</strong>数量够，开骰的人输；不够，刚才叫数的人输。输家支付约定金额给另一方，第三人不输不赢。每轮每人重新摇 5 颗，输家先叫；共玩 3 轮后收桌，不淘汰玩家。桌中央没有额外的骰子。</p><p><strong>百搭例子：</strong>1、1、3、5、6 可以算三个 5。有人叫过“几个 1”后，本轮的 1 就只算 1；下一轮恢复。数量与点数的加叫规则不变。不百搭模式下，始终只数实际点数。</p>' : '<p><strong>整场最多 3 手。</strong>每次发两张底牌算一手，翻牌、转牌、河牌都在同一手里。第 3 手结束自动收桌，并展示逐手明细。</p><p><strong>1. 每人两张暗牌。</strong>桌上逐步发出三张翻牌、一张转牌、一张河牌；每次发牌之间轮流下注。</p><p><strong>2. 轮到你时。</strong>过牌＝不加钱继续；跟注＝补齐当前下注；加注＝提高本轮总额；弃牌＝放弃这手；全下＝投入剩余筹码。本桌金额由开局约定，余额不足可以全下；免费练习每人 500 筹码。</p><p><strong>3. 留到最后比牌。</strong>从底牌和公共牌里任选最强的五张。其他人都弃牌，你直接赢。有人全下时，多出来的筹码进入边池，只在有资格的人之间比较。</p><p><strong>牌型由强到弱：</strong>同花顺、四条、葫芦、同花、顺子、三条、两对、一对、高牌。相同牌型继续比点数，完全相同就平分。</p>';
   $('newGame').onclick = startNew;
+  $('opponent').onchange = syncSeekyToggle;
+  syncSeekyToggle();
   $('settingsToggle').onclick = () => $('setup').showModal();
   $('settingsClose').onclick = () => $('setup').close();
   $('summaryClose').onclick = () => $('summaryDialog').close();

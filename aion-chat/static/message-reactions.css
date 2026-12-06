@@ -179,7 +179,6 @@ body[data-theme="light"] .msg-reaction-badge.kind-read.actor-connor {
 .message-row.aion .message-stack,
 .message-row.connor .message-stack {
   position: relative;
-  z-index: 1;
 }
 
 .user-read-stamp {

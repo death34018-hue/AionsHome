@@ -329,7 +329,8 @@ async def run_fund_analysis(manual: bool = False):
         if not conv:
             return {"ok": False, "reason": "无对话"}
         conv_id = conv["id"]
-        model_key = conv["model"] or DEFAULT_MODEL
+        from chatroom import insert_private_assistant_message, resolve_aion_model_with_pool
+        model_key, _ = resolve_aion_model_with_pool(conv["model"] or DEFAULT_MODEL, allow_random=True)
 
         cur = await db.execute(
             "SELECT role, content, attachments FROM messages WHERE conv_id=? "
@@ -416,14 +417,20 @@ async def run_fund_analysis(manual: bool = False):
 
     now2 = time.time()
     async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (ai_msg_id, conv_id, "assistant", full_text, now2, "[]"),
+        await insert_private_assistant_message(
+            db,
+            msg_id=ai_msg_id,
+            conv_id=conv_id,
+            content=full_text,
+            created_at=now2,
+            attachments_json="[]",
+            reasoning_content="",
+            model_key=model_key,
         )
         await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now2, conv_id))
         await db.commit()
     ai_msg = {"id": ai_msg_id, "conv_id": conv_id, "role": "assistant",
-              "content": full_text, "created_at": now2, "attachments": []}
+              "content": full_text, "created_at": now2, "attachments": [], "model_key": model_key or ""}
     await manager.broadcast({"type": "msg_created", "data": ai_msg})
 
     if fund_tts:

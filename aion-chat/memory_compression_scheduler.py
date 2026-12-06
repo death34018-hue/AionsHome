@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 import aiosqlite
 
 from chatroom import load_chatroom_config
+from config import DEFAULT_MODEL, resolve_model_key
 from database import get_db
 from memory_compression import (
     DAY_START_HOUR,
@@ -45,13 +46,34 @@ async def recover_interrupted_jobs():
         await get_calendar_compression_job(row[0])
 
 
+async def _compression_model_for_target(target: str) -> str:
+    """Resolve compression model: latest active private conv model for main, connor_model for chatroom."""
+    if target == "main":
+        raw_model = ""
+        try:
+            async with get_db() as db:
+                db.row_factory = aiosqlite.Row
+                cur = await db.execute(
+                    "SELECT model FROM conversations ORDER BY updated_at DESC LIMIT 1"
+                )
+                row = await cur.fetchone()
+                if row:
+                    raw_model = str(row["model"] or "").strip()
+        except Exception:
+            pass
+        if not raw_model:
+            raw_model = str(load_chatroom_config().get("aion_model") or "").strip() or DEFAULT_MODEL
+        return resolve_model_key(raw_model)
+    return str(load_chatroom_config().get("connor_model") or "").strip()
+
+
 async def compress_target(target: str) -> dict:
     for level in ("daily", "weekly"):
         preview = await compression_preview(target, level)
         if not preview["can_run"]:
             continue
-        # Read again for each job; changes in chatroom settings take effect here.
-        model_key = str(load_chatroom_config().get("connor_model") or "").strip()
+        # Read again for each job; changes in chat/chatroom settings take effect here.
+        model_key = await _compression_model_for_target(target)
         started = await create_calendar_compression_job(target, level, model_key)
         if not started.get("ok"):
             if started.get("reason") == "no_candidates":

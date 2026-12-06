@@ -35,11 +35,16 @@ import okhttp3.ResponseBody;
 final class MediaCacheStore {
     private static final String PREFS = "aion_prefs";
     private static final String KEY_LIMIT_MB = "media_cache_limit_mb";
-    private static final int DEFAULT_LIMIT_MB = 1024;
+    private static final String KEY_MAX_AGE_DAYS = "media_cache_max_age_days";
+    private static final int DEFAULT_LIMIT_MB = 512;
     private static final int MIN_LIMIT_MB = 128;
     private static final int MAX_LIMIT_MB = 4096;
+    private static final int DEFAULT_MAX_AGE_DAYS = 14;
+    private static final int MIN_MAX_AGE_DAYS = 1;
+    private static final int MAX_MAX_AGE_DAYS = 90;
     private static final long MAX_SINGLE_FILE = 100L * 1024L * 1024L;
-    private static final long RECENT_PROTECTION_MS = 7L * 24L * 60L * 60L * 1000L;
+    private static final long MAX_PUT_BYTES = 10L * 1024L * 1024L;
+    private static final long RECENT_PROTECTION_MS = 3L * 24L * 60L * 60L * 1000L;
     private static final int BUFFER_SIZE = 32 * 1024;
 
     private final File cacheDir;
@@ -49,6 +54,8 @@ final class MediaCacheStore {
     private final ExecutorService audioDownloads = Executors.newFixedThreadPool(2);
     private final Map<String, List<java.util.function.Consumer<File>>> pendingAudio = new HashMap<>();
     private final Object[] downloadLocks = new Object[16];
+    private volatile int limitMbFallback = DEFAULT_LIMIT_MB;
+    private volatile int maxAgeDaysFallback = DEFAULT_MAX_AGE_DAYS;
     private static MediaCacheStore shared;
 
     static synchronized MediaCacheStore shared(Context context) {
@@ -85,7 +92,8 @@ final class MediaCacheStore {
         // A cached replay must never queue behind unrelated slow prefetches.
         File cachedData = new File(cacheDir, key + ".data"), cachedMeta = new File(cacheDir, key + ".json");
         String cachedType = readContentType(cachedMeta);
-        if (cachedData.isFile() && cachedType != null && cachedType.startsWith("audio/")) {
+        if (cachedData.isFile() && cachedType != null && cachedType.startsWith("audio/")
+                && !isExpired(cachedData, System.currentTimeMillis())) {
             touch(cachedData, cachedMeta);
             completion.accept(cachedData);
             return;
@@ -104,12 +112,19 @@ final class MediaCacheStore {
             synchronized (downloadLocks[(key.hashCode() & Integer.MAX_VALUE) % downloadLocks.length]) {
                 File data = new File(cacheDir, key + ".data"), meta = new File(cacheDir, key + ".json");
                 String type = readContentType(meta);
-                if (data.isFile() && type != null && type.startsWith("audio/")) {
+                if (data.isFile() && type != null && type.startsWith("audio/")
+                        && !isExpired(data, System.currentTimeMillis())) {
                     touch(data, meta); result = data;
-                } else if (download(url, headers, data, meta)) {
-                    type = readContentType(meta);
-                    if (type != null && type.startsWith("audio/")) result = data;
-                    maintenance.execute(this::enforceLimit);
+                } else {
+                    if (data.exists() && isExpired(data, System.currentTimeMillis())) {
+                        data.delete();
+                        meta.delete();
+                    }
+                    if (download(url, headers, data, meta)) {
+                        type = readContentType(meta);
+                        if (type != null && type.startsWith("audio/")) result = data;
+                        scheduleMaintenance(this::enforceLimit);
+                    }
                 }
             }
             List<java.util.function.Consumer<File>> waiting;
@@ -132,13 +147,17 @@ final class MediaCacheStore {
         try {
             String contentType = readContentType(meta);
             if (data.isFile() && contentType != null) {
-                touch(data, meta);
-                return response(data, contentType, "hit");
+                if (!isExpired(data, System.currentTimeMillis())) {
+                    touch(data, meta);
+                    return response(data, contentType, "hit");
+                }
+                data.delete();
+                meta.delete();
             }
             if (!download(webRequest, data, meta)) return null;
             contentType = readContentType(meta);
             if (contentType == null) return null;
-            maintenance.execute(this::enforceLimit);
+            scheduleMaintenance(this::enforceLimit);
             return response(data, contentType, "miss-stored");
         } catch (Exception e) {
             data.delete();
@@ -153,6 +172,7 @@ final class MediaCacheStore {
         try {
             result.put("bytes", currentBytes());
             result.put("limitMb", getLimitMb());
+            result.put("maxAgeDays", getMaxAgeDays());
             result.put("files", dataFiles().size());
         } catch (Exception ignored) {}
         return result;
@@ -160,12 +180,85 @@ final class MediaCacheStore {
 
     void setLimitMb(int value) {
         int safeValue = Math.max(MIN_LIMIT_MB, Math.min(MAX_LIMIT_MB, value));
-        preferences.edit().putInt(KEY_LIMIT_MB, safeValue).apply();
-        maintenance.execute(this::enforceLimit);
+        limitMbFallback = safeValue;
+        if (preferences != null) preferences.edit().putInt(KEY_LIMIT_MB, safeValue).apply();
+        scheduleMaintenance(this::enforceLimit);
+    }
+
+    int getMaxAgeDays() {
+        return Math.max(MIN_MAX_AGE_DAYS, Math.min(MAX_MAX_AGE_DAYS,
+                preferences == null ? maxAgeDaysFallback : preferences.getInt(KEY_MAX_AGE_DAYS, DEFAULT_MAX_AGE_DAYS)));
+    }
+
+    void setMaxAgeDays(int days) {
+        int safeDays = Math.max(MIN_MAX_AGE_DAYS, Math.min(MAX_MAX_AGE_DAYS, days));
+        maxAgeDaysFallback = safeDays;
+        if (preferences != null) preferences.edit().putInt(KEY_MAX_AGE_DAYS, safeDays).apply();
+        scheduleMaintenance(this::enforceLimit);
+    }
+
+    boolean put(String pathAndQuery, String contentType, byte[] bytes) {
+        String keyInput = normalizeCacheKeyInput(pathAndQuery);
+        if (keyInput == null || bytes == null || bytes.length == 0 || bytes.length > MAX_PUT_BYTES) {
+            return false;
+        }
+        String cleanType = contentType == null ? "" : contentType;
+        int semicolon = cleanType.indexOf(';');
+        if (semicolon >= 0) cleanType = cleanType.substring(0, semicolon).trim();
+        if (!isMediaContentType(cleanType)) return false;
+
+        String key = sha256(keyInput);
+        File data = new File(cacheDir, key + ".data");
+        File meta = new File(cacheDir, key + ".json");
+        File tempData = new File(cacheDir, data.getName() + ".part");
+        File tempMeta = new File(cacheDir, meta.getName() + ".part");
+        synchronized (downloadLocks[(key.hashCode() & Integer.MAX_VALUE) % downloadLocks.length]) {
+            try {
+                try (OutputStream output = new BufferedOutputStream(new FileOutputStream(tempData))) {
+                    output.write(bytes);
+                }
+                JSONObject metadata = new JSONObject();
+                metadata.put("contentType", cleanType);
+                metadata.put("sourcePath", keyInput);
+                try (OutputStream output = new FileOutputStream(tempMeta)) {
+                    output.write(metadata.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+                replace(tempData, data);
+                replace(tempMeta, meta);
+                touch(data, meta);
+                scheduleMaintenance(this::enforceLimit);
+                return true;
+            } catch (Exception e) {
+                tempData.delete();
+                tempMeta.delete();
+                return false;
+            }
+        }
+    }
+
+    void putAsync(String pathAndQuery, String contentType,
+                  java.util.concurrent.Callable<byte[]> bytesSupplier) {
+        if (bytesSupplier == null || normalizeCacheKeyInput(pathAndQuery) == null) return;
+        scheduleMaintenance(() -> {
+            try {
+                put(pathAndQuery, contentType, bytesSupplier.call());
+            } catch (Exception ignored) {}
+        });
+    }
+
+    File lookupCachedData(String pathAndQuery) {
+        String keyInput = normalizeCacheKeyInput(pathAndQuery);
+        if (keyInput == null) return null;
+        String key = sha256(keyInput);
+        File data = new File(cacheDir, key + ".data");
+        File meta = new File(cacheDir, key + ".json");
+        if (!data.isFile() || readContentType(meta) == null) return null;
+        if (isExpired(data, System.currentTimeMillis())) return null;
+        return data;
     }
 
     void clear() {
-        maintenance.execute(() -> {
+        scheduleMaintenance(() -> {
             File[] files = cacheDir.listFiles();
             if (files == null) return;
             for (File file : files) file.delete();
@@ -233,18 +326,58 @@ final class MediaCacheStore {
         }
     }
 
+    void enforceLimitNow() {
+        enforceLimit();
+    }
+
+    private void scheduleMaintenance(Runnable task) {
+        if (!maintenance.isShutdown()) maintenance.execute(task);
+    }
+
+    private long getMaxAgeMs() {
+        return getMaxAgeDays() * 24L * 60L * 60L * 1000L;
+    }
+
+    private boolean isExpired(File data, long now) {
+        return now - data.lastModified() > getMaxAgeMs();
+    }
+
     private synchronized void enforceLimit() {
+        long now = System.currentTimeMillis();
+        long maxAgeMs = getMaxAgeMs();
+        File[] entries = cacheDir.listFiles();
+        if (entries != null) {
+            for (File file : entries) {
+                String name = file.getName();
+                if (name.endsWith(".part") && now - file.lastModified() > 24L * 60 * 60 * 1000) {
+                    file.delete();
+                } else if (name.endsWith(".json")) {
+                    File pairedData = new File(cacheDir, name.substring(0, name.length() - 5) + ".data");
+                    if (!pairedData.isFile()) file.delete();
+                }
+            }
+        }
         List<File> files = dataFiles();
+        List<File> live = new ArrayList<>();
         long total = 0;
-        for (File file : files) total += file.length();
+        for (File file : files) {
+            if (now - file.lastModified() > maxAgeMs) {
+                File meta = new File(cacheDir, file.getName().replace(".data", ".json"));
+                file.delete();
+                meta.delete();
+                continue;
+            }
+            live.add(file);
+            total += file.length();
+        }
         long limit = getLimitMb() * 1024L * 1024L;
         if (total <= limit) return;
 
         long target = (long) (limit * 0.70d);
-        long recentCutoff = System.currentTimeMillis() - RECENT_PROTECTION_MS;
-        files.sort(Comparator.comparingLong(File::lastModified));
-        total = deleteUntil(files, total, target, recentCutoff);
-        if (total > target) deleteUntil(files, total, target, Long.MAX_VALUE);
+        long recentCutoff = now - RECENT_PROTECTION_MS;
+        live.sort(Comparator.comparingLong(File::lastModified));
+        total = deleteUntil(live, total, target, recentCutoff);
+        if (total > target) deleteUntil(live, total, target, Long.MAX_VALUE);
     }
 
     private long deleteUntil(List<File> files, long total, long target, long newestAllowed) {
@@ -279,13 +412,31 @@ final class MediaCacheStore {
 
     private int getLimitMb() {
         return Math.max(MIN_LIMIT_MB, Math.min(MAX_LIMIT_MB,
-                preferences == null ? DEFAULT_LIMIT_MB : preferences.getInt(KEY_LIMIT_MB, DEFAULT_LIMIT_MB)));
+                preferences == null ? limitMbFallback : preferences.getInt(KEY_LIMIT_MB, DEFAULT_LIMIT_MB)));
+    }
+
+    static String normalizeCacheKeyInput(String pathAndQuery) {
+        if (pathAndQuery == null || pathAndQuery.trim().isEmpty()) return null;
+        try {
+            java.net.URI uri = java.net.URI.create(pathAndQuery.trim());
+            String path = uri.getRawPath();
+            String decodedPath = uri.getPath();
+            if (path == null || decodedPath == null || decodedPath.contains("..") || decodedPath.contains("\\")) {
+                return null;
+            }
+            if (!isCacheablePath(path)) return null;
+            String query = uri.getRawQuery();
+            return query == null || query.isEmpty() ? path : path + "?" + query;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     static boolean isCacheablePath(String path) {
         if (path == null) return false;
         return path.startsWith("/uploads/")
                 || path.startsWith("/cr-uploads/")
+                || "/api/chat-media/thumbnail".equals(path)
                 || path.startsWith("/api/tts/audio/")
                 || path.startsWith("/api/theater/tts/audio/")
                 || path.startsWith("/api/theater/studio/audio/")

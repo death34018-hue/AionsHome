@@ -18,6 +18,16 @@
   const MIN_STRENGTH = 20;
   const MAX_STRENGTH = 100;
   const DEFAULT_STRENGTH = 70;
+  const TINT_RAINBOW = 'rainbow';
+  const RAINBOW_BASE_HEX = '#ff5252';
+  const DEFAULT_RAINBOW_SPEED = 'medium';
+  const RAINBOW_SPEEDS = {
+    slow: { label: '慢', seconds: 54 },
+    medium: { label: '中', seconds: 30 },
+    fast: { label: '快', seconds: 14 }
+  };
+  const RAINBOW_SPEED_ORDER = Object.keys(RAINBOW_SPEEDS);
+  const RAINBOW_TEXT_INTERVAL = 250;
   const STATE_VERSION = 2;
   const TAU = Math.PI * 2;
   const BG_URLS = { dark: '/public/chat-bg-dark.jpg', light: '/public/chat-bg-light.jpg' };
@@ -33,16 +43,21 @@
   const SIMS = { rain, snow, wind, leaves, sakura, sun, firefly, bubble, heart, dandelion, fog, aurora, hearth };
   const BURSTS = { confetti, fireworks, meteor };
   const has = (map, key) => Object.prototype.hasOwnProperty.call(map, key);
+  const isHexTint = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
 
   function normalize(raw) {
     let data = raw;
     if (typeof raw === 'string') {
       try { data = JSON.parse(raw); } catch (_) { data = null; }
     }
-    const next = { v: STATE_VERSION, effect: 'none', tint: '', strength: DEFAULT_STRENGTH };
+    const next = { v: STATE_VERSION, effect: 'none', tint: '', strength: DEFAULT_STRENGTH, rainbowSpeed: DEFAULT_RAINBOW_SPEED };
     if (!data || typeof data !== 'object') return next;
     if (has(SIMS, data.effect)) next.effect = data.effect;
-    if (typeof data.tint === 'string' && /^#[0-9a-f]{6}$/i.test(data.tint)) next.tint = data.tint.toLowerCase();
+    if (typeof data.tint === 'string') {
+      const lowerTint = data.tint.toLowerCase();
+      if (lowerTint === TINT_RAINBOW || /^#[0-9a-f]{6}$/.test(lowerTint)) next.tint = lowerTint;
+    }
+    if (has(RAINBOW_SPEEDS, data.rainbowSpeed)) next.rainbowSpeed = data.rainbowSpeed;
     // 旧版（无 v: 2）把浓淡当作遮罩透明度（默认 12%），迁移时重置为新算法默认 70%
     if (data.v === STATE_VERSION) {
       const strength = Number(data.strength);
@@ -100,6 +115,11 @@
   let raf = 0;
   let last = 0;
   let visible = true;
+  let appForeground = window.AionTtsAudio?.isForeground?.() !== false;
+  let subPageVisible = (() => {
+    try { return window.frameElement?.dataset?.aionSubPageVisible !== '0'; } catch (_) { return true; }
+  })();
+  let pageFrozen = false;
 
   const rand = (min, max) => min + Math.random() * (max - min);
   const isLight = () => document.body.dataset.theme === 'light';
@@ -1574,9 +1594,15 @@
   }
 
   // ── 动画循环 ──
-  // 页面不可见或被子页面盖住时暂停
+  // 页面不可见、App 切后台或被子页面盖住时暂停
   function shown() {
-    return visible && !document.hidden && !(subPage && subPage.classList.contains('show'));
+    let frameVisible = subPageVisible;
+    try {
+      const attr = window.frameElement?.dataset?.aionSubPageVisible;
+      if (attr === '0') frameVisible = false;
+      else if (attr === '1') frameVisible = true;
+    } catch (_) {}
+    return visible && appForeground && frameVisible && !pageFrozen && !document.hidden && !(subPage && subPage.classList.contains('show'));
   }
   // 画布只在有东西要画时才占内存
   function fitCanvas(targetCanvas, targetCtx) {
@@ -1610,14 +1636,19 @@
   function frame(now) {
     raf = 0;
     if (!shown()) return;
-    // 限帧：手机 30 帧；光、雾这类慢动作自带更低的帧率
-    const gap = bursts.length || !sim ? frameGap : Math.max(frameGap, sim.gap || 0);
+    const rainbowActive = isRainbow();
+    // 限帧：手机 30 帧；光、雾这类慢动作自带更低帧率；纯流光进一步限帧以降低毛玻璃重合成开销
+    const rainbowOnly = rainbowActive && !sim && !bursts.length;
+    const gap = rainbowOnly
+      ? Math.max(frameGap, width < 700 ? 50 : 33)
+      : (bursts.length || !sim ? frameGap : Math.max(frameGap, sim.gap || 0));
     if (last && now - last < gap) {
       raf = requestAnimationFrame(frame);
       return;
     }
     const dt = last ? Math.min(0.1, (now - last) / 1000) : 0.016;
     last = now;
+    if (rainbowActive) stepRainbow(dt, now);
     if (sim) {
       ctx.clearRect(0, 0, width, height);
       sim.step(dt);
@@ -1637,16 +1668,19 @@
       });
       if (!bursts.length) clearBursts();
     }
-    if (sim || bursts.length) raf = requestAnimationFrame(frame);
+    if (sim || bursts.length || isRainbow()) raf = requestAnimationFrame(frame);
     else sync();
   }
   function sync() {
     // 看不见的时候不攒着特效，免得回来才播
-    if (!shown()) clearBursts();
+    const isShown = shown();
+    if (!isShown) clearBursts();
     if (!sim && canvas.width) canvas.width = canvas.height = 0;
     if (!bursts.length && burstCanvas.width) clearBursts();
-    const active = Boolean(sim || bursts.length);
-    if (!active || !shown()) {
+    document.body.classList.toggle('chat-ambience-paused', !isShown);
+    applyRainbowFilter();
+    const active = Boolean(sim || bursts.length || isRainbow());
+    if (!active || !isShown) {
       if (raf) cancelAnimationFrame(raf);
       raf = 0;
     } else if (!raf) {
@@ -1689,13 +1723,19 @@
     if (bursts.length) fitBurst();
   }
 
-  // ── 离线 1D 亮度 LUT 重着色 ──
+  // ── 离线 1D 亮度 LUT 重着色与流光滤镜 ──
   const lumaCache = { dark: null, light: null };
   const lumaPending = { dark: null, light: null };
   let bgImageData = null;
   let tintRaf = 0;
   let tintSeq = 0;
   let clearTimer = 0;
+  let rainbowHue = 0;
+  let lastRainbowTextAt = -Infinity;
+  let lastBgKey = '';
+
+  const isRainbow = () => state.tint === TINT_RAINBOW;
+  const rainbowHexAt = hue => hslHex(hue, 92, 62);
 
   const clamp01 = x => (x < 0 ? 0 : x > 1 ? 1 : x);
   const smoothstep = (e0, e1, x) => {
@@ -1876,7 +1916,30 @@
 
   function clearPageBg(immediate) {
     pageBgCanvas.style.opacity = '0';
+    pageBgCanvas.style.filter = '';
+    pageBgCanvas.classList.remove('is-rainbow');
     if (immediate) pageBgCanvas.width = pageBgCanvas.height = 0;
+  }
+
+  function applyRainbowFilter() {
+    const active = isRainbow();
+    const animating = active && shown();
+    const filterValue = active ? `hue-rotate(${rainbowHue.toFixed(1)}deg)` : '';
+    bgCanvas.classList.toggle('is-rainbow', animating);
+    bgCanvas.style.filter = filterValue;
+    const pageActive = active && isDesktop() && Boolean(pageBgCanvas.width && pageBgCanvas.height);
+    pageBgCanvas.classList.toggle('is-rainbow', animating && pageActive);
+    pageBgCanvas.style.filter = pageActive ? filterValue : '';
+  }
+
+  function stepRainbow(dt, now) {
+    const period = (RAINBOW_SPEEDS[state.rainbowSpeed] || RAINBOW_SPEEDS[DEFAULT_RAINBOW_SPEED]).seconds;
+    rainbowHue = (rainbowHue + (360 / period) * dt) % 360;
+    applyRainbowFilter();
+    if (now - lastRainbowTextAt >= RAINBOW_TEXT_INTERVAL) {
+      lastRainbowTextAt = now;
+      applyTextPalette(rainbowHexAt(rainbowHue));
+    }
   }
 
   function syncPageBg() {
@@ -1890,6 +1953,7 @@
     }
     pageBgCtx.drawImage(bgCanvas, 0, 0);
     pageBgCanvas.style.opacity = '1';
+    applyRainbowFilter();
   }
 
   function drawRecolored(entry, tintHex, light, strength) {
@@ -1922,22 +1986,32 @@
     bgCtx.putImageData(bgImageData, 0, 0);
     bgCanvas.style.opacity = '1';
     syncPageBg();
+    applyRainbowFilter();
   }
 
   function paintTintNow() {
-    const tintHex = state.tint;
-    if (!tintHex) return;
+    const rainbow = isRainbow();
+    const targetHex = rainbow ? RAINBOW_BASE_HEX : state.tint;
+    if (!targetHex) return;
     const light = isLight();
     const theme = light ? 'light' : 'dark';
+    const bgKey = `${theme}|${targetHex}|${state.strength}`;
+    if (lastBgKey === bgKey && bgCanvas.width && bgCanvas.height) {
+      applyRainbowFilter();
+      return;
+    }
     const cached = lumaCache[theme];
     if (cached) {
-      drawRecolored(cached, tintHex, light, state.strength);
+      drawRecolored(cached, targetHex, light, state.strength);
+      lastBgKey = bgKey;
       return;
     }
     const seq = ++tintSeq;
     loadLuma(theme).then(entry => {
-      if (seq !== tintSeq || !entry || state.tint !== tintHex || isLight() !== light) return;
-      drawRecolored(entry, tintHex, light, state.strength);
+      const currentTarget = isRainbow() ? RAINBOW_BASE_HEX : state.tint;
+      if (seq !== tintSeq || !entry || currentTarget !== targetHex || isLight() !== light) return;
+      drawRecolored(entry, targetHex, light, state.strength);
+      lastBgKey = bgKey;
     });
   }
 
@@ -1947,14 +2021,15 @@
     '--ambience-strong', '--ambience-quote-bar', '--ambience-link-underline'
   ];
 
-  function applyTextPalette() {
+  function applyTextPalette(overrideHex) {
     const style = document.body.style;
     if (!state.tint) {
       document.body.removeAttribute('data-ambience-tint');
       for (const key of TEXT_VARS) style.removeProperty(key);
       return;
     }
-    const palette = buildTextPalette(state.tint, isLight(), state.strength);
+    const hex = overrideHex || (isRainbow() ? rainbowHexAt(rainbowHue) : state.tint);
+    const palette = buildTextPalette(hex, isLight(), state.strength);
     document.body.setAttribute('data-ambience-tint', '1');
     style.setProperty('--text', palette.text);
     style.setProperty('--text2', palette.text2);
@@ -1971,7 +2046,9 @@
 
   // ── 设置项 ──
   function applyTint() {
+    lastRainbowTextAt = -Infinity;
     applyTextPalette();
+    applyRainbowFilter();
     if (!state.tint) {
       tintSeq++;
       if (tintRaf) {
@@ -1985,9 +2062,11 @@
         if (!state.tint) {
           bgCanvas.width = bgCanvas.height = 0;
           bgImageData = null;
+          lastBgKey = '';
           clearPageBg(true);
         }
       }, 380);
+      sync();
       return;
     }
     clearTimeout(clearTimer);
@@ -1997,9 +2076,12 @@
         paintTintNow();
       });
     }
+    sync();
   }
   function render() {
-    const custom = Boolean(state.tint) && !TINTS.some(([color]) => color === state.tint);
+    const rainbow = isRainbow();
+    const hexTint = isHexTint(state.tint);
+    const custom = hexTint && !TINTS.some(([color]) => color === state.tint);
     for (const root of document.querySelectorAll('[data-chat-ambience]')) {
       for (const button of root.querySelectorAll('button[data-effect]')) {
         button.setAttribute('aria-pressed', String(button.dataset.effect === state.effect));
@@ -2008,7 +2090,15 @@
         button.setAttribute('aria-pressed', String(button.dataset.tint === state.tint));
       }
       root.querySelector('.chat-ambience-custom').classList.toggle('is-active', custom);
-      root.querySelector('input[type="color"]').value = state.tint || '#ffffff';
+      root.querySelector('input[type="color"]').value = hexTint ? state.tint : '#ffffff';
+      const rainbowBtn = root.querySelector('button[data-rainbow-toggle]');
+      if (rainbowBtn) rainbowBtn.setAttribute('aria-pressed', String(rainbow));
+      const speedGroup = root.querySelector('.chat-ambience-speeds');
+      if (speedGroup) speedGroup.classList.toggle('is-disabled', !rainbow);
+      for (const speedBtn of root.querySelectorAll('button[data-rainbow-speed]')) {
+        speedBtn.disabled = !rainbow;
+        speedBtn.setAttribute('aria-pressed', String(rainbow && speedBtn.dataset.rainbowSpeed === state.rainbowSpeed));
+      }
       const range = root.querySelector('input[type="range"]');
       range.value = String(state.strength);
       range.disabled = !state.tint;
@@ -2074,6 +2164,15 @@
         </div>
       </div>
       <div class="chat-ambience-row">
+        <span>流光</span>
+        <div class="chat-ambience-rainbow-bar">
+          <button type="button" class="chat-ambience-rainbow-toggle" data-rainbow-toggle title="呼吸流光" aria-label="开启或关闭呼吸流光"><span class="chat-ambience-rainbow-orb"></span><span>呼吸</span></button>
+          <div class="chat-ambience-speeds" role="group" aria-label="流光速度">
+            ${RAINBOW_SPEED_ORDER.map(key => `<button type="button" class="chat-ambience-speed" data-rainbow-speed="${key}">${RAINBOW_SPEEDS[key].label}</button>`).join('')}
+          </div>
+        </div>
+      </div>
+      <div class="chat-ambience-row">
         <span>浓淡</span>
         <input type="range" class="chat-ambience-strength" min="${MIN_STRENGTH}" max="${MAX_STRENGTH}" step="1" aria-label="颜色浓淡">
         <output></output>
@@ -2082,10 +2181,14 @@
       const effect = event.target.closest('button[data-effect]');
       const swatch = event.target.closest('button[data-tint]');
       const once = event.target.closest('button[data-burst]');
+      const rainbowBtn = event.target.closest('button[data-rainbow-toggle]');
+      const speedBtn = event.target.closest('button[data-rainbow-speed]');
       // 再点一次已选中的图标即关闭效果
       if (effect) change({ effect: effect.dataset.effect === state.effect ? 'none' : effect.dataset.effect });
       else if (swatch) change({ tint: swatch.dataset.tint });
       else if (once) burst(once.dataset.burst);
+      else if (rainbowBtn) change({ tint: isRainbow() ? '' : TINT_RAINBOW });
+      else if (speedBtn && !speedBtn.disabled) update({ rainbowSpeed: speedBtn.dataset.rainbowSpeed }, true);
     });
     root.addEventListener('input', event => {
       if (event.target.type === 'color') change({ tint: event.target.value });
@@ -2103,6 +2206,10 @@
     sync();
   }).observe(layer);
   document.addEventListener('visibilitychange', sync);
+  window.addEventListener('pagehide', () => { pageFrozen = true; sync(); });
+  window.addEventListener('pageshow', () => { pageFrozen = false; sync(); });
+  document.addEventListener('freeze', () => { pageFrozen = true; sync(); });
+  document.addEventListener('resume', () => { pageFrozen = false; sync(); });
   if (subPage) new MutationObserver(sync).observe(subPage, { attributes: true, attributeFilter: ['class'] });
   // 换主题后雨雪颜色与底图调色跟着换
   let lastLight = isLight();
@@ -2122,7 +2229,16 @@
   });
 
   window.AionChatAmbience = {
-    get: () => ({ effect: state.effect, tint: state.tint, strength: state.strength }),
+    get: () => ({ effect: state.effect, tint: state.tint, strength: state.strength, rainbowSpeed: state.rainbowSpeed }),
+    getRainbowHue: () => rainbowHue,
+    setAppForeground(active) {
+      appForeground = Boolean(active);
+      sync();
+    },
+    setSubPageVisible(active) {
+      subPageVisible = Boolean(active);
+      sync();
+    },
     set: change,
     burst,
     applyRemote,

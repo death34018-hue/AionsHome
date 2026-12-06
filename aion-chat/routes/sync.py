@@ -15,6 +15,7 @@ router = APIRouter(prefix="/api/sync", tags=["sync"])
 async def sync_changes(
     after: int = Query(0, ge=0),
     limit: int = Query(200, ge=1, le=500),
+    cursor_only: bool = False,
 ):
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
@@ -22,6 +23,13 @@ async def sync_changes(
         min_seq, latest_seq = await cur.fetchone()
         min_seq = int(min_seq or 0)
         latest_seq = int(latest_seq or 0)
+        if cursor_only:
+            return {
+                "events": [],
+                "latest_seq": latest_seq,
+                "has_more": False,
+                "reset_required": False,
+            }
         reset_required = bool(
             (after and min_seq and after < min_seq - 1)
             or after > latest_seq

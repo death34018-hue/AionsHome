@@ -11,7 +11,7 @@ import cv2, httpx, numpy as np, aiosqlite
 from config import (
     DB_PATH, SCREENSHOTS_DIR, MONITOR_LOGS_DIR,
     get_key, get_sentinel_config, load_worldbook, load_cam_config,
-    normalize_camera_wake_mode, save_cam_config, DEFAULT_MODEL, SETTINGS,
+    normalize_camera_wake_mode, save_cam_config, DEFAULT_MODEL, MODELS, SETTINGS,
     resolve_model_transport_mode,
 )
 from database import get_db
@@ -1789,9 +1789,12 @@ class CameraMonitor:
         await inject_autonomy_ability(messages, "connor")
         inject_app_supervision_context(messages)
 
+        from chatroom import pick_random_model_from_pool
+
         _resolve_connor_model = _load_connor_model_resolver()
         cfg = load_chatroom_config()
-        model_key = _resolve_connor_model(cfg.get("connor_model"))
+        picked = pick_random_model_from_pool("connor", cfg, available_models=MODELS, require_vision=bool(fresh_fname))
+        model_key = _resolve_connor_model(picked or cfg.get("connor_model"))
         core_msg_id = f"cm_{int(time.time() * 1000)}_cr"
         usage_meta = _new_background_meta()
         core_tts = None
@@ -1865,6 +1868,7 @@ class CameraMonitor:
             [],
             reasoning_content,
             system_atts=system_atts,
+            model_key=model_key,
         )
         await _broadcast_trigger_debug(
             msg_id=core_msg_id,
@@ -1948,14 +1952,15 @@ class CameraMonitor:
         )
         target = target_override or schedule_mgr._resolve_target({"origin": "aion"})
         is_chatroom = target["type"] == "chatroom"
+        from chatroom import insert_private_assistant_message, load_chatroom_config, resolve_aion_model_with_pool
         if is_chatroom:
             try:
-                from chatroom import load_chatroom_config
                 chatroom_model = (load_chatroom_config().get("aion_model") or "").strip()
                 if chatroom_model:
                     model_key = chatroom_model
             except Exception:
                 pass
+        model_key, _ = resolve_aion_model_with_pool(model_key, allow_random=True, require_vision=True)
 
         # 统一时间线：合并私聊 + 群聊消息
         from context_builder import fetch_merged_timeline, render_merged_timeline
@@ -2130,6 +2135,7 @@ class CameraMonitor:
                 [],
                 reasoning_content,
                 system_atts=system_atts,
+                model_key=model_key,
             )
         else:
             now = time.time()
@@ -2162,16 +2168,22 @@ class CameraMonitor:
 
             async with get_db() as db:
                 now2 = time.time()
-                await db.execute(
-                    "INSERT INTO messages (id, conv_id, role, content, created_at, attachments, reasoning_content) VALUES (?,?,?,?,?,?,?)",
-                    (core_msg_id, conv_id, "assistant", full_text, now2, "[]", reasoning_content)
+                await insert_private_assistant_message(
+                    db,
+                    msg_id=core_msg_id,
+                    conv_id=conv_id,
+                    content=full_text,
+                    created_at=now2,
+                    attachments_json="[]",
+                    reasoning_content=reasoning_content,
+                    model_key=model_key,
                 )
                 await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now2, conv_id))
                 await db.commit()
 
             core_msg = {"id": core_msg_id, "conv_id": conv_id, "role": "assistant",
                         "content": full_text, "created_at": now2, "attachments": [],
-                        "reasoning_content": reasoning_content}
+                        "reasoning_content": reasoning_content, "model_key": model_key or ""}
             await manager.broadcast({"type": "msg_created", "data": core_msg})
 
             # 延迟导入避免循环
@@ -2696,18 +2708,25 @@ async def perform_cam_check(conv_id: str, model_key: str):
                "attachments": system_atts}
     await manager.broadcast({"type": "msg_created", "data": sys_msg})
 
+    from chatroom import insert_private_assistant_message
     now = time.time()
     async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments, reasoning_content) VALUES (?,?,?,?,?,?,?)",
-            (msg_id, conv_id, "assistant", full_text, now, "[]", reasoning_content)
+        await insert_private_assistant_message(
+            db,
+            msg_id=msg_id,
+            conv_id=conv_id,
+            content=full_text,
+            created_at=now,
+            attachments_json="[]",
+            reasoning_content=reasoning_content,
+            model_key=model_key,
         )
         await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
         await db.commit()
 
     ai_msg = {"id": msg_id, "conv_id": conv_id, "role": "assistant",
               "content": full_text, "created_at": now, "attachments": [],
-              "reasoning_content": reasoning_content}
+              "reasoning_content": reasoning_content, "model_key": model_key or ""}
     await manager.broadcast({"type": "msg_created", "data": ai_msg})
     await _broadcast_trigger_debug(
         msg_id=msg_id,

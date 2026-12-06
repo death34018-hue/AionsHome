@@ -62,6 +62,45 @@ body[data-theme="dark"] .clock-widget {
   margin-top: 4px;
   opacity: 0.8;
 }
+.home-net-pill {
+  position: absolute;
+  top: 44px;
+  right: 20px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid rgba(58,46,34,0.14);
+  border-radius: 999px;
+  background: rgba(255,255,255,0.58);
+  backdrop-filter: blur(8px);
+  color: #3a2e22;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.1px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.14s ease, opacity 0.18s ease;
+}
+.home-net-pill:active { transform: scale(0.95); }
+body[data-theme="dark"] .home-net-pill {
+  border-color: rgba(180,192,255,0.22);
+  background: rgba(17,24,58,0.58);
+  color: #e6ebff;
+}
+.home-net-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #94a3b8;
+}
+.home-net-pill[data-state="ok"] .home-net-dot { background: #22c55e; }
+.home-net-pill[data-state="slow"] .home-net-dot { background: #f59e0b; }
+.home-net-pill[data-state="offline"] .home-net-dot { background: #ef4444; }
+.home-net-pill[data-state="checking"] .home-net-dot { background: #94a3b8; }
 
 /* ── 应用图标区 ── */
 .app-pages {
@@ -535,6 +574,10 @@ body[data-theme="dark"] .gsi-title { color: rgba(244,246,255,0.70); }
 
     <!-- 时钟小组件 -->
     <div class="clock-widget" id="clockWidget" title="切换白天/黑夜模式">
+      <button type="button" class="home-net-pill" id="homeNetPill" data-state="checking" aria-label="当前连接线路，点击测速">
+        <span class="home-net-dot" aria-hidden="true"></span>
+        <span id="homeNetLabel">检测中…</span>
+      </button>
       <div class="clock-time" id="clockTime"></div>
       <div class="clock-date" id="clockDate"></div>
     </div>
@@ -585,6 +628,7 @@ const APPS = [
   { id: 'music-box', name: '小音乐盒', icon: '/public/music-box-icon.svg', url: '/music-box' },
   { id: 'music-station', name: '点歌台', icon: '/public/funIcon_0032_点歌台.png', url: '/music-station' },
   { id: 'album', name: '相册', icon: '/public/funIcon_0033_相册.png', url: '/album' },
+  { id: 'image-studio', name: '画图室', icon: '/public/image-studio-icon.svg?v=20261203', url: '/image-studio' },
   { id: 'taobao', name: '逛淘宝', icon: '/public/funIcon_0034_逛淘宝.png', url: '/taobao' },
   { id: 'lounge-friends', name: '好友串门', icon: '/public/funIcon_0030_好友串门.png', url: '/lounge-friends',
     board: { name: '会客室', icon: '/public/funIcon_0036_留言板.png', url: '/lounge-board' } },
@@ -1357,6 +1401,17 @@ syncLayoutFromServer();
 updateClock();
 setInterval(updateClock, 15000);
 document.getElementById('clockWidget').addEventListener('click', toggleAionTheme);
+document.getElementById('homeNetPill').addEventListener('click', e => {
+  e.stopPropagation();
+  probeHomeNetwork({ showFeedback: true, force: true });
+});
+window.addEventListener('online', () => probeHomeNetwork({ force: true }));
+window.addEventListener('offline', () => setHomeNetPillState('offline', '已断网'));
+const _prevHomeSubPageVisibility = window.onAionSubPageVisibilityChanged;
+window.onAionSubPageVisibilityChanged = visible => {
+  _prevHomeSubPageVisibility?.(visible);
+  if (visible) probeHomeNetwork();
+};
 document.getElementById('appPages').addEventListener('pointerdown', handlePagesPointerDown);
 document.getElementById('appPages').addEventListener('pointermove', handlePagesPointerMove);
 document.getElementById('appPages').addEventListener('pointerup', handlePagesPointerUp);
@@ -1375,7 +1430,10 @@ document.getElementById('pageDots').addEventListener('click', e => {
 new ResizeObserver(renderApps).observe(document.getElementById('appPages'));
 window.addEventListener('focus', requestLayoutSync);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) requestLayoutSync();
+  if (!document.hidden) {
+    requestLayoutSync();
+    probeHomeNetwork();
+  }
 });
 document.getElementById('globalSearchForm').addEventListener('submit', runGlobalSearch);
 document.getElementById('globalSearchOverlay').addEventListener('click', e => {
@@ -1384,6 +1442,80 @@ document.getElementById('globalSearchOverlay').addEventListener('click', e => {
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeGlobalSearch();
 });
+
+/* ── 网络线路状态胶囊（零轮询） ── */
+function classifyHomeNetworkRoute(hostname) {
+  const host = String(hostname || '').trim().toLowerCase();
+  if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
+    return { kind: 'local', label: '本机' };
+  }
+  const tsMatch = host.match(/^100\.(\d+)\.\d+\.\d+$/);
+  if (tsMatch) {
+    const second = Number(tsMatch[1]);
+    if (second >= 64 && second <= 127) {
+      return { kind: 'tailscale', label: '户外 Tailscale' };
+    }
+  }
+  if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) {
+    return { kind: 'wifi', label: '家庭 WiFi' };
+  }
+  return { kind: 'cloudflare', label: '户外 CF' };
+}
+
+let _homeNetLastProbeAt = 0;
+let _homeNetInFlight = false;
+let _homeNetLastState = 'checking';
+
+function setHomeNetPillState(state, text) {
+  _homeNetLastState = state;
+  const pill = document.getElementById('homeNetPill');
+  const label = document.getElementById('homeNetLabel');
+  if (pill) pill.dataset.state = state;
+  if (label) label.textContent = text;
+}
+
+async function probeHomeNetwork({ showFeedback = false, force = false } = {}) {
+  const route = classifyHomeNetworkRoute(location.hostname);
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    _homeNetLastProbeAt = Date.now();
+    setHomeNetPillState('offline', '已断网');
+    if (showFeedback) showToast('手机当前未连接网络');
+    return;
+  }
+  const now = Date.now();
+  if (!force && (_homeNetInFlight || (now - _homeNetLastProbeAt < 30000 && _homeNetLastState !== 'offline'))) {
+    return;
+  }
+  _homeNetInFlight = true;
+  if (showFeedback || _homeNetLastState === 'checking') {
+    setHomeNetPillState('checking', `${route.label} · 测速中`);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  const t0 = performance.now();
+  try {
+    const res = await fetch('/api/network-check/ping', { cache: 'no-store', signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const rtt = Math.max(1, Math.round(performance.now() - t0));
+    _homeNetLastProbeAt = Date.now();
+    const state = rtt >= 400 ? 'slow' : 'ok';
+    setHomeNetPillState(state, `${route.label} · ${rtt}ms`);
+    if (showFeedback) {
+      showToast(state === 'slow' ? `当前：${route.label}（${rtt}ms，偏慢）` : `当前：${route.label}（${rtt}ms）`);
+    }
+  } catch (e) {
+    clearTimeout(timer);
+    _homeNetLastProbeAt = Date.now();
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    setHomeNetPillState('offline', isOffline ? '已断网' : `${route.label} · 未连上`);
+    if (showFeedback) {
+      showToast(isOffline ? '手机当前未连接网络' : `${route.label}暂时连不上服务器`);
+    }
+  } finally {
+    _homeNetInFlight = false;
+  }
+}
 
 /* ── 朋友圈未读红点检查 ── */
 async function checkMomentsUnread() {
@@ -1396,6 +1528,7 @@ async function checkMomentsUnread() {
 }
 checkMomentsUnread();
 setInterval(checkMomentsUnread, 60000);
+probeHomeNetwork({ force: true });
 </script>
 <script>if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');</script>
 <script src="/static/ambience-sync.js?v=20261118"></script>

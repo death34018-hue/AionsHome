@@ -7,6 +7,7 @@ import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -301,6 +302,18 @@ class AlbumStore:
                 [(actor, time.time(), photo_id) for photo_id in photo_ids])
 
 
+_generated_image_sink: ContextVar = ContextVar("generated_image_sink", default=None)
+
+
+@contextmanager
+def use_generated_image_sink(sink):
+    token = _generated_image_sink.set(sink)
+    try:
+        yield
+    finally:
+        _generated_image_sink.reset(token)
+
+
 @lru_cache(maxsize=1)
 def get_album_store() -> AlbumStore:
     return AlbumStore(ALBUM_DIR)
@@ -308,6 +321,11 @@ def get_album_store() -> AlbumStore:
 
 async def save_generated_image(data: bytes, *, prompt: str, model: str, actor: str = "",
                                kind: str = "draw", reference_bytes: bytes | None = None) -> str:
+    if (sink := _generated_image_sink.get()) is not None:
+        return await sink(
+            data, prompt=prompt, model=model, actor=actor,
+            kind=kind, reference_bytes=reference_bytes,
+        )
     photo = await asyncio.to_thread(get_album_store().save_photo, data, source="generated",
                                    actor=actor or "aion", kind=kind, prompt=prompt, model=model,
                                    reference_bytes=reference_bytes)

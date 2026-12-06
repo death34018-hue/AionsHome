@@ -78,11 +78,13 @@ public class LauncherActivity extends AppCompatActivity {
         TextView tvCloudflare = findViewById(R.id.tvCloudflareUrl);
         TextView tvOutdoor    = findViewById(R.id.tvOutdoorUrl);
         TextView tvHomecomingHint = findViewById(R.id.tvHomecomingHint);
+        Button   btnAutoRoute = findViewById(R.id.btnAutoRoute);
         Button   btnHome      = findViewById(R.id.btnHome);
         Button   btnCloudflare= findViewById(R.id.btnCloudflare);
         Button   btnOutdoor   = findViewById(R.id.btnOutdoor);
         Button   btnHomecoming= findViewById(R.id.btnHomecoming);
         CheckBox cbRemember   = findViewById(R.id.cbRemember);
+        cbRemember.setChecked(AutoRouteManager.isAutoRouteEnabled(this));
 
         tvHome.setText(URL_HOME);
         tvCloudflare.setText(URL_CLOUDFLARE);
@@ -100,19 +102,36 @@ public class LauncherActivity extends AppCompatActivity {
             tvHomecomingHint.setText("有归巢数据等待手动回传");
         }
 
+        btnAutoRoute.setOnClickListener(v -> {
+            btnAutoRoute.setEnabled(false);
+            btnAutoRoute.setText("✨  正在识别网络…");
+            AutoRouteManager.setAutoRouteEnabled(this, true);
+            String currentSaved = ConnectionEndpoint.normalizePageUrl(
+                    prefs.getString(KEY_URL, URL_HOME));
+            AutoRouteManager.shared().resolveAsync(this, currentSaved, true, (resolvedUrl, urgent) -> {
+                if (isFinishing() || isDestroyed()) return;
+                saveIfNeeded(prefs, true, resolvedUrl);
+                refreshHomecomingBackup(resolvedUrl, true);
+                launchWebView(resolvedUrl);
+            });
+        });
+
         btnHome.setOnClickListener(v -> {
+            AutoRouteManager.setAutoRouteEnabled(this, false);
             saveIfNeeded(prefs, cbRemember.isChecked(), URL_HOME);
             refreshHomecomingBackup(URL_HOME, true);
             launchWebView(URL_HOME);
         });
 
         btnCloudflare.setOnClickListener(v -> {
+            AutoRouteManager.setAutoRouteEnabled(this, false);
             saveIfNeeded(prefs, cbRemember.isChecked(), URL_CLOUDFLARE);
             refreshHomecomingBackup(URL_CLOUDFLARE, true);
             launchWebView(URL_CLOUDFLARE);
         });
 
         btnOutdoor.setOnClickListener(v -> {
+            AutoRouteManager.setAutoRouteEnabled(this, false);
             saveIfNeeded(prefs, cbRemember.isChecked(), URL_OUTDOOR);
             refreshHomecomingBackup(URL_OUTDOOR, true);
             launchWebView(URL_OUTDOOR);

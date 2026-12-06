@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>画图室</title>
+<link rel="icon" href="/public/image-studio-icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/common.css?v=20261203">
+<link rel="stylesheet" href="/static/image-anchors.css?v=20261022">
+<link rel="stylesheet" href="/static/image-viewer.css?v=20261024">
+<link rel="stylesheet" href="/static/image-studio.css?v=20261203">
+<script src="/static/common.js?v=20261203"></script>
+</head>
+<body>
+<div class="sub-page studio-page">
+  <header class="top-bar studio-topbar">
+    <button type="button" class="back-btn" aria-label="返回" onclick="navigateSubPageBack()">←</button>
+    <h2>画图室</h2>
+    <button type="button" id="settingsBtn" class="studio-icon-btn" title="生图配置" aria-label="前往生图设置">⚙</button>
+  </header>
+
+  <main class="page-content studio-main" id="studioMain">
+    <!-- 线路切换 -->
+    <section class="studio-card" aria-label="生图线路">
+      <div class="studio-route-pills" id="routePills" role="radiogroup" aria-label="选择生图线路"></div>
+      <div class="studio-route-meta" id="routeMeta"></div>
+      <div class="studio-subrow" id="flowModelRow" hidden>
+        <div class="studio-chip-row" id="flowModelPills"></div>
+        <input type="text" id="flowCustomInput" class="form-input studio-mono-input" placeholder="输入 Flow AI 模型 ID，如 seedream_5_5" autocomplete="off" autocapitalize="none" spellcheck="false" hidden>
+      </div>
+      <div class="studio-subrow" id="openaiPresetRow" hidden>
+        <div class="studio-chip-row" id="openaiPresetPills"></div>
+      </div>
+      <div class="studio-subrow studio-format-row" id="gifFormatRow" hidden>
+        <span class="studio-sub-label">输出格式</span>
+        <div class="studio-chip-row" id="formatPills">
+          <button type="button" class="studio-chip active" data-format="">静图</button>
+          <button type="button" class="studio-chip" data-format="gif">GIF 动图</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 人物锚点与参考图 -->
+    <section class="studio-card" aria-label="人物锚点与参考图">
+      <div class="studio-card-head">
+        <div class="studio-card-title">
+          <span>参考图</span>
+          <span class="studio-count-pill" id="refCountPill">未选</span>
+        </div>
+        <button type="button" class="studio-link-btn" id="manageAnchorsBtn">管理锚点</button>
+      </div>
+
+      <div class="studio-anchor-strip" id="anchorStrip" aria-label="人物锚点列表"></div>
+
+      <div class="studio-upload-strip" id="uploadStrip">
+        <label class="studio-upload-btn" for="refFileInput">
+          <span class="studio-upload-plus">+</span>
+          <span>上传</span>
+        </label>
+        <input id="refFileInput" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
+        <div class="studio-ref-thumbs" id="refThumbs"></div>
+      </div>
+
+      <div class="studio-purpose-wrap" id="refPurposeWrap" hidden>
+        <input id="refPurposeInput" type="text" class="form-input studio-purpose-input" maxlength="120" placeholder="参考重点（可选）：如姿势、构图、穿搭或环境，留空自动参考">
+      </div>
+    </section>
+
+    <!-- 提示词与生图按钮 -->
+    <section class="studio-card" aria-label="画图提示词">
+      <div class="studio-card-head">
+        <span class="studio-card-title">提示词</span>
+        <button type="button" class="studio-link-btn" id="clearPromptBtn" hidden>清空</button>
+      </div>
+      <textarea id="promptInput" class="form-input studio-prompt-input" rows="4" placeholder="描述你想画的画面、人物动作、穿搭、光线与构图（支持中英文，Ctrl+Enter 可直接生图）"></textarea>
+
+      <div class="studio-aspect-strip" id="aspectPills" role="radiogroup" aria-label="画面比例"></div>
+
+      <button type="button" id="generateBtn" class="studio-primary-btn">开始生图</button>
+    </section>
+
+    <!-- 进行中与失败任务 -->
+    <section class="studio-jobs-section" id="jobsSection" hidden aria-label="生图任务状态">
+      <div class="studio-section-head">
+        <span>任务进度</span>
+      </div>
+      <div class="studio-jobs-list" id="jobsList"></div>
+    </section>
+
+    <!-- 最近生成 -->
+    <section class="studio-history-section" aria-label="最近生成">
+      <div class="studio-section-head">
+        <span>最近生成</span>
+        <span class="studio-history-count" id="historyCount"></span>
+      </div>
+      <div class="studio-empty" id="historyEmpty" hidden>还没有作品，选好线路和参考图开始画第一张吧</div>
+      <div class="studio-grid" id="historyGrid"></div>
+      <button type="button" class="studio-more-btn" id="loadMoreBtn" hidden>加载更多</button>
+    </section>
+  </main>
+</div>
+
+<!-- 作品详情 Bottom Sheet -->
+<dialog id="itemSheet" class="studio-sheet" aria-labelledby="sheetTitle">
+  <div class="studio-sheet-body">
+    <div class="studio-sheet-head">
+      <h3 id="sheetTitle">作品详情</h3>
+      <button type="button" class="studio-sheet-close" id="sheetCloseBtn" aria-label="关闭">×</button>
+    </div>
+    <div class="studio-sheet-meta" id="sheetMeta"></div>
+    <div class="studio-sheet-prompt" id="sheetPrompt"></div>
+    <div class="studio-sheet-actions">
+      <button type="button" class="studio-action-btn" id="sheetReuseBtn">填入提示词</button>
+      <button type="button" class="studio-action-btn" id="sheetRefBtn">作为参考图</button>
+      <button type="button" class="studio-action-btn" id="sheetAlbumBtn">存入家庭相册</button>
+      <button type="button" class="studio-action-btn" id="sheetSaveBtn">保存原图</button>
+      <button type="button" class="studio-action-btn danger" id="sheetDeleteBtn">删除</button>
+    </div>
+  </div>
+</dialog>
+
+<script src="/static/image-anchors.js?v=20261203"></script>
+<script src="/static/image-viewer.js?v=20261024"></script>
+<script src="/static/image-studio.js?v=20261204-2"></script>
+</body>
+</html>

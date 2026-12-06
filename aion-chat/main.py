@@ -39,6 +39,7 @@ from config import BASE_DIR, DATA_DIR, PUBLIC_DIR, UPLOADS_DIR, ALBUM_IMAGES_DIR
 from database import init_db, get_db
 from active_window_state import restore_active_windows
 from agy_usage import UsageMonitor, monitor as agy_usage_monitor
+from antigravity_acp import shutdown as shutdown_antigravity_acp
 from antigravity_cli import update_loop as agy_update_loop
 from codex_app_server import query_codex_quota
 from ws import manager
@@ -82,6 +83,7 @@ from chat_ambience import router as chat_ambience_router
 from rps import router as rps_router
 from routes import doudizhu as doudizhu_routes
 from routes import table_games as table_games_routes
+from routes import undercover as undercover_routes
 from routes import seeky as seeky_routes
 from routes import wallet as wallet_routes
 from routes import connor_wallet as connor_wallet_routes
@@ -95,6 +97,7 @@ from routes import autonomy as autonomy_routes
 from routes import persona_evolution as persona_evolution_routes
 from routes import wishes as wishes_routes
 from routes import doodle_board as doodle_board_routes
+from routes import image_studio as image_studio_routes
 from routes import xhs_lite as xhs_lite_routes
 from routes import capabilities as capabilities_routes
 from routes import english_corner as english_corner_routes
@@ -254,6 +257,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         await stop_peer_dm()
+        await shutdown_antigravity_acp()
         qq_social_task.cancel()
         agy_update_task.cancel()
         await asyncio.gather(qq_social_task, agy_update_task, return_exceptions=True)
@@ -397,6 +401,7 @@ app.include_router(chat_ambience_router)
 app.include_router(rps_router)
 app.include_router(doudizhu_routes.router)
 app.include_router(table_games_routes.router)
+app.include_router(undercover_routes.router)
 # Optional game: failures must not prevent the rest of the home from starting.
 try:
     from billiards.routes import install as install_billiards
@@ -418,6 +423,7 @@ app.include_router(autonomy_routes.router)
 app.include_router(persona_evolution_routes.router)
 app.include_router(wishes_routes.router)
 app.include_router(doodle_board_routes.router)
+app.include_router(image_studio_routes.router)
 app.include_router(xhs_lite_routes.router)
 app.include_router(capabilities_routes.router)
 from routes import compositions as composition_routes
@@ -653,6 +659,10 @@ async def doudizhu_page():
 async def table_games_page():
     return FileResponse(BASE_DIR / "static" / "table-games.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
+@app.get("/undercover")
+async def undercover_page():
+    return FileResponse(BASE_DIR / "static" / "undercover.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+
 @app.get("/seeky")
 async def seeky_page():
     return FileResponse(BASE_DIR / "static" / "seeky.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
@@ -665,6 +675,10 @@ async def wishes_page():
 @app.get("/doodle-board")
 async def doodle_board_page():
     return FileResponse(BASE_DIR / "static" / "doodle-board.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+
+@app.get("/image-studio")
+async def image_studio_page():
+    return FileResponse(BASE_DIR / "static" / "image-studio.html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 @app.get("/xhs-lite")
 async def xhs_lite_page():
@@ -718,8 +732,11 @@ async def websocket_endpoint(ws: WebSocket):
                         can_play=msg.get("can_play", True),
                         active_at=active_at,
                     )
+                elif msg.get("type") == "tts_handoff_background":
+                    await manager.handoff_tts_to_background(ws, msg.get("items") or [])
                 elif msg.get("type") == "register_client":
                     manager.register_client_id(ws, msg.get("client_id", ""))
+                    await manager.flush_pending_background_handoff(ws)
                 elif msg.get("type") == "pet_state":
                     manager.set_pet_state(ws, msg.get("enabled", False))
                 elif msg.get("type") == "step_diag":

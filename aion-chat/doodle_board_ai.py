@@ -130,14 +130,17 @@ def _build_summon_prompt(
 
 async def _default_call_actor(actor: str, messages: list[dict[str, Any]]) -> str:
     from ai_providers import stream_ai
-    from autonomy import _actor_context, _collect
-    from routes.chatroom import _resolve_aion_model, _stream_connor_model
+    from autonomy import _actor_context, _collect, _messages_have_images
+    from routes.chatroom import _resolve_aion_chat_model, _resolve_connor_chat_model, _stream_connor_model
 
     base_ctx = await _actor_context(actor, limit=12, include_history=True)
     full_messages = [*base_ctx, *messages]
+    need_vision = _messages_have_images(full_messages)
     if actor == "connor":
-        return await _collect(_stream_connor_model(full_messages, meta={"_doodle_board": actor}))
-    return await _collect(stream_ai(full_messages, _resolve_aion_model(), meta={"_doodle_board": actor}))
+        model_key, _ = _resolve_connor_chat_model(allow_random=True, require_vision=need_vision)
+        return await _collect(_stream_connor_model(full_messages, model_key, meta={"_doodle_board": actor}))
+    model_key, _ = _resolve_aion_chat_model(allow_random=True, require_vision=need_vision)
+    return await _collect(stream_ai(full_messages, model_key, meta={"_doodle_board": actor}))
 
 
 def _extract_valid_entries(actor: str, parsed: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:

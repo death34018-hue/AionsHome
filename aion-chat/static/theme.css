@@ -101,6 +101,23 @@ body[data-theme="dark"] .ask-popup-card .ask-input-row input {
   color: var(--text);
 }
 
+body[data-theme="dark"] select {
+  color-scheme: dark;
+}
+body[data-theme="dark"] select option,
+body[data-theme="dark"] select optgroup {
+  background-color: #101741;
+  color: var(--text, #f5f7ff);
+}
+body[data-theme="light"] select {
+  color-scheme: light;
+}
+body[data-theme="light"] select option,
+body[data-theme="light"] select optgroup {
+  background-color: #ffffff;
+  color: var(--text, #3a2e22);
+}
+
 body[data-theme="dark"] input::placeholder,
 body[data-theme="dark"] textarea::placeholder {
   color: var(--text3);

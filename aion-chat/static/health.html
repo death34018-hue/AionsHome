@@ -18,6 +18,8 @@
   --sleep-deep: #4f6fd0;
   --sleep-light: #9db4f0;
   --sleep-rem: #b08ae6;
+  --sleep-nap: #60c3b6;
+  --sleep-trend: #ff8a5b;
   --surface-solid: #ffffff;
   --tile-bg: var(--bg);
   --card-shadow: 0 1px 2px rgba(74,59,50,.04), 0 6px 20px rgba(74,59,50,.06);
@@ -33,6 +35,8 @@ body[data-theme="dark"] {
   --sleep-deep: #6f8cff;
   --sleep-light: #a9bcff;
   --sleep-rem: #c3a2ff;
+  --sleep-nap: #68d8c8;
+  --sleep-trend: #ffa477;
   --surface-solid: #0b1033;
   --tile-bg: rgba(5, 9, 35, 0.54);
   --card-shadow: none;
@@ -81,6 +85,7 @@ body[data-theme="dark"] {
 .weight-chart { position: relative; min-height: 188px; margin: 0 -4px; }
 .weight-legend { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px; color: var(--text3); font-size: 11px; }
 .weight-legend-items { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.weight-legend-items[hidden] { display: none; }
 .legend-line { display: inline-flex; align-items: center; gap: 5px; }
 .legend-line i { display: inline-block; width: 12px; height: 2px; border-radius: 2px; background: var(--health); }
 .legend-line.trend i { height: 0; border-top: 2px dashed var(--health2); background: transparent; }
@@ -151,6 +156,76 @@ body[data-theme="dark"] {
 .wlc-xlabel { fill: var(--text3); font-size: 10px; font-variant-numeric: tabular-nums; }
 .weekly-empty { color: var(--text3); font-size: 12px; text-align: center; padding: 14px 0; }
 
+/* 睡眠主卡、双视图图表与洞察 */
+.sleep-hero-right { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex-shrink: 0; }
+.sleep-hero-top { display: flex; align-items: center; gap: 6px; }
+.sleep-controls { display: flex; align-items: center; gap: 8px; margin: 14px 0 8px; }
+.sleep-controls .range-seg { flex: 1; margin: 0; }
+.sleep-mode-seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; padding: 3px; background: var(--surface2); border-radius: 10px; flex-shrink: 0; }
+.sleep-mode-seg button { border: 0; background: transparent; color: var(--text2); border-radius: 8px; min-height: 32px; padding: 0 10px; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.sleep-mode-seg button.active { background: var(--surface-solid); color: var(--health3); font-weight: 700; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.sleep-chart { position: relative; min-height: 204px; margin: 0 -4px; }
+.sc-root { position: relative; touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+.sc-band { fill: var(--health-soft); }
+.sc-target-line { stroke: var(--health2); stroke-width: 1.4; stroke-dasharray: 4 3; opacity: .75; }
+.sc-target-label { fill: var(--health2); font-size: 10px; font-weight: 700; }
+.sc-seg-deep { fill: var(--sleep-deep); }
+.sc-seg-light { fill: var(--sleep-light); }
+.sc-seg-rem { fill: var(--sleep-rem); }
+.sc-seg-nap { fill: var(--sleep-nap); }
+.sc-seg-manual { fill: var(--health3); opacity: .82; }
+.sc-trend-line { fill: none; stroke: var(--sleep-trend); stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; }
+.sc-trend-last { fill: var(--sleep-trend); stroke: var(--surface-solid); stroke-width: 2; }
+.sc-avg-bed { stroke: var(--health3); stroke-width: 1.3; stroke-dasharray: 4 3; opacity: .75; }
+.sc-avg-wake { stroke: var(--health2); stroke-width: 1.3; stroke-dasharray: 4 3; opacity: .75; }
+.sc-avg-label { font-size: 10px; font-weight: 700; }
+.sc-avg-label.bed { fill: var(--health3); }
+.sc-avg-label.wake { fill: var(--health2); }
+.sc-capsule { fill: rgba(157, 180, 240, .88); }
+.sc-capsule.hit { fill: var(--sleep-deep); }
+.sc-sel-dot { fill: var(--sleep-trend); stroke: var(--surface-solid); stroke-width: 2.5; }
+.sc-tip { position: absolute; z-index: 2; min-width: 146px; max-width: 230px; padding: 8px 10px; border-radius: 10px; background: var(--surface-solid); border: 1px solid var(--border); box-shadow: 0 6px 18px rgba(0,0,0,.14); color: var(--text2); font-size: 12px; }
+.sc-tip[hidden] { display: none; }
+.sc-tip-clock { margin-top: 2px; color: var(--health3); font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.sc-tip-stages { margin-top: 2px; color: var(--text2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.sc-tip-extra { margin-top: 2px; color: var(--text3); font-size: 11px; }
+.sc-tip-edit { background: rgba(79, 125, 217, .12); color: var(--health3); }
+.legend-swatch { display: inline-flex; align-items: center; gap: 4px; }
+.legend-swatch[hidden] { display: none; }
+.legend-swatch i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; }
+.legend-line.sleep-trend i { background: var(--sleep-trend); }
+.legend-line.sleep-target i { height: 0; border-top: 2px dashed var(--health2); background: transparent; }
+.sleep-wlc-line { fill: none; stroke: var(--health3); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.sleep-wlc-stop-top { stop-color: var(--health3); stop-opacity: .18; }
+.sleep-wlc-stop-bottom { stop-color: var(--health3); stop-opacity: 0; }
+.sleep-wlc-dot { fill: var(--health3); }
+.sleep-wlc-dot.low { fill: var(--surface-solid); stroke: var(--health3); stroke-width: 2; }
+.sleep-wlc-dot.last { fill: var(--health3); stroke: var(--surface-solid); stroke-width: 2; }
+.sleep-detail-fold { border-top: 1px solid var(--border); padding-top: 10px; }
+.sleep-detail-fold > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; list-style: none; -webkit-tap-highlight-color: transparent; }
+.sleep-detail-fold > summary::-webkit-details-marker { display: none; }
+.sleep-detail-fold > summary > .muted { margin-left: auto; }
+.sleep-detail-fold > summary::after { content: '›'; color: var(--text3); font-size: 20px; line-height: 1; transition: transform .15s; }
+.sleep-detail-fold[open] > summary { margin-bottom: 8px; }
+.sleep-detail-fold[open] > summary::after { transform: rotate(90deg); }
+.sleep-detail-list { display: grid; gap: 6px; max-height: 310px; overflow: auto; }
+.sleep-detail-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--tile-bg); color: inherit; font: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.sleep-detail-left { min-width: 0; }
+.sleep-detail-top { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
+.sleep-detail-clock { color: var(--text2); font-size: 11.5px; font-weight: 600; }
+.sleep-detail-mini-bar { display: flex; gap: 1px; height: 4px; margin-top: 5px; border-radius: 3px; overflow: hidden; background: var(--surface2); }
+.sleep-detail-mini-bar span { display: block; height: 100%; }
+.sleep-detail-sub { margin-top: 4px; color: var(--text3); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sleep-detail-right { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex-shrink: 0; }
+.sleep-detail-total { color: var(--text); font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.sleep-detail-total.hit { color: var(--health3); }
+.sleep-detail-badge { font-size: 10.5px; color: var(--text3); font-weight: 600; }
+.sleep-detail-badge.hit { color: var(--health2); }
+.sleep-box-link { margin-top: 8px; display: flex; justify-content: flex-end; }
+.sleep-box-link button { border: 0; background: transparent; color: var(--health3); font-size: 12px; font-weight: 700; padding: 2px 0; cursor: pointer; }
+.sleep-source-hint { margin-bottom: 10px; padding: 7px 10px; border-radius: 9px; background: rgba(79,125,217,.08); color: var(--health3); font-size: 11.5px; line-height: 1.45; }
+.sleep-source-hint[hidden] { display: none; }
+
 /* 姨妈期、步数小卡 */
 .mini-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .mini-card { min-width: 0; padding: 12px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
@@ -182,11 +257,15 @@ body[data-theme="dark"] .day-cell.today { border-color: var(--health); }
 .day-num { color: var(--text2); font-size: 11px; }
 .day-cell.today .day-num { color: var(--health); font-weight: 800; }
 .day-weight { margin-top: auto; color: var(--health2); font-size: 9.5px; font-weight: 700; letter-spacing: -.3px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.day-sleep { color: var(--health3); font-size: 9px; font-weight: 700; letter-spacing: -.3px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.day-weight + .day-sleep { margin-top: 1px; }
+.day-sleep:first-of-type { margin-top: auto; }
 .day-period { position: absolute; top: 6px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--health); }
 .calendar-legend { display: flex; gap: 14px; margin-top: 8px; color: var(--text3); font-size: 11px; }
 .calendar-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .calendar-legend i { width: 8px; height: 8px; border-radius: 50%; }
 .calendar-legend .lg-weight { background: var(--health2); }
+.calendar-legend .lg-sleep { background: var(--health3); }
 .calendar-legend .lg-period { background: var(--health); }
 
 /* 底部记录面板 */
@@ -450,6 +529,96 @@ body[data-theme="dark"] .sleep-session-item { background: rgba(31, 39, 101, 0.4)
         </div>
       </section>
 
+      <section class="section sleep-card" id="sleepCard">
+        <div class="weight-hero">
+          <div class="weight-hero-main">
+            <div class="eyebrow">最近睡眠</div>
+            <div class="weight-big"><strong id="latestSleepValue">--</strong></div>
+            <div class="weight-meta" id="latestSleepMeta">暂无记录</div>
+          </div>
+          <div class="sleep-hero-right">
+            <div class="sleep-hero-top">
+              <span class="delta-chip" id="sleepDeltaChip">目标 7.5h</span>
+              <button class="card-icon-btn" type="button" aria-label="记录睡眠" title="记录睡眠" onclick="openSleepModal()">+</button>
+            </div>
+            <span class="delta-sub" id="sleepBedWakeSub" hidden></span>
+          </div>
+        </div>
+        <div class="sleep-controls">
+          <div class="sleep-mode-seg" id="sleepModeSeg" role="group" aria-label="睡眠图表视图">
+            <button type="button" data-mode="duration" class="active" onclick="setSleepMode('duration')">时长</button>
+            <button type="button" data-mode="schedule" onclick="setSleepMode('schedule')">作息</button>
+          </div>
+          <div class="range-seg" id="sleepRangeSeg" role="group" aria-label="睡眠曲线时间范围">
+            <button type="button" data-range="7" onclick="setSleepRange('7')">7天</button>
+            <button type="button" data-range="30" class="active" onclick="setSleepRange('30')">30天</button>
+            <button type="button" data-range="90" onclick="setSleepRange('90')">90天</button>
+            <button type="button" data-range="all" onclick="setSleepRange('all')">全部</button>
+          </div>
+        </div>
+        <div class="sleep-chart" id="sleepChart"></div>
+        <div class="weight-legend">
+          <span class="weight-legend-items" id="sleepLegendDuration">
+            <span class="legend-swatch"><i style="background:var(--sleep-deep)"></i>深睡</span>
+            <span class="legend-swatch"><i style="background:var(--sleep-light)"></i>浅睡</span>
+            <span class="legend-swatch"><i style="background:var(--sleep-rem)"></i>REM</span>
+            <span class="legend-swatch" id="sleepLegendNap" hidden><i style="background:var(--sleep-nap)"></i>小睡</span>
+            <span class="legend-line sleep-trend"><i></i>趋势</span>
+            <span class="legend-line sleep-target"><i></i>7.5h</span>
+            <span class="legend-band" id="sleepLegendBandDur" hidden><i></i>姨妈期</span>
+          </span>
+          <span class="weight-legend-items" id="sleepLegendSchedule" hidden>
+            <span class="legend-swatch"><i style="background:var(--sleep-deep)"></i>达标 ≥7.5h</span>
+            <span class="legend-swatch"><i style="background:var(--sleep-light)"></i>未达标 &lt;7.5h</span>
+            <span class="legend-band" id="sleepLegendBandSch" hidden><i></i>姨妈期</span>
+          </span>
+          <span>滑动画看每天</span>
+        </div>
+        <div class="weight-stats">
+          <div class="weight-stat"><span>日均时长</span><strong id="sleepStatAvg">--</strong></div>
+          <div class="weight-stat"><span>7.5h达标</span><strong id="sleepStatHit">--</strong></div>
+          <div class="weight-stat"><span>平均入睡</span><strong id="sleepStatBed">--</strong></div>
+        </div>
+      </section>
+
+      <section class="section insight-card" id="sleepInsightCard">
+        <div class="insight-head">
+          <div class="section-title">近期睡眠洞察</div>
+          <span class="insight-badge" id="sleepStatusBadge">记录中</span>
+        </div>
+        <div class="insight-summary" id="sleepInsightSummary">同步手环或记录睡眠后，这里会自动总结近7天作息和每周对比。</div>
+        <div class="insight-grid">
+          <div class="insight-metric">
+            <div class="insight-metric-label">近7天日均</div>
+            <div class="insight-metric-val" id="sleepInsightAvg">--</div>
+            <div class="insight-metric-sub" id="sleepInsightAvgSub">对比前7天</div>
+          </div>
+          <div class="insight-metric">
+            <div class="insight-metric-label">平均作息</div>
+            <div class="insight-metric-val" id="sleepInsightClock">--</div>
+            <div class="insight-metric-sub" id="sleepInsightClockSub">入睡–起床</div>
+          </div>
+          <div class="insight-metric">
+            <div class="insight-metric-label">深睡与达标</div>
+            <div class="insight-metric-val" id="sleepInsightDeep">--</div>
+            <div class="insight-metric-sub" id="sleepInsightDeepSub">目标 ≥7.5h</div>
+          </div>
+        </div>
+        <div class="weekly-section">
+          <div class="weekly-head">
+            <div class="eyebrow">每周平均睡眠</div>
+            <span class="muted">周一至周日 · 虚线为 7.5h</span>
+          </div>
+          <div class="weekly-chart" id="sleepWeeklyChart">
+            <div class="weekly-empty">记录满 2 周后显示周均走势</div>
+          </div>
+        </div>
+        <details class="sleep-detail-fold" id="sleepDetailFold">
+          <summary><span class="eyebrow">每日睡眠明细</span><span class="muted" id="sleepDetailCount">0 天</span></summary>
+          <div class="sleep-detail-list" id="sleepDetailList"></div>
+        </details>
+      </section>
+
       <div class="mini-grid">
         <section class="section mini-card" id="periodCard" onclick="openPeriodModal(latestPeriodId())">
           <div class="mini-head">
@@ -486,7 +655,7 @@ body[data-theme="dark"] .sleep-session-item { background: rgba(31, 39, 101, 0.4)
             <button type="button" aria-label="下个月" onclick="shiftMonth(1)">›</button>
           </div>
           <div class="calendar-grid" id="calendarGrid"></div>
-          <div class="calendar-legend"><span><i class="lg-weight"></i>体重</span><span><i class="lg-period"></i>姨妈期</span></div>
+          <div class="calendar-legend"><span><i class="lg-weight"></i>体重</span><span><i class="lg-sleep"></i>睡眠</span><span><i class="lg-period"></i>姨妈期</span></div>
         </div>
       </section>
     </div>
@@ -555,6 +724,7 @@ body[data-theme="dark"] .sleep-session-item { background: rgba(31, 39, 101, 0.4)
           <div class="sleep-bar" id="miBandSleepBar" hidden></div>
           <div class="sleep-meta sleep-legend" id="miBandSleepMeta">深睡 -- · 浅睡 -- · REM --</div>
           <div class="sleep-session-list" id="miBandSleepSessions"></div>
+          <div class="sleep-box-link"><button type="button" onclick="jumpToSleepCard()">查看睡眠趋势与明细 ›</button></div>
         </div>
       </section>
 
@@ -832,10 +1002,63 @@ body[data-theme="dark"] .sleep-session-item { background: rgba(31, 39, 101, 0.4)
       </div>
     </div>
   </div>
+
+  <div class="health-modal sheet" id="sleepModal" aria-hidden="true" onclick="if (event.target === this) closeHealthModal('sleepModal')">
+    <div class="health-dialog" role="dialog" aria-modal="true" aria-labelledby="sleepModalTitle">
+      <div class="sheet-handle"></div>
+      <div class="health-dialog-head">
+        <div class="health-dialog-title" id="sleepModalTitle">记录睡眠</div>
+        <button class="dialog-close" type="button" aria-label="关闭" onclick="closeHealthModal('sleepModal')">×</button>
+      </div>
+      <div class="sleep-source-hint" id="sleepSourceHint" hidden>手环同步记录 · 仅改备注不影响同步，改动时长将转为手动记录</div>
+      <div class="field-label">睡眠日期（按醒来那天归类）</div>
+      <div class="chip-row">
+        <button class="chip" type="button" data-sleep-offset="0" onclick="setSleepDateOffset(0)">今天</button>
+        <button class="chip" type="button" data-sleep-offset="1" onclick="setSleepDateOffset(1)">昨天</button>
+        <input class="chip chip-date" type="date" id="sleepDate" aria-label="选择睡眠日期" onchange="onSleepDateChange()">
+      </div>
+      <div class="form-grid" style="margin-top:12px">
+        <div class="input-wrap">
+          <label for="sleepStartTime">入睡时间</label>
+          <input type="time" id="sleepStartTime" onchange="onSleepTimeChanged()">
+        </div>
+        <div class="input-wrap">
+          <label for="sleepEndTime">醒来时间</label>
+          <input type="time" id="sleepEndTime" onchange="onSleepTimeChanged()">
+        </div>
+      </div>
+      <div class="form-grid" style="margin-top:8px">
+        <div class="input-wrap">
+          <label for="sleepTotalMin">总时长（分钟）</label>
+          <input type="number" id="sleepTotalMin" min="1" max="1440" step="1" placeholder="例如 450">
+        </div>
+        <div class="input-wrap">
+          <label for="sleepNapMin">小睡（分钟）</label>
+          <input type="number" id="sleepNapMin" min="0" max="600" step="1" value="0">
+        </div>
+      </div>
+      <div class="form-grid" style="margin-top:8px">
+        <div class="input-wrap">
+          <label for="sleepWakeMin">夜醒（分钟）</label>
+          <input type="number" id="sleepWakeMin" min="0" max="360" step="1" value="0">
+        </div>
+        <div class="input-wrap">
+          <label for="sleepNote">备注</label>
+          <input id="sleepNote" maxlength="100" placeholder="早睡、失眠、做梦等">
+        </div>
+      </div>
+      <div class="sheet-actions">
+        <button class="btn-delete" id="sleepDeleteBtn" type="button" hidden onclick="deleteSleepEntry()">删除</button>
+        <button class="btn-cancel" type="button" onclick="closeHealthModal('sleepModal')">取消</button>
+        <button class="btn-save" type="button" onclick="saveSleepEntry()">保存</button>
+      </div>
+    </div>
+  </div>
 </div>
 <script src="/static/theme.js?v=theme-20260606"></script>
 <script src="/static/common.js"></script>
 <script src="/static/health-weight-chart.js?v=20261201"></script>
+<script src="/static/health-sleep-chart.js?v=20261206"></script>
 <script>
 const DT_HEALTH_HEART = 0x0506;
 const DT_HEALTH_BLOOD = 0x0508;
@@ -881,7 +1104,7 @@ let reassemblyData = null, reassemblyFlag = false;
 let healthAccumulator = {};
 let pendingResponses = {};
 let historyData = {};
-let healthState = { weights: [], periods: [], ring: null, miBand: null, heartRates: [], heartConfig: null, heartEvents: [], location: null };
+let healthState = { weights: [], periods: [], sleeps: [], ring: null, miBand: null, heartRates: [], heartConfig: null, heartEvents: [], location: null };
 let calendarDate = new Date();
 let ringCandidates = [];
 let syncing = false;
@@ -1192,6 +1415,10 @@ function switchHealthTab(tab, persist = true) {
   $('healthTabRing').classList.toggle('active', isRing);
   if (persist) {
     try { localStorage.setItem(HEALTH_TAB_KEY, isRing ? 'ring' : 'body'); } catch (e) {}
+  }
+  if (!isRing) {
+    renderWeightChart();
+    renderSleepChart();
   }
 }
 function restoreHealthTab() {
@@ -2694,6 +2921,443 @@ function renderBodySummary() {
   renderPeriodSummary();
 }
 
+const SLEEP_RANGE_KEY = 'aion_health_sleep_range';
+const SLEEP_MODE_KEY = 'aion_health_sleep_mode';
+let sleepRange = '30';
+let sleepMode = 'duration';
+let sleepChart = null;
+let sleepSheetExisting = null;
+
+function sortedSleeps() {
+  return [...(healthState.sleeps || [])].sort((a, b) => b.sleep_date.localeCompare(a.sleep_date));
+}
+function sleepForDate(ds) {
+  return (healthState.sleeps || []).find(s => s.sleep_date === ds) || null;
+}
+function initSleepChart() {
+  try {
+    const savedR = localStorage.getItem(SLEEP_RANGE_KEY);
+    if (WEIGHT_RANGE_LABELS[savedR]) sleepRange = savedR;
+    const savedM = localStorage.getItem(SLEEP_MODE_KEY);
+    if (savedM === 'duration' || savedM === 'schedule') sleepMode = savedM;
+  } catch (e) {}
+  syncSleepControls();
+  if (window.HealthSleepChart) {
+    sleepChart = window.HealthSleepChart.create($('sleepChart'), { onEdit: ds => openSleepModal(ds) });
+  }
+}
+function setSleepRange(range) {
+  if (!WEIGHT_RANGE_LABELS[range]) return;
+  sleepRange = range;
+  try { localStorage.setItem(SLEEP_RANGE_KEY, range); } catch (e) {}
+  syncSleepControls();
+  renderSleepChart();
+}
+function setSleepMode(mode) {
+  if (mode !== 'duration' && mode !== 'schedule') return;
+  sleepMode = mode;
+  try { localStorage.setItem(SLEEP_MODE_KEY, mode); } catch (e) {}
+  syncSleepControls();
+  renderSleepChart();
+}
+function syncSleepControls() {
+  document.querySelectorAll('#sleepRangeSeg [data-range]').forEach(btn => {
+    const on = btn.dataset.range === sleepRange;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', String(on));
+  });
+  document.querySelectorAll('#sleepModeSeg [data-mode]').forEach(btn => {
+    const on = btn.dataset.mode === sleepMode;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', String(on));
+  });
+  const isDur = sleepMode === 'duration';
+  $('sleepLegendDuration').hidden = !isDur;
+  $('sleepLegendSchedule').hidden = isDur;
+}
+function jumpToSleepCard() {
+  switchHealthTab('body');
+  const card = $('sleepCard');
+  if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function fmtClockFromTs(ts) {
+  if (!ts) return '--';
+  const d = new Date(Number(ts) * 1000);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+function renderSleepChart() {
+  const input = { sleeps: healthState.sleeps || [], periods: healthState.periods || [], range: sleepRange, mode: sleepMode, today: todayStr() };
+  let view = null;
+  if (sleepChart) view = sleepChart.update(input);
+  else if (window.HealthSleepChart) view = window.HealthSleepChart.computeView(input.sleeps, input.periods, input.range, input.mode, input.today);
+  const stats = view && view.stats;
+  const H = window.HealthSleepChart;
+  $('sleepStatAvg').textContent = stats && H ? H.fmtDuration(stats.avgMin) : '--';
+  $('sleepStatHit').textContent = stats ? `${stats.hitCount}/${stats.count}天` : '--';
+  $('sleepStatBed').textContent = stats && stats.avgBedtimeMin !== null && H ? H.fmtClockMin(stats.avgBedtimeMin) : '--';
+  const hasBands = !!(view && view.visible.length && view.bands.length);
+  $('sleepLegendBandDur').hidden = !hasBands;
+  $('sleepLegendBandSch').hidden = !hasBands;
+  $('sleepLegendNap').hidden = !(stats && stats.hasNaps);
+  return view;
+}
+function renderSleepSummary() {
+  const view = renderSleepChart();
+  const sleeps = sortedSleeps();
+  const latest = sleeps[0] || null;
+  const H = window.HealthSleepChart;
+  const targetMin = H ? H.TARGET_MIN : 450;
+
+  if (latest) {
+    $('latestSleepValue').textContent = fmtMin(Number(latest.total_min || 0));
+    const metaParts = [fmtDate(latest.sleep_date)];
+    if (Number(latest.deep_min) > 0 || Number(latest.light_min) > 0 || Number(latest.rem_min) > 0) {
+      metaParts.push(`深睡 ${fmtMin(Number(latest.deep_min || 0))} · 浅睡 ${fmtMin(Number(latest.light_min || 0))} · REM ${fmtMin(Number(latest.rem_min || 0))}`);
+    }
+    if (Number(latest.wake_min) > 0) metaParts.push(`夜醒 ${latest.wake_min}m`);
+    if (Number(latest.nap_min) > 0) metaParts.push(`小睡 ${fmtMin(Number(latest.nap_min))}`);
+    if (latest.note) metaParts.push(latest.note);
+    $('latestSleepMeta').textContent = metaParts.join(' · ');
+
+    const diff = Number(latest.total_min || 0) - targetMin;
+    const chip = $('sleepDeltaChip');
+    if (diff >= 0) {
+      chip.textContent = diff === 0 ? '正好 7.5h' : `达标 +${diff}m`;
+      chip.className = 'delta-chip good';
+    } else {
+      chip.textContent = `差 ${Math.abs(diff)}m 达标`;
+      chip.className = 'delta-chip' + (Number(latest.total_min) < 420 ? ' up' : '');
+    }
+
+    const sub = $('sleepBedWakeSub');
+    if (latest.main_start_at && latest.main_end_at) {
+      sub.textContent = `${fmtClockFromTs(latest.main_start_at)}–${fmtClockFromTs(latest.main_end_at)}`;
+      sub.hidden = false;
+    } else {
+      sub.hidden = true;
+    }
+  } else {
+    $('latestSleepValue').textContent = '--';
+    $('latestSleepMeta').textContent = '暂无记录';
+    const chip = $('sleepDeltaChip');
+    chip.textContent = '目标 7.5h';
+    chip.className = 'delta-chip';
+    $('sleepBedWakeSub').hidden = true;
+  }
+
+  renderSleepInsights(view, latest);
+  renderSleepDetails(sleeps);
+}
+function renderSleepInsights(view, latest) {
+  const H = window.HealthSleepChart;
+  const insights = view && view.insights
+    ? view.insights
+    : (H && H.computeInsights ? H.computeInsights(healthState.sleeps || [], healthState.periods || [], todayStr()) : null);
+  const badge = $('sleepStatusBadge');
+  const summaryEl = $('sleepInsightSummary');
+  const avgVal = $('sleepInsightAvg');
+  const avgSub = $('sleepInsightAvgSub');
+  const clockVal = $('sleepInsightClock');
+  const clockSub = $('sleepInsightClockSub');
+  const deepVal = $('sleepInsightDeep');
+  const deepSub = $('sleepInsightDeepSub');
+
+  if (!insights || !insights.latest || !H) {
+    badge.className = 'insight-badge';
+    badge.textContent = '记录中';
+    summaryEl.textContent = '同步手环或记录睡眠后，这里会自动总结近7天作息和每周对比。';
+    avgVal.className = 'insight-metric-val';
+    avgVal.textContent = '--';
+    avgSub.textContent = '对比前7天';
+    clockVal.textContent = '--';
+    clockSub.textContent = '入睡–起床';
+    deepVal.textContent = '--';
+    deepSub.textContent = '目标 ≥7.5h';
+    renderSleepWeeklyChart([]);
+    return;
+  }
+
+  const { rolling7, status, weekly, periodStatus } = insights;
+  const statusMap = {
+    good: { text: '达标稳定', cls: 'insight-badge steady' },
+    steady: { text: '基本达标', cls: 'insight-badge steady' },
+    late: { text: '偏晚睡', cls: 'insight-badge up' },
+    irregular: { text: '作息波动', cls: 'insight-badge fast' },
+    short: { text: '睡眠偏少', cls: 'insight-badge up' },
+    collecting: { text: '记录中', cls: 'insight-badge' },
+  };
+  const bInfo = statusMap[status] || statusMap.collecting;
+  badge.className = bInfo.cls;
+  badge.textContent = bInfo.text;
+
+  avgVal.textContent = rolling7.curAvgMin !== null ? H.fmtDuration(rolling7.curAvgMin) : '--';
+  avgVal.className = 'insight-metric-val' + (rolling7.curAvgMin >= H.TARGET_MIN ? ' good' : rolling7.curAvgMin < 420 ? ' up' : '');
+  if (rolling7.deltaMin !== null) {
+    const sign = rolling7.deltaMin > 0 ? '+' : rolling7.deltaMin < 0 ? '−' : '';
+    avgSub.textContent = rolling7.deltaMin === 0 ? '与前7天持平' : `较前7天 ${sign}${Math.abs(rolling7.deltaMin)}m`;
+  } else {
+    avgSub.textContent = `近7天(${rolling7.curCount}天)`;
+  }
+
+  if (rolling7.avgBedtimeMin !== null) {
+    clockVal.textContent = H.fmtClockMin(rolling7.avgBedtimeMin);
+    clockSub.textContent = rolling7.avgWaketimeMin !== null
+      ? `醒 ${H.fmtClockMin(rolling7.avgWaketimeMin)}${rolling7.bedtimeStdMin !== null ? ` · ±${rolling7.bedtimeStdMin}m` : ''}`
+      : '平均入睡';
+  } else {
+    clockVal.textContent = '--';
+    clockSub.textContent = '入睡–起床';
+  }
+
+  deepVal.textContent = rolling7.avgDeepPct !== null ? `${rolling7.avgDeepPct}%` : `${rolling7.targetHitCount}/${rolling7.curCount}天`;
+  deepSub.textContent = rolling7.avgDeepPct !== null ? `达标 ${rolling7.targetHitCount}/${rolling7.curCount}天` : '7.5h 达标天数';
+
+  const parts = [];
+  if (rolling7.curAvgMin !== null) {
+    const base = `近7天日均睡 ${H.fmtDuration(rolling7.curAvgMin)}（7.5h 达标 ${rolling7.targetHitCount}/${rolling7.curCount} 天）`;
+    if (rolling7.deltaMin !== null && Math.abs(rolling7.deltaMin) >= 10) {
+      parts.push(`${base}，比前7天${rolling7.deltaMin > 0 ? '多了' : '少了'} ${Math.abs(rolling7.deltaMin)} 分钟`);
+    } else {
+      parts.push(base);
+    }
+  }
+  if (rolling7.avgBedtimeMin !== null) {
+    const bedStr = H.fmtClockMin(rolling7.avgBedtimeMin);
+    if (rolling7.avgBedtimeMin >= 90) {
+      parts.push(`平均 ${bedStr} 才入睡（有 ${rolling7.lateBedCount} 天过 01:30），尽量把入睡往前提一点`);
+    } else if (rolling7.bedtimeStdMin !== null && rolling7.bedtimeStdMin > 60) {
+      parts.push(`平均入睡 ${bedStr}，但入睡时间起伏约 ±${rolling7.bedtimeStdMin} 分钟`);
+    } else {
+      parts.push(`平均作息 ${bedStr}–${H.fmtClockMin(rolling7.avgWaketimeMin)}，节律比较稳`);
+    }
+  }
+  if (periodStatus && periodStatus.kind === 'ongoing') {
+    parts.push(`经期第 ${periodStatus.cycleDay} 天，浅睡或早醒增多很正常，注意多休息`);
+  }
+  summaryEl.textContent = parts.length ? parts.join('；') + '。' : '继续保持手环同步，这里会自动总结睡眠趋势。';
+
+  renderSleepWeeklyChart(weekly);
+}
+function renderSleepWeeklyChart(weekly) {
+  const el = $('sleepWeeklyChart');
+  const HModule = window.HealthSleepChart;
+  if (!weekly || weekly.length < 2 || !HModule) {
+    el.innerHTML = '<div class="weekly-empty">记录满 2 周后显示周均走势</div>';
+    return;
+  }
+  const asc = weekly.slice().reverse();
+  const W = 320, H = 130, L = 28, R = 28, T = 24, B = 24;
+  const avgs = asc.map(w => w.avgMin);
+  const wMin = Math.min(...avgs, 390);
+  const wMax = Math.max(...avgs, 480);
+  const pad = Math.max((wMax - wMin) * 0.18, 20);
+  const yLo = Math.max(0, wMin - pad);
+  const yHi = wMax + pad;
+  const spanX = Math.max(asc.length - 1, 1);
+  const xAt = i => L + (i / spanX) * (W - L - R);
+  const yAt = v => T + ((yHi - v) / (yHi - yLo)) * (H - T - B);
+  const pts = asc.map((w, i) => ({ x: xAt(i), y: yAt(w.avgMin), w, isLast: i === asc.length - 1 }));
+  const lineD = pts.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  const baseY = H - B;
+  const areaD = `${lineD} L${pts[pts.length - 1].x.toFixed(1)},${baseY} L${pts[0].x.toFixed(1)},${baseY} Z`;
+  const targetY = yAt(HModule.TARGET_MIN);
+
+  const dotsAndLabels = pts.map(p => {
+    const dotCls = p.w.lowSample ? 'sleep-wlc-dot low' : p.isLast ? 'sleep-wlc-dot last' : 'sleep-wlc-dot';
+    const r = p.isLast ? 4.2 : 3.4;
+    const xLabel = p.w.isCurrentWeek ? '本周' : p.w.isLastWeek ? '上周' : p.w.label.split('–')[0];
+    return `<circle class="${dotCls}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${r}"/>`
+      + `<text class="wlc-val" x="${p.x.toFixed(1)}" y="${(p.y - 8).toFixed(1)}" text-anchor="middle">${(p.w.avgMin / 60).toFixed(1)}h</text>`
+      + `<text class="wlc-xlabel" x="${p.x.toFixed(1)}" y="${H - 6}" text-anchor="middle">${escHtml(xLabel)}</text>`;
+  }).join('');
+
+  el.innerHTML = `<svg class="wlc-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="每周平均睡眠时长走势">
+    <defs><linearGradient id="sleepWlcGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="sleep-wlc-stop-top"/><stop offset="1" class="sleep-wlc-stop-bottom"/></linearGradient></defs>
+    <line class="wlc-grid" x1="${L - 12}" x2="${W - R + 12}" y1="${T}" y2="${T}"/>
+    <line class="wlc-grid" x1="${L - 12}" x2="${W - R + 12}" y1="${baseY}" y2="${baseY}"/>
+    <line class="sc-target-line" x1="${L - 12}" x2="${W - R + 12}" y1="${targetY.toFixed(1)}" y2="${targetY.toFixed(1)}"/>
+    <path d="${areaD}" fill="url(#sleepWlcGrad)"/>
+    <path class="sleep-wlc-line" d="${lineD}"/>
+    ${dotsAndLabels}
+  </svg>`;
+}
+function renderSleepDetails(sleeps) {
+  const list = $('sleepDetailList');
+  const countEl = $('sleepDetailCount');
+  countEl.textContent = `${sleeps.length} 天`;
+  if (!sleeps.length) {
+    list.innerHTML = '<div class="heart-history-empty">暂无每日睡眠明细</div>';
+    return;
+  }
+  const targetMin = window.HealthSleepChart ? window.HealthSleepChart.TARGET_MIN : 450;
+  list.innerHTML = sleeps.map(item => {
+    const total = Number(item.total_min || 0);
+    const hit = total >= targetMin;
+    const clock = item.main_start_at && item.main_end_at
+      ? `${fmtClockFromTs(item.main_start_at)}–${fmtClockFromTs(item.main_end_at)}`
+      : (item.nap_min > 0 ? '仅小睡' : '手动记录');
+    const deep = Number(item.deep_min || 0);
+    const light = Number(item.light_min || 0);
+    const rem = Number(item.rem_min || 0);
+    const hasStages = deep + light + rem > 0;
+    const bar = hasStages
+      ? `<div class="sleep-detail-mini-bar">
+          ${deep > 0 ? `<span style="flex:${deep};background:var(--sleep-deep)"></span>` : ''}
+          ${light > 0 ? `<span style="flex:${light};background:var(--sleep-light)"></span>` : ''}
+          ${rem > 0 ? `<span style="flex:${rem};background:var(--sleep-rem)"></span>` : ''}
+        </div>`
+      : '';
+    const subParts = [];
+    if (hasStages) subParts.push(`深 ${fmtMin(deep)} · 浅 ${fmtMin(light)} · REM ${fmtMin(rem)}`);
+    if (Number(item.wake_min) > 0) subParts.push(`夜醒 ${item.wake_min}m`);
+    if (Number(item.nap_min) > 0) subParts.push(`小睡 ${fmtMin(Number(item.nap_min))}`);
+    if (item.note) subParts.push(item.note);
+    return `<button type="button" class="sleep-detail-row" onclick="openSleepModal('${escHtml(item.sleep_date)}')">
+      <div class="sleep-detail-left">
+        <div class="sleep-detail-top"><span>${fmtShortDate(item.sleep_date)}</span><span class="sleep-detail-clock">${escHtml(clock)}</span></div>
+        ${bar}
+        <div class="sleep-detail-sub">${escHtml(subParts.join(' · ') || '点击编辑或添加备注')}</div>
+      </div>
+      <div class="sleep-detail-right">
+        <span class="sleep-detail-total ${hit ? 'hit' : ''}">${fmtMin(total)}</span>
+        <span class="sleep-detail-badge ${hit ? 'hit' : ''}">${hit ? '✓ 达标' : '未达标'}</span>
+      </div>
+    </button>`;
+  }).join('');
+}
+
+function openSleepModal(ds) {
+  sleepSheetExisting = null;
+  fillSleepSheet(ds || todayStr());
+  openHealthModal('sleepModal');
+}
+function fillSleepSheet(ds) {
+  const existing = sleepForDate(ds);
+  sleepSheetExisting = existing;
+  $('sleepDate').value = ds;
+  $('sleepModalTitle').textContent = existing ? '编辑睡眠记录' : '记录睡眠';
+  $('sleepSourceHint').hidden = !(existing && existing.source === 'mi_band_7');
+  if (existing) {
+    $('sleepStartTime').value = existing.main_start_at ? fmtClockFromTs(existing.main_start_at) : '';
+    $('sleepEndTime').value = existing.main_end_at ? fmtClockFromTs(existing.main_end_at) : '';
+    $('sleepTotalMin').value = String(existing.total_min || '');
+    $('sleepNapMin').value = String(existing.nap_min || 0);
+    $('sleepWakeMin').value = String(existing.wake_min || 0);
+    $('sleepNote').value = existing.note || '';
+  } else {
+    $('sleepStartTime').value = '00:30';
+    $('sleepEndTime').value = '08:00';
+    $('sleepTotalMin').value = '450';
+    $('sleepNapMin').value = '0';
+    $('sleepWakeMin').value = '0';
+    $('sleepNote').value = '';
+  }
+  const del = $('sleepDeleteBtn');
+  del.hidden = !existing;
+  resetDeleteConfirm(del);
+  const today = todayStr();
+  document.querySelectorAll('#sleepModal [data-sleep-offset]').forEach(chip => {
+    chip.classList.toggle('active', shiftDateStr(today, -Number(chip.dataset.sleepOffset)) === ds);
+  });
+}
+function setSleepDateOffset(offset) {
+  fillSleepSheet(shiftDateStr(todayStr(), -offset));
+}
+function onSleepDateChange() {
+  const ds = $('sleepDate').value;
+  if (ds) fillSleepSheet(ds);
+}
+function sleepTimestampsFromInputs(ds, startTime, endTime) {
+  if (!ds || !startTime || !endTime) return { startAt: null, endAt: null, spanMin: null };
+  const [y, m, d] = ds.split('-').map(Number);
+  const [sh, sm] = startTime.split(':').map(Number);
+  const [eh, em] = endTime.split(':').map(Number);
+  if ([y, m, d, sh, sm, eh, em].some(n => !Number.isFinite(n))) return { startAt: null, endAt: null, spanMin: null };
+  const endDate = new Date(y, m - 1, d, eh, em, 0, 0);
+  let startDate = new Date(y, m - 1, d, sh, sm, 0, 0);
+  if (startDate.getTime() >= endDate.getTime()) {
+    startDate = new Date(y, m - 1, d - 1, sh, sm, 0, 0);
+  }
+  const spanMin = Math.round((endDate.getTime() - startDate.getTime()) / 60000);
+  return { startAt: startDate.getTime() / 1000, endAt: endDate.getTime() / 1000, spanMin };
+}
+function onSleepTimeChanged() {
+  const ds = $('sleepDate').value;
+  const startTime = $('sleepStartTime').value;
+  const endTime = $('sleepEndTime').value;
+  const wakeMin = Math.max(0, Number.parseInt($('sleepWakeMin').value || '0', 10) || 0);
+  const napMin = Math.max(0, Number.parseInt($('sleepNapMin').value || '0', 10) || 0);
+  const { spanMin } = sleepTimestampsFromInputs(ds, startTime, endTime);
+  if (spanMin && spanMin > 0 && spanMin <= 1440) {
+    $('sleepTotalMin').value = String(Math.max(1, spanMin - wakeMin + napMin));
+  }
+}
+async function saveSleepEntry() {
+  const sleepDate = $('sleepDate').value;
+  const totalMin = Number.parseInt($('sleepTotalMin').value || '0', 10);
+  const napMin = Math.max(0, Number.parseInt($('sleepNapMin').value || '0', 10) || 0);
+  const wakeMin = Math.max(0, Number.parseInt($('sleepWakeMin').value || '0', 10) || 0);
+  const note = $('sleepNote').value.trim();
+  if (!sleepDate || !Number.isFinite(totalMin) || totalMin < 1 || totalMin > 1440) {
+    return showToast('请填写正确的日期和睡眠总时长（1–1440 分钟）');
+  }
+  const startTime = $('sleepStartTime').value;
+  const endTime = $('sleepEndTime').value;
+  if ((startTime && !endTime) || (!startTime && endTime)) {
+    return showToast('入睡和醒来时间请成对填写，或都留空');
+  }
+  let { startAt, endAt } = sleepTimestampsFromInputs(sleepDate, startTime, endTime);
+  const existing = sleepSheetExisting;
+  let deepMin = 0, lightMin = 0, remMin = 0;
+  if (existing && existing.source === 'mi_band_7') {
+    const sameClock = (!existing.main_start_at && !startAt)
+      || (existing.main_start_at && existing.main_end_at && startAt && endAt
+        && fmtClockFromTs(existing.main_start_at) === startTime
+        && fmtClockFromTs(existing.main_end_at) === endTime);
+    if (sameClock && Number(existing.total_min) === totalMin && Number(existing.nap_min || 0) === napMin && Number(existing.wake_min || 0) === wakeMin) {
+      startAt = existing.main_start_at;
+      endAt = existing.main_end_at;
+      deepMin = Number(existing.deep_min || 0);
+      lightMin = Number(existing.light_min || 0);
+      remMin = Number(existing.rem_min || 0);
+    }
+  }
+  try {
+    const saved = await api('POST', '/api/health/sleeps', {
+      sleep_date: sleepDate,
+      main_start_at: startAt,
+      main_end_at: endAt,
+      total_min: totalMin,
+      deep_min: deepMin,
+      light_min: lightMin,
+      rem_min: remMin,
+      wake_min: wakeMin,
+      nap_min: napMin,
+      note,
+    });
+    if (saved.error) return showToast(saved.error);
+    upsertSleepLocal(saved);
+    closeHealthModal('sleepModal');
+    showToast(existing ? '睡眠记录已更新' : '睡眠记录已保存');
+  } catch (e) {
+    showToast(e.message || '保存失败');
+  }
+}
+async function deleteSleepEntry() {
+  const sleepDate = $('sleepDate').value;
+  if (!sleepDate || !sleepForDate(sleepDate)) return;
+  if (!armDelete($('sleepDeleteBtn'))) return;
+  try {
+    const r = await api('DELETE', `/api/health/sleeps/${encodeURIComponent(sleepDate)}`);
+    if (r && r.error) return showToast(r.error);
+    removeSleepLocal(sleepDate);
+    closeHealthModal('sleepModal');
+    showToast('已删除这天的睡眠记录');
+  } catch (e) {
+    showToast(e.message || '删除失败');
+  }
+}
+
 function renderPeriodSummary() {
   const item = latestPeriod();
   const value = $('latestPeriodValue');
@@ -2811,15 +3475,23 @@ function handleHealthWs(msg) {
   }
   if (msg.type === 'health_weight_updated' && msg.data) upsertWeightLocal(msg.data);
   if (msg.type === 'health_weight_deleted' && msg.data) removeWeightLocal(msg.data.date);
+  if (msg.type === 'health_sleep_updated') {
+    if (Array.isArray(msg.items)) msg.items.forEach(item => upsertSleepLocal(item, false));
+    else if (msg.data) upsertSleepLocal(msg.data, false);
+    renderSleepSummary();
+    renderCalendar();
+  }
+  if (msg.type === 'health_sleep_deleted' && msg.data) removeSleepLocal(msg.data.sleep_date);
   if (msg.type === 'health_period_updated' && msg.data) upsertPeriodLocal(msg.data);
   if (msg.type === 'health_period_deleted' && msg.data) removePeriodLocal(msg.data.id);
 }
 
 async function loadHealth() {
-  const [data, weightList, periodList] = await Promise.all([
+  const [data, weightList, periodList, sleepList] = await Promise.all([
     api('GET', '/api/health/summary'),
     api('GET', '/api/health/weights?limit=1000').catch(() => null),
-    api('GET', '/api/health/periods?limit=200').catch(() => null)
+    api('GET', '/api/health/periods?limit=200').catch(() => null),
+    api('GET', '/api/health/sleeps?limit=1000').catch(() => null)
   ]);
   healthState = {
     ring: data.ring,
@@ -2829,6 +3501,7 @@ async function loadHealth() {
     heartEvents: data.heartEvents || [],
     weights: (weightList && weightList.items) || data.weights || [],
     periods: (periodList && periodList.items) || data.periods || [],
+    sleeps: (sleepList && sleepList.items) || data.sleeps || [],
     location: healthState.location
   };
   renderRing(healthState.ring);
@@ -2837,6 +3510,7 @@ async function loadHealth() {
   renderHeartConfig(healthState.heartConfig);
   renderHeartEvents(healthState.heartEvents);
   renderBodySummary();
+  renderSleepSummary();
   renderCalendar();
   await loadStepStatus();
 }
@@ -2858,12 +3532,30 @@ function upsertPeriodLocal(item) {
   healthState.periods = (healthState.periods || []).filter(p => p.id !== item.id);
   healthState.periods.unshift(item);
   renderBodySummary();
+  renderSleepSummary();
   renderCalendar();
 }
 
 function removePeriodLocal(id) {
   healthState.periods = (healthState.periods || []).filter(p => p.id !== id);
   renderBodySummary();
+  renderSleepSummary();
+  renderCalendar();
+}
+
+function upsertSleepLocal(item, rerender = true) {
+  if (!item || !item.sleep_date) return;
+  healthState.sleeps = (healthState.sleeps || []).filter(s => s.sleep_date !== item.sleep_date);
+  healthState.sleeps.unshift(item);
+  if (rerender) {
+    renderSleepSummary();
+    renderCalendar();
+  }
+}
+
+function removeSleepLocal(sleepDate) {
+  healthState.sleeps = (healthState.sleeps || []).filter(s => s.sleep_date !== sleepDate);
+  renderSleepSummary();
   renderCalendar();
 }
 
@@ -2917,6 +3609,7 @@ function renderCalendar() {
   const m = calendarDate.getMonth();
   $('calendarTitle').textContent = `${y}年${m + 1}月`;
   const weightMap = new Map((healthState.weights || []).map(w => [w.date, w]));
+  const sleepMap = new Map((healthState.sleeps || []).map(s => [s.sleep_date, s]));
   const today = todayStr();
   const weekdays = ['一','二','三','四','五','六','日'];
   let html = weekdays.map(d => `<div class="weekday">${d}</div>`).join('');
@@ -2927,13 +3620,16 @@ function renderCalendar() {
     const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
     const ds = dateToStr(d);
     const w = weightMap.get(ds);
+    const s = sleepMap.get(ds);
     const period = isPeriodDate(ds);
     const classes = ['day-cell', d.getMonth() !== m && 'out', period && 'period', ds === today && 'today'].filter(Boolean).join(' ');
     const kg = w ? fmtWeight(w.weight_kg) : '';
-    const label = `${ds}${kg ? ` 体重 ${kg} 公斤` : ''}${period ? ' 姨妈期' : ''}`;
+    const sleepH = s && Number(s.total_min) > 0 ? `${(Number(s.total_min) / 60).toFixed(1)}h` : '';
+    const label = `${ds}${kg ? ` 体重 ${kg} 公斤` : ''}${sleepH ? ` 睡眠 ${sleepH}` : ''}${period ? ' 姨妈期' : ''}`;
     html += `<button type="button" class="${classes}" data-date="${ds}" aria-label="${label}">
       <span class="day-num">${d.getDate()}</span>
       ${kg ? `<span class="day-weight">${kg}</span>` : ''}
+      ${sleepH ? `<span class="day-sleep">${sleepH}</span>` : ''}
       ${period ? '<span class="day-period"></span>' : ''}
     </button>`;
   }
@@ -3096,6 +3792,7 @@ async function refreshHealthShareSetting() {
 (async function init() {
   restoreHealthTab();
   initWeightChart();
+  initSleepChart();
   bindWeightStepper();
   $('calendarGrid').addEventListener('click', onCalendarClick);
   await refreshHealthShareSetting();

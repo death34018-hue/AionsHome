@@ -19,7 +19,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from ai_providers import CLI_STATUS_PREFIX, stream_ai
-from chatroom import build_aion_group_context, build_connor_group_context, get_chatroom_names, load_chatroom_config, stream_connor_cli
+from chatroom import build_aion_group_context, build_connor_group_context, get_chatroom_names, load_chatroom_config, resolve_aion_model_with_pool, stream_connor_cli
 from config import DATA_DIR, DEFAULT_MODEL, SETTINGS
 from database import get_db
 from tts import TTSStreamer
@@ -48,8 +48,12 @@ def _player_name(player: str) -> str:
     return _player_names().get(player, DEFAULT_PLAYER_NAMES.get(player, player))
 
 
+def _default_aion_game_model() -> str:
+    return (load_chatroom_config().get("aion_model") or "").strip() or DEFAULT_MODEL
+
+
 class NewGameBody(BaseModel):
-    model: str = DEFAULT_MODEL
+    model: str = ""
 
 
 class BidBody(BaseModel):
@@ -91,7 +95,8 @@ def _load_state() -> Optional[dict]:
         return None
 
 
-def _make_game(model: str = DEFAULT_MODEL) -> dict:
+def _make_game(model: str = "") -> dict:
+    resolved_model = (model or "").strip() or _default_aion_game_model()
     deck = _new_deck()
     random.shuffle(deck)
     ai_order = ["aion", "connor"]
@@ -120,7 +125,7 @@ def _make_game(model: str = DEFAULT_MODEL) -> dict:
         "played_cards": [],
         "history": [],
         "winner": None,
-        "model": model,
+        "model": resolved_model,
         "created_at": time.time(),
         "updated_at": time.time(),
     }
@@ -601,7 +606,10 @@ def _append_history(state: dict, player: str, event: str, speech: str = "", card
 def _finish_bidding(state: dict):
     best = max(state["bids"], key=lambda b: b["bid"])
     if best["bid"] <= 0:
-        new_state = _make_game(state.get("model", DEFAULT_MODEL))
+        prev_model = state.get("model") or ""
+        if prev_model == DEFAULT_MODEL:
+            prev_model = _default_aion_game_model()
+        new_state = _make_game(prev_model or _default_aion_game_model())
         state.clear()
         state.update(new_state)
         _append_history(state, "user", "redeal", "这一轮都不叫，重新发牌；你可以先看手牌再开局。")
@@ -926,12 +934,18 @@ def _extract_json_object(text: str) -> dict:
 async def _collect_ai_text(messages: list[dict], player: str, model: str) -> str:
     text = ""
     if player == "aion":
-        async for chunk in stream_ai(messages, model, temperature=SETTINGS.get("temperature"), max_tokens=700):
+        fixed_model = (model or "").strip()
+        if not fixed_model or fixed_model == DEFAULT_MODEL:
+            fixed_model = _default_aion_game_model()
+        resolved_model, _ = resolve_aion_model_with_pool(fixed_model, allow_random=True)
+        async for chunk in stream_ai(messages, resolved_model, temperature=SETTINGS.get("temperature"), max_tokens=700):
             if chunk.startswith(CLI_STATUS_PREFIX):
                 continue
             text += chunk
     else:
-        _connor_key = (load_chatroom_config().get("connor_model") or "Codex").strip() or "Codex"
+        from routes.chatroom import _resolve_connor_chat_model
+
+        _connor_key, _ = _resolve_connor_chat_model(load_chatroom_config().get("connor_model"), allow_random=True)
         if _connor_key == "Codex":
             async for chunk in stream_connor_cli(messages=messages):
                 if chunk.startswith(CLI_STATUS_PREFIX):
@@ -958,7 +972,7 @@ async def _ask_ai(state: dict, player: str, moves: Optional[list[dict]] = None, 
         )
     messages.append({"role": "user", "content": _game_prompt(state, player, moves, chosen_move)})
 
-    raw = await _collect_ai_text(messages, player, state.get("model") or DEFAULT_MODEL)
+    raw = await _collect_ai_text(messages, player, state.get("model") or _default_aion_game_model())
     try:
         return _extract_json_object(raw)
     except Exception:
@@ -966,7 +980,7 @@ async def _ask_ai(state: dict, player: str, moves: Optional[list[dict]] = None, 
             {"role": "assistant", "content": raw[:1000]},
             {"role": "user", "content": "上一次输出不是合法 JSON。请立刻只返回一个符合 schema 的 JSON 对象，不要任何额外文字。"},
         ]
-        raw2 = await _collect_ai_text(retry_messages, player, state.get("model") or DEFAULT_MODEL)
+        raw2 = await _collect_ai_text(retry_messages, player, state.get("model") or _default_aion_game_model())
         return _extract_json_object(raw2)
 
 
@@ -1008,7 +1022,7 @@ async def _run_ai_step(state: dict) -> dict:
 @router.post("/new")
 async def new_game(body: NewGameBody):
     async with _state_lock:
-        state = _make_game(body.model)
+        state = _make_game((body.model or "").strip() or _default_aion_game_model())
         _save_state(state)
         return {"ok": True, "state": _public_state(state)}
 
@@ -1039,7 +1053,7 @@ async def get_state():
     async with _state_lock:
         state = _load_state()
         if not state:
-            state = _make_game(DEFAULT_MODEL)
+            state = _make_game(_default_aion_game_model())
             _save_state(state)
         return {"ok": True, "state": _public_state(state)}
 

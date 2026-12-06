@@ -32,6 +32,17 @@ class ConfirmRequest(BaseModel):
     expected_selection_at: float | None = None
 
 
+class FavoriteCategoryRequest(BaseModel):
+    name: str = Field(default='', max_length=40)
+
+
+class FavoriteDishRequest(BaseModel):
+    id: str = Field(default='', max_length=80)
+    name: str = Field(default='', max_length=100)
+    description: str = Field(default='', max_length=2500)
+    category_id: str = Field(default='', max_length=80)
+
+
 @router.get('')
 async def get_kitchen():
     from chatroom import get_chatroom_names
@@ -159,3 +170,42 @@ async def remove_menu(menu_id: str, meal: str = Query(default='', pattern='^(|lu
         raise HTTPException(409, str(error))
     await kitchen.notify()
     return result
+
+
+@router.get('/favorites')
+async def get_favorites():
+    return await kitchen.list_favorites()
+
+
+@router.post('/favorites/categories')
+async def create_favorite_category(body: FavoriteCategoryRequest):
+    try:
+        return await kitchen.save_favorite_category(body.name)
+    except ValueError as error:
+        raise HTTPException(422, str(error))
+
+
+@router.put('/favorites/categories/{category_id}')
+async def rename_favorite_category(category_id: str, body: FavoriteCategoryRequest):
+    try:
+        return await kitchen.save_favorite_category(body.name, category_id=category_id)
+    except ValueError as error:
+        raise HTTPException(422, str(error))
+
+
+@router.delete('/favorites/categories/{category_id}')
+async def delete_favorite_category(category_id: str):
+    return await kitchen.delete_favorite_category(category_id)
+
+
+@router.post('/favorites/dishes')
+async def save_favorite_dish(body: FavoriteDishRequest):
+    try:
+        return await kitchen.upsert_favorite_dish(body.model_dump())
+    except ValueError as error:
+        raise HTTPException(422, str(error))
+
+
+@router.delete('/favorites/dishes/{dish_id}')
+async def remove_favorite_dish(dish_id: str):
+    return await kitchen.delete_favorite_dish(dish_id)

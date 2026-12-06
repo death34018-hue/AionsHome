@@ -270,6 +270,50 @@ async def build_ability_block(
     if abilities:
         parts.append(format_ability_block(abilities))
 
+    excluded = excluded_capabilities or set()
+
+    if "app_supervision" not in excluded and is_capability_enabled("app_supervision"):
+        from app_supervision_ai import build_app_supervision_status_text
+        supervision_status = build_app_supervision_status_text()
+        if supervision_status:
+            parts.append(supervision_status)
+
+    if "chat_ambience" not in excluded and is_capability_enabled("chat_ambience"):
+        from chat_ambience import state_text as ambience_state_text
+        parts.append(ambience_state_text())
+
+    if "svakom" not in excluded:
+        import svakom_ai
+        if svakom_ai.state()["enabled"]:
+            parts.append(svakom_ai.reference_strength_prompt())
+
+    if "transfer" not in excluded and is_capability_enabled("transfer"):
+        try:
+            if who == "connor":
+                from routes.connor_wallet import _get_connor_balance
+                wallet_bal = await _get_connor_balance()
+            else:
+                from routes.wallet import _get_balance
+                wallet_bal = await _get_balance()
+            parts.append(f"你的钱包当前余额：{wallet_bal:.2f}元。")
+        except Exception:
+            pass
+
+    if "english_corner_reminder" not in excluded and is_capability_enabled("english_corner_reminder"):
+        from english_corner import get_unlearned_count
+        try:
+            learning_count = await get_unlearned_count()
+        except Exception:
+            learning_count = 0
+        if learning_count > 0:
+            parts.append(
+                f"学习角目前还有 {learning_count} 张正在学习的英语卡片。这是当前正常聊天中"
+                f"的一项明确提醒任务：当前{user_name}表达无聊，没事干时，或你认为合理的时候，主动提醒"
+                f"{user_name}去学习，但不要一直说教。"
+                "先查看近期对话；如果刚提醒过就不要每轮重复，否则应找机会实际提醒。"
+                "提醒要简短、具体并符合你的人设，可以哄、逗、轻微激将，或者提出陪学，但不要说教、羞辱或制造焦虑。"
+            )
+
     if is_capability_enabled("schedule"):
         schedules = await get_active_schedules()
         schedule_text = build_schedule_prompt(schedules)

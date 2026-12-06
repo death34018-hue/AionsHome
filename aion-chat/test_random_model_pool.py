@@ -301,7 +301,7 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(chatroom_routes, "get_db", fake_db),
                 patch.object(chatroom_routes, "broadcast_synced", new=AsyncMock()),
                 patch.object(chatroom_routes, "connor_1v1_on_message"),
-                patch.object(chatroom_routes, "_with_link_previews", new=AsyncMock(side_effect=lambda _t, a: a)),
+                patch.object(chatroom_routes, "_with_link_previews", new=AsyncMock(side_effect=lambda _t, a, **_kw: a)),
                 patch.object(chatroom_routes, "with_band_vibration_attachment", new=AsyncMock(side_effect=lambda _id, a: a)),
             ):
                 saved = await chatroom_routes._save_msg(
@@ -323,6 +323,249 @@ class RandomModelPoolRouteTests(unittest.IsolatedAsyncioTestCase):
             )
             cur2 = await db.execute("SELECT model_key FROM messages WHERE id='m_priv_1'")
             self.assertEqual((await cur2.fetchone())[0], "Pool-A2")
+
+
+class PlanARandomPoolAndBadgeTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        chatroom._LAST_RANDOM_MODEL_BY_ACTOR.clear()
+
+    def test_require_vision_filters_non_vision_models(self):
+        models = {
+            "Text-Only": {"provider": "gemini", "model": "t1", "vision": False},
+            "Vision-Model": {"provider": "gemini", "model": "v1", "vision": True},
+        }
+        cfg = {
+            "aion_random_model_enabled": True,
+            "aion_random_models": ["Text-Only", "Vision-Model"],
+            "connor_random_model_enabled": True,
+            "connor_random_models": ["Text-Only", "Codex"],
+        }
+        self.assertEqual(
+            chatroom.pick_random_model_from_pool("aion", cfg, available_models=models, require_vision=True),
+            "Vision-Model",
+        )
+        self.assertEqual(
+            chatroom.pick_random_model_from_pool("connor", cfg, available_models=models, require_vision=True),
+            "Codex",
+        )
+
+    async def test_doudizhu_uses_aion_model_and_random_pool(self):
+        from routes import doudizhu
+
+        models = {
+            "Fixed-Aion": {"provider": "gemini", "model": "fa", "vision": True},
+            "Pool-A1": {"provider": "gemini", "model": "pa1", "vision": True},
+            "Pool-C1": {"provider": "codex_cli", "model": "pc1", "vision": True},
+        }
+        cfg = {
+            "aion_model": "Fixed-Aion",
+            "connor_model": "Codex",
+            "aion_random_model_enabled": True,
+            "aion_random_models": ["Pool-A1"],
+            "connor_random_model_enabled": True,
+            "connor_random_models": ["Pool-C1"],
+        }
+        seen = []
+        saved_states = []
+
+        async def fake_stream_ai(messages, model_key, *args, **kwargs):
+            seen.append(model_key)
+            yield "ok"
+
+        with (
+            patch.object(doudizhu, "load_chatroom_config", return_value=cfg),
+            patch.object(doudizhu, "_save_state", side_effect=lambda s: saved_states.append(dict(s))),
+            patch.object(doudizhu, "_load_state", return_value=None),
+            patch.object(chatroom, "MODELS", models),
+            patch.object(chatroom, "load_chatroom_config", return_value=cfg),
+            patch.object(chatroom_routes, "MODELS", models),
+            patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
+            patch("config.MODELS", models),
+            patch.object(doudizhu, "stream_ai", side_effect=fake_stream_ai),
+            patch("config.resolve_model_key", side_effect=lambda k: k),
+        ):
+            await doudizhu.new_game(doudizhu.NewGameBody())
+            self.assertEqual(saved_states[-1]["model"], "Fixed-Aion")
+            await doudizhu.get_state()
+            self.assertEqual(saved_states[-1]["model"], "Fixed-Aion")
+
+            out_aion = await doudizhu._collect_ai_text([{"role": "user", "content": "hi"}], "aion", "Fixed-Aion")
+            out_connor = await doudizhu._collect_ai_text([{"role": "user", "content": "hi"}], "connor", "Fixed-Aion")
+
+        self.assertEqual(out_aion, "ok")
+        self.assertEqual(out_connor, "ok")
+        self.assertEqual(seen, ["Pool-A1", "Pool-C1"])
+
+    async def test_autonomy_uses_random_pool_and_persists_model_key(self):
+        import autonomy
+
+        models = {
+            "Pool-A1": {"provider": "gemini", "model": "pa1", "vision": True},
+            "Pool-C1": {"provider": "codex_cli", "model": "pc1", "vision": True},
+        }
+        cfg = {
+            "aion_model": "Fixed-Aion",
+            "connor_model": "Codex",
+            "aion_random_model_enabled": True,
+            "aion_random_models": ["Pool-A1"],
+            "connor_random_model_enabled": True,
+            "connor_random_models": ["Pool-C1"],
+        }
+        called = []
+        broadcasts = []
+
+        async def fake_stream_ai(messages, model_key, *args, **kwargs):
+            called.append(("aion", model_key))
+            yield "自主消息"
+
+        async def fake_stream_connor(messages, model_key=None, *args, **kwargs):
+            called.append(("connor", model_key))
+            yield "Connor消息"
+
+        async def fake_broadcast(payload, **kwargs):
+            broadcasts.append(payload)
+
+        async with aiosqlite.connect(":memory:") as db:
+            await db.executescript("""
+                CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT, model TEXT, created_at REAL, updated_at REAL);
+                CREATE TABLE messages (
+                    id TEXT PRIMARY KEY, conv_id TEXT, role TEXT, content TEXT,
+                    created_at REAL, attachments TEXT, reasoning_content TEXT, model_key TEXT DEFAULT ''
+                );
+                INSERT INTO conversations VALUES ('c1', '主对话', 'Fixed-Aion', 1, 1);
+            """)
+
+            @asynccontextmanager
+            async def fake_db():
+                yield db
+
+            with (
+                patch.object(autonomy, "get_db", fake_db),
+                patch.object(autonomy, "_latest_conversation", new=AsyncMock(return_value=("c1", "Fixed-Aion"))),
+                patch.object(autonomy, "_with_link_previews", new=AsyncMock(side_effect=lambda _t, a: a)),
+                patch("routes.files.export_conversation", new=AsyncMock()),
+                patch.object(autonomy.manager, "get_aion_last_active", return_value="private"),
+                patch.object(autonomy.manager, "any_tts_enabled", return_value=False),
+                patch.object(autonomy.manager, "broadcast", new=fake_broadcast),
+                patch.object(chatroom, "MODELS", models),
+                patch.object(chatroom, "load_chatroom_config", return_value=cfg),
+                patch.object(chatroom, "resolve_model_key", side_effect=lambda k: k),
+                patch.object(chatroom_routes, "MODELS", models),
+                patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
+                patch.object(autonomy, "stream_ai", side_effect=fake_stream_ai),
+                patch.object(chatroom_routes, "_stream_connor_model", side_effect=fake_stream_connor),
+            ):
+                reply = await autonomy._call_actor("aion", [{"role": "user", "content": "hi"}])
+                saved = await autonomy._save_private_message("aion", reply, force_private=True, auto_tts=False)
+                connor_reply = await autonomy._call_actor("connor", [{"role": "user", "content": "hi"}])
+
+            self.assertEqual(reply, "自主消息")
+            self.assertEqual(connor_reply, "Connor消息")
+            self.assertEqual(called, [("aion", "Pool-A1"), ("connor", "Pool-C1")])
+            self.assertEqual(saved["model_key"], "Pool-A1")
+            cur = await db.execute("SELECT model_key FROM messages WHERE id=?", (saved["id"],))
+            self.assertEqual((await cur.fetchone())[0], "Pool-A1")
+            msg_events = [b["data"] for b in broadcasts if b.get("type") == "msg_created"]
+            self.assertEqual(msg_events[-1]["model_key"], "Pool-A1")
+
+    async def test_schedule_save_methods_persist_and_broadcast_model_key(self):
+        import schedule
+
+        mgr = schedule.ScheduleManager()
+        broadcasts = []
+
+        async def fake_broadcast(payload, **kwargs):
+            broadcasts.append(payload)
+
+        async with aiosqlite.connect(":memory:") as db:
+            await db.executescript("""
+                CREATE TABLE conversations (id TEXT PRIMARY KEY, updated_at REAL);
+                CREATE TABLE messages (
+                    id TEXT PRIMARY KEY, conv_id TEXT, role TEXT, content TEXT,
+                    created_at REAL, attachments TEXT, reasoning_content TEXT, model_key TEXT DEFAULT ''
+                );
+                CREATE TABLE chatroom_rooms (id TEXT PRIMARY KEY, updated_at REAL);
+                CREATE TABLE chatroom_messages (
+                    id TEXT PRIMARY KEY, room_id TEXT, sender TEXT, content TEXT,
+                    created_at REAL, attachments TEXT, reasoning_content TEXT, model_key TEXT DEFAULT ''
+                );
+                INSERT INTO conversations VALUES ('c1', 0);
+                INSERT INTO chatroom_rooms VALUES ('r1', 0);
+            """)
+
+            @asynccontextmanager
+            async def fake_db():
+                yield db
+
+            with (
+                patch.object(schedule, "get_db", fake_db),
+                patch.object(schedule, "with_band_vibration_attachment", new=AsyncMock(side_effect=lambda _id, a: a)),
+                patch("routes.files.export_conversation", new=AsyncMock()),
+                patch.object(schedule.manager, "broadcast", new=fake_broadcast),
+            ):
+                await mgr._save_to_private("c1", "", "闹铃正文", "m_p1", "[]", [], "思考", model_key="Pool-A1")
+                await mgr._save_to_chatroom("r1", "connor", "", "群聊正文", "m_c1", "[]", [], "", model_key="Pool-C1")
+
+            p_row = await (await db.execute("SELECT model_key FROM messages WHERE id='m_p1'")).fetchone()
+            c_row = await (await db.execute("SELECT model_key FROM chatroom_messages WHERE id='m_c1'")).fetchone()
+            self.assertEqual(p_row[0], "Pool-A1")
+            self.assertEqual(c_row[0], "Pool-C1")
+            self.assertEqual([b["data"]["model_key"] for b in broadcasts], ["Pool-A1", "Pool-C1"])
+
+    async def test_other_plan_a_modules_use_random_pool(self):
+        import doodle_board_ai
+        import kitchen_chat
+        import peer_dm
+        from routes import book as book_routes
+        from routes import moments as moments_routes
+
+        models = {
+            "Pool-A1": {"provider": "gemini", "model": "pa1", "vision": True},
+            "Pool-C1": {"provider": "codex_cli", "model": "pc1", "vision": True},
+        }
+        cfg = {
+            "aion_model": "Fixed-Aion",
+            "connor_model": "Codex",
+            "aion_random_model_enabled": True,
+            "aion_random_models": ["Pool-A1"],
+            "connor_random_model_enabled": True,
+            "connor_random_models": ["Pool-C1"],
+        }
+        seen = []
+
+        async def fake_stream_ai(messages, model_key, *args, **kwargs):
+            seen.append(model_key)
+            yield '{"message":"好","end":true}'
+
+        async def fake_stream_connor(messages, model_key=None, *args, **kwargs):
+            seen.append(model_key)
+            yield '{"message":"行","end":true}'
+
+        with (
+            patch.object(chatroom, "MODELS", models),
+            patch.object(chatroom, "load_chatroom_config", return_value=cfg),
+            patch.object(chatroom, "resolve_model_key", side_effect=lambda k: k),
+            patch.object(chatroom_routes, "MODELS", models),
+            patch.object(chatroom_routes, "load_chatroom_config", return_value=cfg),
+            patch.object(chatroom_routes, "_stream_connor_model", side_effect=fake_stream_connor),
+            patch("autonomy._actor_context", new=AsyncMock(return_value=[])),
+            patch("context_builder.fetch_merged_timeline", new=AsyncMock(return_value=[])),
+            patch("chatroom.recall_main_chat_memories", new=AsyncMock(return_value=[])),
+            patch("chatroom.recall_chatroom_memories", new=AsyncMock(return_value=[])),
+            patch("ai_providers.stream_ai", side_effect=fake_stream_ai),
+            patch.object(book_routes, "stream_ai", side_effect=fake_stream_ai),
+            patch.object(book_routes, "load_chatroom_config", return_value=cfg),
+            patch.object(moments_routes, "stream_ai", side_effect=fake_stream_ai),
+            patch.object(moments_routes, "load_chatroom_config", return_value=cfg),
+        ):
+            await peer_dm._next_reply("aion", [("p0", "connor", "hi")])
+            await peer_dm._next_reply("connor", [("p0", "aion", "hi")])
+            await doodle_board_ai._default_call_actor("aion", [{"role": "user", "content": "draw"}])
+            await doodle_board_ai._default_call_actor("connor", [{"role": "user", "content": "draw"}])
+            await book_routes._run_aion_annotation([{"role": "user", "content": "note"}], "Fixed-Aion")
+            await book_routes._run_connor_annotation([{"role": "user", "content": "note"}])
+
+        self.assertEqual(seen, ["Pool-A1", "Pool-C1", "Pool-A1", "Pool-C1", "Pool-A1", "Pool-C1"])
 
 
 if __name__ == "__main__":

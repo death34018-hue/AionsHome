@@ -49,7 +49,7 @@ async function testSettingsLoadWithoutWaitingForModels() {
     return fields.get(id);
   };
   const saved = { gemini_key: 'saved-test-key', custom_model_routes: [{ id: 'saved-route' }],
-    image_gen_provider: 'flowai', flowai_image_model: 'grok_imagine_image_2_0' };
+    image_gen_provider: 'flowai', flowai_image_model: 'seedream_5_5' };
   const initContext = {
     $: field,
     api: (method, url) => url === '/api/settings'
@@ -71,10 +71,8 @@ async function testSettingsLoadWithoutWaitingForModels() {
   assert.equal(field('geminiKeyInput').value, saved.gemini_key,
     'Saved keys should display even while model discovery is pending');
   assert.deepEqual(initContext.customModelRoutes, saved.custom_model_routes);
-  assert.equal(field('flowaiModelInput').value, 'grok_imagine_image_2_0');
-  const options = source.match(/<select[^>]+id="flowaiModelInput"[^>]*>([\s\S]*?)<\/select>/)[1];
-  assert.deepEqual(Array.from(options.matchAll(/value="([^"]+)"/g), m => m[1]),
-    ['gpt_image2_5_flare', 'seedream_5_0_flash', 'grok_imagine_image_2_0']);
+  assert.equal(field('flowaiModelInput').value, 'seedream_5_5');
+  assert.equal(field('flowaiCustomModelField').hidden, true);
   assert.equal(field('imageGenFlowConfig').hidden, false);
   assert.equal(field('imageGenApiConfig').hidden, true);
   saved.image_gen_provider = 'grok';

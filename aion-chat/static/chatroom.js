@@ -251,6 +251,31 @@ let crWs = null;
 let crTtsAcceptAfter = Date.now() / 1000;
 let crTtsPlaybackActiveAt = Date.now() / 1000;
 const crSuppressedTTSMsgIds = new Set();
+const crHandedOffTTSMsgIds = new Set();
+
+function crRememberHandedOffTTSMsg(msgId) {
+  if (!msgId) return;
+  crHandedOffTTSMsgIds.add(msgId);
+  while (crHandedOffTTSMsgIds.size > 128) {
+    crHandedOffTTSMsgIds.delete(crHandedOffTTSMsgIds.values().next().value);
+  }
+}
+
+function crSendTTSBackgroundHandoff(items) {
+  if (!window.AionTtsAudio || !Array.isArray(items) || !items.length) return false;
+  if (typeof crWs === 'undefined' || !crWs || typeof WebSocket === 'undefined' || crWs.readyState !== WebSocket.OPEN) {
+    return false;
+  }
+  try {
+    crWs.send(JSON.stringify({ type: 'tts_handoff_background', items }));
+    for (const item of items) {
+      if (item && item.msg_id) crRememberHandedOffTTSMsg(item.msg_id);
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
 const crIsEmbedded = (() => {
   try { return window.parent && window.parent !== window; }
   catch(e) { return false; }
@@ -572,6 +597,53 @@ const _ttsEngine = (function() {
     },
     markBackgrounded() {
       if (!_backgroundedAt) _backgroundedAt = Date.now();
+      if (typeof crSendTTSBackgroundHandoff === 'function' && eng.playOrder.length > 0) {
+        const items = [];
+        for (let i = 0; i < eng.playOrder.length; i++) {
+          const msgId = eng.playOrder[i];
+          const q = eng.chunkQueues[msgId];
+          if (!q) continue;
+          const baseSeq = i === 0 && eng.playing ? (q.nextPlay + 1) : q.nextPlay;
+          const chunks = Object.keys(q.chunks)
+            .map(Number)
+            .filter(seq => Number.isFinite(seq) && seq >= baseSeq)
+            .sort((a, b) => a - b)
+            .map(seq => {
+              const entry = q.chunks[seq];
+              const url = entry && typeof entry === 'object' ? entry.url : entry;
+              const text = entry && typeof entry === 'object' ? (entry.text || '') : '';
+              return { seq, url, text };
+            })
+            .filter(c => !!c.url);
+          if (chunks.length > 0 || !q.finished) {
+            items.push({ msg_id: msgId, base_seq: baseSeq, finished: !!q.finished, chunks });
+          }
+        }
+        if (items.length > 0 && crSendTTSBackgroundHandoff(items)) {
+          if (eng.playing && eng.playOrder.length > 0) {
+            const headId = eng.playOrder[0];
+            const headQ = eng.chunkQueues[headId];
+            if (headQ && headQ.chunks[headQ.nextPlay] !== undefined) {
+              for (const seq of Object.keys(headQ.chunks)) {
+                if (Number(seq) !== headQ.nextPlay) delete headQ.chunks[seq];
+              }
+              headQ.finished = true;
+              eng.chunkQueues = { [headId]: headQ };
+              eng.playOrder = [headId];
+            } else {
+              eng.chunkQueues = {};
+              eng.playOrder = [];
+            }
+          } else {
+            clearWaitTimer();
+            clearStartTimer();
+            eng.audio.endSpeech?.();
+            eng.chunkQueues = {};
+            eng.playOrder = [];
+          }
+          return;
+        }
+      }
       for (const queue of Object.values(eng.chunkQueues)) queue.finished = true;
       if (!eng.playing) {
         while (eng.playOrder.length > 0) {
@@ -636,6 +708,7 @@ window.onAionAppForegroundChanged = active => {
   const nextActive = !!active;
   const wasForeground = crAppForeground;
   crAppForeground = nextActive;
+  window.AionChatAmbience?.setAppForeground?.(nextActive);
   if (window.AionTtsAudio) {
     if (!nextActive) _ttsEngine.markBackgrounded();
     else if (!wasForeground && _ttsEngine.handleForegroundResume()) crTtsAcceptAfter = Date.now() / 1000;
@@ -893,6 +966,13 @@ function crEnqueueTTSChunk(msgId, seq, url, createdAt, targetClientId, text = ""
   if (crSeenTTSChunks.has(key)) return;
   if (!crShouldAcceptTTSMsg(msgId, createdAt, targetClientId)) return;
   crSeenTTSChunks.add(key);
+  if (typeof crSendTTSBackgroundHandoff === 'function' && window.AionTtsAudio
+      && ((typeof crTtsPlaybackAllowed === 'function' && !crTtsPlaybackAllowed())
+          || (typeof crHandedOffTTSMsgIds !== 'undefined' && crHandedOffTTSMsgIds.has(msgId)))) {
+    if (crSendTTSBackgroundHandoff([{ msg_id: msgId, base_seq: seq, finished: false, chunks: [{ seq, url, text: text || '' }] }])) {
+      return;
+    }
+  }
   _ttsEngine.enqueue(msgId, seq, url, text);
 }
 
@@ -909,6 +989,13 @@ function crFinishTTSForMsg(msgId, createdAt, targetClientId) {
   }
   if (crSeenTTSDone.has(msgId)) return;
   crSeenTTSDone.add(msgId);
+  if (typeof crSendTTSBackgroundHandoff === 'function' && window.AionTtsAudio
+      && ((typeof crTtsPlaybackAllowed === 'function' && !crTtsPlaybackAllowed())
+          || (typeof crHandedOffTTSMsgIds !== 'undefined' && crHandedOffTTSMsgIds.has(msgId)))) {
+    if (crSendTTSBackgroundHandoff([{ msg_id: msgId, finished: true, chunks: [] }])) {
+      return;
+    }
+  }
   _ttsEngine.finish(msgId);
 }
 
@@ -3625,7 +3712,8 @@ function crEnsureMsgMenu(row, sender, msgId) {
     return;
   }
   const name = crName(sender);
-  const senderLine = crMsgSenderLineHtml(sender, name, msgId, { id: msgId, sender }, {
+  const cachedMsg = typeof crMessagesById !== 'undefined' ? crMessagesById?.[msgId] : null;
+  const senderLine = crMsgSenderLineHtml(sender, name, msgId, cachedMsg || { id: msgId, sender }, {
     tts: sender !== 'user',
     memory: crMemoryRecordMsgIds.has(msgId),
   });
@@ -4165,13 +4253,17 @@ async function submitCrMsgFeedback(msgId, rating) {
 function toggleMsgMenu(e) {
   e.stopPropagation();
   const dropdown = e.currentTarget.nextElementSibling;
-  // 关闭所有其他下拉
-  document.querySelectorAll('.msg-menu-dropdown.show').forEach(d => { if (d !== dropdown) d.classList.remove('show'); });
-  dropdown.classList.toggle('show');
+  const wasOpen = dropdown?.classList.contains('show');
+  closeMsgMenus();
+  if (!wasOpen && dropdown) {
+    dropdown.classList.add('show');
+    dropdown.closest('.message-row, .system-event-msg')?.classList.add('menu-open');
+  }
 }
 
 function closeMsgMenus() {
   document.querySelectorAll('.msg-menu-dropdown.show').forEach(d => d.classList.remove('show'));
+  document.querySelectorAll('.message-row.menu-open, .system-event-msg.menu-open').forEach(el => el.classList.remove('menu-open'));
 }
 
 async function deleteMsg(msgId, btnEl) {
@@ -4523,7 +4615,7 @@ document.addEventListener('click', (e) => {
   if (e.target?.closest?.('.msg-feedback-popover, .msg-reasoning-popover, .msg-feedback-btn')) return;
   closeCrMsgFeedbackPopover();
   closeCrMsgReasoningPopover();
-  document.querySelectorAll('.msg-menu-dropdown.show').forEach(d => d.classList.remove('show'));
+  closeMsgMenus();
 });
 
 function appendMessage(m) {
@@ -4878,6 +4970,7 @@ composer.addEventListener('submit', async (e) => {
   const rpsRoundId = window.AionRps?.pendingRoundId() || '';
   const text = inputEl.value.trim() || (rpsRoundId ? '来猜拳吧' : '');
   if (pendingAttachments.some(a => a.uploading)) { toast('图片或附件还在上传，请稍等'); return; }
+  if (pendingAttachments.some(a => a.failed)) { toast('有图片上传失败，请点击重试或删除后再发送'); return; }
   if ((!text && !pendingAttachments.length) || !currentRoom || isSending) return;
 
   const generation = _crControl.begin(currentRoom.id);
@@ -7494,28 +7587,60 @@ function renderAttachments(atts, options = {}) {
 async function handleChatroomFileSelect(input) {
   const files = Array.from(input.files);
   input.value = '';
-  for (const file of files) {
-    try {
-      await ChatImageUpload.add(`${API}/upload`, file, pendingAttachments, renderPreview);
-    } catch (err) {
-      toast(err.message);
-    }
-  }
+  await ChatImageUpload.addMany(`${API}/upload`, files, pendingAttachments, renderPreview, {
+    concurrency: 2,
+    onError: (err, item) => { if (!item?.failed) toast(err.message); },
+  });
 }
 
 function renderPreview() {
   const area = document.getElementById('previewArea');
-  if (!pendingAttachments.length) { area.className = 'preview-area'; area.innerHTML = ''; return; }
+  if (!pendingAttachments.length) { area.className = 'preview-area'; area.innerHTML = ''; area._previewRefs = []; return; }
   area.className = 'preview-area has-files';
-  area.innerHTML = pendingAttachments.map((a, i) => {
-    const isVideo = String(a.type || '').startsWith('video/') || /\.(mp4|webm|mov)(?:[?#].*)?$/i.test(a.url || '');
-    const src = esc(a.previewUrl || a.url || '');
-    const media = isVideo
-      ? `<video src="${src}" muted preload="metadata" playsinline></video>`
-      : `<img src="${src}">`;
-    const status = a.uploading ? `<span style="position:absolute;bottom:0;left:0;right:0;background:#000a;color:white;font-size:11px;text-align:center" role="status">${esc(a.status)}</span>` : '';
-    return `<div class="preview-item">${media}${status}<button class="preview-remove" onclick="removeChatroomAttachment(${i})">✕</button></div>`;
-  }).join('');
+  const overlayHtml = (a, i) => {
+    if (a.uploading) {
+      const pct = Math.max(0, Math.min(100, Number(a.progress) || 0));
+      return `<span class="preview-status" role="status">${esc(a.status || '上传中…')}</span><div class="preview-progress"><div class="preview-progress-bar" style="width:${pct}%"></div></div>`;
+    }
+    if (a.failed) {
+      return `<button type="button" class="preview-retry-btn" title="${esc(a.error || '上传失败')}" onclick="retryChatroomAttachment(${i})">失败·点重试</button>`;
+    }
+    return a.url ? '<span class="preview-done-badge" aria-label="已上传">✓</span>' : '';
+  };
+  const sameItems = Array.isArray(area._previewRefs)
+    && area._previewRefs.length === pendingAttachments.length
+    && area._previewRefs.every((ref, idx) => ref === pendingAttachments[idx])
+    && area.children.length === pendingAttachments.length;
+  if (sameItems) {
+    pendingAttachments.forEach((a, i) => {
+      const node = area.children[i];
+      node.classList.toggle('is-failed', !!a.failed);
+      node.classList.toggle('is-uploaded', !a.uploading && !a.failed && !!a.url);
+      const mediaEl = node.querySelector('img, video');
+      const wantSrc = a.previewUrl || a.url || '';
+      if (mediaEl && mediaEl.getAttribute('src') !== wantSrc) mediaEl.setAttribute('src', wantSrc);
+      const overlay = node.querySelector('.preview-overlay');
+      if (overlay) overlay.innerHTML = overlayHtml(a, i);
+    });
+  } else {
+    area.innerHTML = pendingAttachments.map((a, i) => {
+      const isVideo = String(a.type || '').startsWith('video/') || /\.(mp4|webm|mov)(?:[?#].*)?$/i.test(a.url || '');
+      const src = esc(a.previewUrl || a.url || '');
+      const media = isVideo
+        ? `<video src="${src}" muted preload="metadata" playsinline></video>`
+        : `<img src="${src}">`;
+      const cls = a.failed ? ' is-failed' : (!a.uploading && a.url ? ' is-uploaded' : '');
+      return `<div class="preview-item${cls}">${media}<div class="preview-overlay">${overlayHtml(a, i)}</div><button type="button" class="preview-remove" onclick="removeChatroomAttachment(${i})">✕</button></div>`;
+    }).join('');
+    area._previewRefs = pendingAttachments.slice();
+  }
+}
+
+async function retryChatroomAttachment(i) {
+  const item = pendingAttachments[i];
+  if (!item) return;
+  try { await ChatImageUpload.retry(item, pendingAttachments, renderPreview); }
+  catch (err) { toast(err.message); }
 }
 
 function removeChatroomAttachment(i) {
@@ -7528,6 +7653,7 @@ function openImageViewer(src, img) {
   const group = img?.closest('.chat-image-group');
   const images = group ? [...group.querySelectorAll('img')] : [];
   window.AionImageViewer.open(images.length ? images.map(ChatImagePreview.original) : [src], Math.max(0, images.indexOf(img)), {
+    placeholders: images.length ? images.map(el => el.currentSrc || el.src) : (img ? [img.currentSrc || img.src] : []),
     onLongPress: showImageSaveMenu,
   });
 }
@@ -7547,13 +7673,10 @@ inputEl.addEventListener('paste', async (e) => {
   if (!items) return;
   const files = Array.from(items).filter(item => item.type.startsWith('image/')).map(item => item.getAsFile()).filter(Boolean);
   if (files.length) e.preventDefault();
-  for (const file of files) {
-    try {
-      await ChatImageUpload.add(`${API}/upload`, file, pendingAttachments, renderPreview);
-    } catch (err) {
-      toast(err.message);
-    }
-  }
+  await ChatImageUpload.addMany(`${API}/upload`, files, pendingAttachments, renderPreview, {
+    concurrency: 2,
+    onError: (err, item) => { if (!item?.failed) toast(err.message); },
+  });
 });
 
 // ESC 关闭图片查看器

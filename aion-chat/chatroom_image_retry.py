@@ -28,12 +28,15 @@ async def init_storage(db):
 
 
 def _provider():
-    if SETTINGS.get('image_gen_provider') in ('codex', 'grok'):
+    if SETTINGS.get('image_gen_provider') in ('codex', 'gemini'):
         return SETTINGS['image_gen_provider']
     if SETTINGS.get('image_gen_provider') == 'flowai':
         from image_gen import image_model_label
         return image_model_label()
-    config = [SETTINGS.get(k) or '' for k in ('image_gen_base_url', 'image_gen_model')]
+    from image_gen import resolve_openai_image_preset
+    preset = resolve_openai_image_preset()
+    config = ([preset['base_url'], preset['model']] if preset
+              else [SETTINGS.get(k) or '' for k in ('image_gen_base_url', 'image_gen_model')])
     return hashlib.sha256(json.dumps(config).encode()).hexdigest()
 
 

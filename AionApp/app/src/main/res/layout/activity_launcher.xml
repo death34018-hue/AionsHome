@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:fillViewport="true"
+    android:background="#1a1a2e">
+
+<LinearLayout
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
     android:orientation="vertical"
     android:gravity="center"
     android:padding="32dp"
@@ -23,7 +29,28 @@
         android:text="选择连接方式"
         android:textSize="15sp"
         android:textColor="#aaaaaa"
-        android:layout_marginBottom="40dp" />
+        android:layout_marginBottom="28dp" />
+
+    <!-- 自动无感选线 -->
+    <Button
+        android:id="@+id/btnAutoRoute"
+        android:layout_width="280dp"
+        android:layout_height="wrap_content"
+        android:text="✨  自动无感选线（推荐）"
+        android:textSize="16sp"
+        android:textColor="#ffffff"
+        android:backgroundTint="#e07c5c"
+        android:padding="16dp"
+        android:layout_marginBottom="4dp" />
+
+    <TextView
+        android:id="@+id/tvAutoRouteHint"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="在家连 WiFi · 出门切 Cloudflare · 零轮询省电"
+        android:textSize="12sp"
+        android:textColor="#999999"
+        android:layout_marginBottom="22dp" />
 
     <!-- 家庭 WiFi -->
     <Button
@@ -124,3 +151,4 @@
         android:layout_marginTop="16dp" />
 
 </LinearLayout>
+</ScrollView>

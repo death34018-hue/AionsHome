@@ -36,6 +36,8 @@ IMAGE_ANCHORS_DIR.mkdir(exist_ok=True)
 ALBUM_DIR = DATA_DIR / "album"
 ALBUM_IMAGES_DIR = ALBUM_DIR / "images"
 ALBUM_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+IMAGE_STUDIO_DIR = (_TEST_DB_DIR if _is_test_process() else DATA_DIR) / "image_studio"
+IMAGE_STUDIO_DIR.mkdir(parents=True, exist_ok=True)
 SONGS_DIR = DATA_DIR / "songs"
 SONGS_DIR.mkdir(exist_ok=True)
 CODEX_UPLOADS_DIR = BASE_DIR.parent / "Connor-Codex" / "uploads"
@@ -67,12 +69,26 @@ DEFAULT_ROUTINE_PATH = (_TEST_DB_DIR if _is_test_process() else DATA_DIR) / "def
 INDEX_PATH = CHATS_DIR / "_index.json"
 
 # ── Settings ─────────────────────────────────────
+RETIRED_FLOWAI_MODELS = ('jimeng_imgref_v4.5', 'seedream_5_0_flash', 'grok_imagine_image_2_0')
+
+
+def validate_flowai_model(model: str) -> str:
+    model = model.strip()
+    if not model:
+        raise ValueError('请填写 Flow AI 生图模型 ID')
+    if model in RETIRED_FLOWAI_MODELS:
+        raise ValueError('该 Flow AI 模型已移除，请选择其他生图模型')
+    return model
+
+
 def load_settings():
     if SETTINGS_PATH.exists():
         with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
             settings = json.load(f)
-        if settings.get('flowai_image_model') == 'jimeng_imgref_v4.5':
-            settings['flowai_image_model'] = 'seedream_5_0_flash'
+        if settings.get('flowai_image_model') in RETIRED_FLOWAI_MODELS:
+            settings['flowai_image_model'] = 'seedream_5_5'
+        if settings.get('image_gen_provider') == 'grok':
+            settings['image_gen_provider'] = 'existing'
         return settings
     keys = {"gemini_key": "", "siliconflow_key": "", "gemini_free_key": "", "aipro_key": ""}
     txt = BASE_DIR.parent / "所需要的API.txt"
@@ -304,31 +320,23 @@ VERTEX_CREDENTIALS_PATH = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "
 BUILTIN_MODELS = {
     # "硅基GLM-5.2":      {"provider": "siliconflow", "model": "zai-org/GLM-5.2", "vision": False},
     # Gemini 和 Vertex 的 thinking_level 可填 low、medium 或 high，省略或留空时使用模型默认档位。
-    "官4-Argon":  {"provider": "gemini", "model": "gemini-4-argon", "vision": True, "audio": True, "thinking_level": "low"},
-    "官4-Carbon":  {"provider": "gemini", "model": "gemini-4-carbon", "vision": True, "audio": True, "thinking_level": "low"},
+    "官3.8h":  {"provider": "gemini", "model": "gemini-3.8-flash", "vision": True, "audio": True, "thinking_level": "high"},
+    "官hydrogen":  {"provider": "gemini", "model": "gemini-4-hydrogen", "vision": True, "audio": True, "thinking_level": "medium"},
+    "官neon":  {"provider": "gemini", "model": "gemini-4-neon", "vision": True, "audio": True, "thinking_level": "low"},
+    "官Argon":  {"provider": "gemini", "model": "gemini-4-argon", "vision": True, "audio": True, "thinking_level": "low"},
+    "官Carbon":  {"provider": "gemini", "model": "gemini-4-carbon", "vision": True, "audio": True, "thinking_level": "low"},
     # Vertex 在这里添加模型；vision 表示看图，audio 表示接收音频。
-    "Vertex · 4 Argon": {"provider": "vertex", "model": "gemini-4-argon", "vision": True, "audio": True,  "thinking_level": "low"},
-    "Vertex · 4 Carbon": {"provider": "vertex", "model": "gemini-4-carbon", "vision": True, "audio": True, "thinking_level": "low"},
-    "Vertex · 4 Neon (High)": {"provider": "vertex", "model": "gemini-4-neon", "vision": True, "audio": True, "thinking_level": "high"},
-    "Vertex · 4 Neon (Low)": {"provider": "vertex", "model": "gemini-4-neon", "vision": True, "audio": True, "thinking_level": "low"},
+    "Ver·3.8h": {"provider": "vertex", "model": "gemini-3.8-flash", "vision": True, "audio": True,  "thinking_level": "high"},
+    "Ver·Hydrogen(M)": {"provider": "vertex", "model": "gemini-4-hydrogen", "vision": True, "audio": True,  "thinking_level": "medium"},
+    "Ver·Argon": {"provider": "vertex", "model": "gemini-4-argon", "vision": True, "audio": True,  "thinking_level": "low"},
+    "Ver·Carbon": {"provider": "vertex", "model": "gemini-4-carbon", "vision": True, "audio": True, "thinking_level": "low"},
+    "Ver·Neon(H)": {"provider": "vertex", "model": "gemini-4-neon", "vision": True, "audio": True, "thinking_level": "high"},
+    "Ver·Neon(L)": {"provider": "vertex", "model": "gemini-4-neon", "vision": True, "audio": True, "thinking_level": "low"},
     "Codex-5.6-Sol":      {"provider": "codex_cli",  "model": "gpt-5.6-sol", "vision": True, "transport_mode": "safe_live"},
     "Codex-6.1-Sol":   {"provider": "codex_cli",  "model": "gpt-6.1-sol", "vision": True, "transport_mode": "safe_live"},
     # "Codex-6.2-Astra": {"provider": "codex_cli",  "model": "gpt-6.2-astra", "vision": True, "transport_mode": "safe_live"},
     "Codex-6.2-Sol":   {"provider": "codex_cli",  "model": "gpt-6.2-sol", "vision": True, "transport_mode": "safe_live"},
 }
-
-GROK_MODEL_EFFORTS = {
-    'grok-4.7': ('low', 'medium', 'high', 'xhigh'),
-    'grok-4.7-build-fast': ('low', 'medium', 'high', 'xhigh'),
-    'grok-4.6': ('low', 'medium', 'high', 'xhigh'),
-    'grok-4.5': ('low', 'medium', 'high'),
-}
-BUILTIN_MODELS.update({
-    'Grok · 4.7': {'provider': 'grok_cli', 'model': 'grok-4.7', 'vision': False},
-    'Grok · 4.7 Fast': {'provider': 'grok_cli', 'model': 'grok-4.7-build-fast', 'vision': False},
-    'Grok · 4.6': {'provider': 'grok_cli', 'model': 'grok-4.6', 'vision': False},
-    'Grok · 4.5': {'provider': 'grok_cli', 'model': 'grok-4.5', 'vision': False},
-})
 
 # 本机配置好凭证后启用 Vertex 线路。
 if not VERTEX_CREDENTIALS_PATH.is_file():
@@ -340,17 +348,6 @@ if not VERTEX_CREDENTIALS_PATH.is_file():
 
 def _clean_text(value) -> str:
     return str(value or "").strip()
-
-
-def normalize_grok_reasoning_efforts(value) -> dict[str, str]:
-    if not isinstance(value, dict):
-        return {}
-    return {model: str(effort).strip().lower() for model, effort in value.items()
-            if str(effort).strip().lower() in GROK_MODEL_EFFORTS.get(model, ())}
-
-
-def resolve_grok_reasoning_effort(model: str) -> str:
-    return normalize_grok_reasoning_efforts(SETTINGS.get('grok_reasoning_efforts')).get(model, 'high')
 
 
 def normalize_model_transport_modes(value) -> dict[str, str]:
@@ -438,7 +435,7 @@ def normalize_custom_model_routes(value) -> list[dict]:
 
 def _antigravity_routes() -> dict:
     return {
-        key.replace("AGY · ", "AGY ACP · ", 1): {**cfg, "provider": "antigravity_acp"}
+        key.replace("AGY · ", "ACP · ", 1): {**cfg, "provider": "antigravity_acp"}
         for key, cfg in ANTIGRAVITY_MODELS.items()
         if cfg["model"] in ANTIGRAVITY_ACP_ENABLED_MODELS
     }

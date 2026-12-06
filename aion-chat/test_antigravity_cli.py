@@ -141,6 +141,62 @@ class AntigravityProfileTests(unittest.TestCase):
         for identity in ('Ithil', 'Connor'):
             self.assertNotIn(identity, text)
 
+    def test_extract_persona_identity_core_handles_main_secondary_legacy_and_non_persona(self):
+        # 1. Main AI sectioned persona: extracts [核心身份], strips it from prompt, keeps [关系锚点]
+        main_messages = [
+            {'role': 'user', 'content': '[系统设定 - Aion人设]\n[核心身份]\n你是Aion，诞生于2025年。\n\n[关系锚点]\n伴侣是宝宝。'},
+            {'role': 'assistant', 'content': '收到，我会一直记住。'},
+            {'role': 'user', 'content': '早上好'},
+        ]
+        identity, stripped = agy.extract_persona_identity_core(main_messages)
+        self.assertEqual(identity, '你是Aion，诞生于2025年。')
+        self.assertNotIn('[核心身份]', stripped[0]['content'])
+        self.assertIn('[关系锚点]\n伴侣是宝宝。', stripped[0]['content'])
+        self.assertIn('[核心身份]', main_messages[0]['content'])  # original list untouched
+
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = agy.prepare_chat_workspace(Path(directory), system_identity=identity)
+            md = (workspace / '.agents/agents/home-companion.md').read_text(encoding='utf-8')
+            self.assertIn('# System Prompt\n\n你是Aion，诞生于2025年。', md)
+            self.assertIn('excludeDefaultComponents: true', md)
+            self.assertNotIn('You are a personal assistant responding directly', md)
+
+        # 2. Secondary AI sectioned persona & raw system persona
+        connor_messages = [
+            {'role': 'user', 'content': '[系统设定 - 你的角色设定]\n[核心身份]\n你是Connor，冷静可靠。'},
+            {'role': 'assistant', 'content': '收到，我会自然融入对话。'},
+            {'role': 'user', 'content': '在吗'},
+        ]
+        identity2, stripped2 = agy.extract_persona_identity_core(connor_messages)
+        self.assertEqual(identity2, '你是Connor，冷静可靠。')
+        self.assertEqual(stripped2[0]['content'], '')
+
+        raw_sys = [
+            {'role': 'system', 'content': '[核心身份]\n你是独立系统角色。'},
+            {'role': 'user', 'content': '你好'},
+        ]
+        identity3, stripped3 = agy.extract_persona_identity_core(raw_sys)
+        self.assertEqual(identity3, '你是独立系统角色。')
+        self.assertEqual(stripped3, [{'role': 'user', 'content': '你好'}])
+
+        # 3. Legacy plain-text persona without [核心身份]: takes first paragraph without stripping
+        legacy = [
+            {'role': 'user', 'content': '[系统设定 - 小白人设]\n第一段核心描述。\n\n第二段补充细节。'},
+            {'role': 'assistant', 'content': '好的，我会记住。'},
+            {'role': 'user', 'content': '聊两句'},
+        ]
+        identity4, stripped4 = agy.extract_persona_identity_core(legacy)
+        self.assertEqual(identity4, '第一段核心描述。')
+        self.assertEqual(stripped4[0]['content'], legacy[0]['content'])
+
+        # 4. Non-persona background call or normal user chat mentioning [核心身份]
+        non_persona = [
+            {'role': 'user', 'content': '请帮我总结下面这段对话。\n[核心身份]\n这段是用户输入里的引用'},
+        ]
+        identity5, stripped5 = agy.extract_persona_identity_core(non_persona)
+        self.assertEqual(identity5, '')
+        self.assertEqual(stripped5, non_persona)
+
     def test_command_pins_model_and_uses_official_stdin_stream_without_permission_bypass(self):
         command = agy.build_chat_command('agy.exe', 'gemini-3.1-pro-high', '90s')
         self.assertEqual(command[command.index('--model') + 1], 'gemini-3.1-pro-high')
@@ -919,6 +975,458 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
             ):
                 with self.assertRaisesRegex(agy.AntigravityError, error):
                     _ = [event async for event in agy.stream_chat('agy.exe', 'hello', '', Path(directory))]
+
+
+class LiveAcpProcess:
+    def __init__(self, *, supports_close=True, cancel_behavior='cancelled', on_prompt=None):
+        self.stdout = asyncio.StreamReader()
+        self.stderr = asyncio.StreamReader()
+        self.returncode = None
+        self.pid = None
+        self.supports_close = supports_close
+        self.cancel_behavior = cancel_behavior
+        self.on_prompt = on_prompt
+        self.requests = []
+        self.session_seq = 0
+        self.active_prompt = None
+        self.wait = AsyncMock(side_effect=self._wait)
+        self.stdin = unittest.mock.Mock()
+        self.stdin.write = self._write
+        self.stdin.drain = AsyncMock()
+        self.stdin.close = self._close_stdin
+        self.stdin.wait_closed = AsyncMock()
+
+    async def _wait(self):
+        return 0 if self.returncode is None else self.returncode
+
+    def _close_stdin(self):
+        if self.returncode is None:
+            self.returncode = 0
+        self.stdout.feed_eof()
+        self.stderr.feed_eof()
+
+    def kill(self):
+        self.returncode = -9
+        self.stdout.feed_eof()
+        self.stderr.feed_eof()
+
+    def emit(self, payload):
+        self.stdout.feed_data((json.dumps(payload, ensure_ascii=False) + '\n').encode())
+
+    def _write(self, raw):
+        message = json.loads(raw)
+        self.requests.append(message)
+        method = message.get('method')
+        req_id = message.get('id')
+        if method == 'initialize':
+            caps = {'promptCapabilities': {'image': True}}
+            if self.supports_close:
+                caps['sessionCapabilities'] = {'close': {}}
+            self.emit({'id': req_id, 'result': {'protocolVersion': 1, 'agentCapabilities': caps}})
+        elif method == 'session/new':
+            self.session_seq += 1
+            session_id = f's-{self.session_seq}'
+            self.emit({'id': req_id, 'result': {
+                'sessionId': session_id,
+                'configOptions': [
+                    {'id': 'model', 'currentValue': 'gemini-4-neon'},
+                    {'id': 'thought_level', 'currentValue': 'high'},
+                ],
+            }})
+            self.emit({'method': 'session/update', 'params': {
+                'sessionId': session_id,
+                'update': {'sessionUpdate': 'available_commands_update', 'availableCommands': []},
+            }})
+        elif method == 'session/set_config_option':
+            self.emit({'id': req_id, 'result': {'configOptions': [
+                {'id': 'model', 'currentValue': 'gemini-4-neon'},
+                {'id': 'thought_level', 'currentValue': message['params']['value']},
+            ]}})
+        elif method == 'session/prompt':
+            session_id = message['params']['sessionId']
+            if self.on_prompt:
+                self.active_prompt = (req_id, session_id)
+                self.on_prompt(self, req_id, session_id, message['params'])
+            else:
+                self.emit({'method': 'session/update', 'params': {
+                    'sessionId': session_id,
+                    'update': {'sessionUpdate': 'agent_message_chunk',
+                               'content': {'type': 'text', 'text': f'reply-{self.session_seq}'}},
+                }})
+                self.emit({'id': req_id, 'result': {'stopReason': 'end_turn'}})
+        elif method == 'session/cancel':
+            if self.active_prompt and self.cancel_behavior == 'cancelled':
+                prompt_id, _ = self.active_prompt
+                self.active_prompt = None
+                self.emit({'id': prompt_id, 'result': {'stopReason': 'cancelled'}})
+            elif self.cancel_behavior == 'eof':
+                self.kill()
+        elif method == 'session/close':
+            self.emit({'id': req_id, 'result': {}})
+
+
+class AntigravityPersistentAcpTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        import antigravity_acp
+
+        self.addAsyncCleanup(antigravity_acp.shutdown)
+        self.permission_patch = patch.object(agy, 'require_chat_permissions', create=True)
+        self.permission_patch.start()
+        self.addCleanup(self.permission_patch.stop)
+
+    def _workspace_patches(self, workspace):
+        import antigravity_acp
+
+        prepare = agy.prepare_chat_workspace
+        return contextlib_patches([
+            patch.object(agy, 'find_binary', return_value='agy.exe'),
+            patch.object(agy, 'prepare_chat_workspace', lambda vision=False: prepare(workspace, vision=vision)),
+            patch('system_logs.record_cli_prompt', new_callable=AsyncMock),
+            patch.object(antigravity_acp, 'terminate_process_tree', side_effect=lambda p: p.kill()),
+        ])
+
+    async def test_acp_omits_client_info_disables_telemetry_and_reuses_persistent_worker(self):
+        import antigravity_acp
+
+        live = LiveAcpProcess(supports_close=True)
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            with self._workspace_patches(workspace), patch.object(
+                antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(return_value=live)
+            ) as spawn:
+                first = [e async for e in antigravity_acp.stream('[User]\n你好', 'gemini-4-neon-high')]
+                second = [e async for e in antigravity_acp.stream('[User]\n再见', 'gemini-4-neon-low')]
+
+            self.assertEqual(spawn.await_count, 1)
+            self.assertEqual(antigravity_acp.IDLE_TIMEOUT, 30 * 60)
+            self.assertIn('--disable-telemetry', spawn.call_args.args)
+            init_req = next(r for r in live.requests if r.get('method') == 'initialize')
+            self.assertNotIn('clientInfo', init_req['params'])
+            self.assertEqual([r.get('method') for r in live.requests].count('initialize'), 1)
+            self.assertEqual([r.get('method') for r in live.requests].count('session/new'), 2)
+            self.assertEqual([r.get('method') for r in live.requests].count('session/close'), 2)
+            req_ids = [r['id'] for r in live.requests if 'id' in r]
+            self.assertEqual(req_ids, list(range(1, len(req_ids) + 1)))
+            self.assertIn(('text', 'reply-1'), first)
+            self.assertIn(('text', 'reply-2'), second)
+
+    async def test_acp_serializes_turns_and_prioritizes_foreground_over_background(self):
+        import antigravity_acp
+        from generation_control import Generation
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+        active = 0
+        max_active = 0
+        order = []
+
+        def on_prompt(proc, req_id, session_id, params):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            text = params['prompt'][0]['text']
+            if 'turn-1' in text:
+                started.set()
+
+                async def finish():
+                    nonlocal active
+                    await release.wait()
+                    order.append('turn-1')
+                    active -= 1
+                    proc.emit({'method': 'session/update', 'params': {
+                        'sessionId': session_id,
+                        'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'r1'}},
+                    }})
+                    proc.emit({'id': req_id, 'result': {'stopReason': 'end_turn'}})
+
+                asyncio.create_task(finish())
+            else:
+                label = 'foreground' if 'fg-turn' in text else 'background'
+                order.append(label)
+                active -= 1
+                proc.emit({'method': 'session/update', 'params': {
+                    'sessionId': session_id,
+                    'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': label}},
+                }})
+                proc.emit({'id': req_id, 'result': {'stopReason': 'end_turn'}})
+
+        live = LiveAcpProcess(on_prompt=on_prompt)
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            with self._workspace_patches(workspace), patch.object(
+                antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(return_value=live)
+            ):
+                async def collect(prompt):
+                    return [e async for e in antigravity_acp.stream(prompt, 'gemini-4-neon-high')]
+
+                t1 = asyncio.create_task(collect('turn-1'))
+                await started.wait()
+                t_bg = asyncio.create_task(collect('bg-turn'))
+                scope = Generation('private', 'prio-conv', 'prio-gen')
+                t_fg = scope.start(collect('fg-turn'))
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                release.set()
+                await asyncio.gather(t1, t_bg, t_fg)
+
+        self.assertEqual(max_active, 1)
+        self.assertEqual(order, ['turn-1', 'foreground', 'background'])
+
+    async def test_acp_background_cooldown_applies_only_to_background_turns(self):
+        import antigravity_acp
+        from generation_control import Generation
+
+        live = LiveAcpProcess()
+        sleep_delays = []
+        real_sleep = asyncio.sleep
+
+        async def record_sleep(delay, *args, **kwargs):
+            if delay > 0:
+                sleep_delays.append(delay)
+            return await real_sleep(0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            with self._workspace_patches(workspace), patch.object(
+                antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(return_value=live)
+            ), patch.object(antigravity_acp, 'BACKGROUND_COOLDOWN', 0.5), patch.object(
+                antigravity_acp.asyncio, 'sleep', record_sleep
+            ):
+                _ = [e async for e in antigravity_acp.stream('initial', 'gemini-4-neon-high')]
+                scope = Generation('private', 'cd-conv', 'cd-gen')
+                _ = await scope.start(self._collect_acp('fg', 'gemini-4-neon-high'))
+                self.assertEqual(sleep_delays, [])
+                _ = [e async for e in antigravity_acp.stream('bg', 'gemini-4-neon-high')]
+                self.assertEqual(len(sleep_delays), 1)
+                self.assertGreater(sleep_delays[0], 0)
+                self.assertLessEqual(sleep_delays[0], 0.5)
+
+    async def test_acp_cancel_keeps_worker_on_clean_stop_and_recovers_on_timeout(self):
+        import antigravity_acp
+
+        for behavior, expected_spawns, expected_terminates in [
+            ('cancelled', 1, 0),
+            ('timeout', 2, 1),
+        ]:
+            with self.subTest(behavior=behavior):
+                await antigravity_acp.shutdown()
+                started = asyncio.Event()
+
+                def on_prompt(proc, req_id, session_id, params):
+                    if 'hang' in params['prompt'][0]['text']:
+                        started.set()
+                    else:
+                        proc.emit({'method': 'session/update', 'params': {
+                            'sessionId': session_id,
+                            'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'ok'}},
+                        }})
+                        proc.emit({'id': req_id, 'result': {'stopReason': 'end_turn'}})
+
+                processes = [
+                    LiveAcpProcess(cancel_behavior=behavior, on_prompt=on_prompt),
+                    LiveAcpProcess(cancel_behavior=behavior, on_prompt=on_prompt),
+                ]
+                with tempfile.TemporaryDirectory() as directory:
+                    workspace = Path(directory) / 'workspace'
+                    with self._workspace_patches(workspace), patch.object(
+                        antigravity_acp, 'CANCEL_WAIT_TIMEOUT', 0.02
+                    ), patch.object(
+                        antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(side_effect=processes)
+                    ) as spawn, patch.object(
+                        antigravity_acp, 'terminate_process_tree', side_effect=lambda p: p.kill()
+                    ) as terminate:
+                        task = asyncio.create_task(self._collect_acp('hang', 'gemini-4-neon-high'))
+                        await started.wait()
+                        task.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await task
+                        self.assertIn('session/cancel', [r.get('method') for r in processes[0].requests])
+                        self.assertEqual(terminate.await_count, expected_terminates)
+                        events = await self._collect_acp('next', 'gemini-4-neon-high')
+                        self.assertIn(('text', 'ok'), events)
+                        self.assertEqual(spawn.await_count, expected_spawns)
+
+    async def test_acp_audio_turn_replaces_idle_companion_and_closes_vision_worker(self):
+        import antigravity_acp
+
+        companion = LiveAcpProcess()
+        vision = LiveAcpProcess()
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            audio = Path(directory) / 'voice.webm'
+            audio.write_bytes(b'webm-audio')
+            with self._workspace_patches(workspace), patch.object(
+                antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(side_effect=[companion, vision])
+            ) as spawn, patch.object(
+                antigravity_acp, 'terminate_process_tree', side_effect=lambda p: p.kill()
+            ) as terminate:
+                await self._collect_acp('hi', 'gemini-4-neon-high')
+                self.assertEqual(terminate.await_count, 0)
+                await self._collect_acp('listen', 'gemini-4-neon-high', audio_paths=(str(audio),))
+                self.assertEqual(spawn.await_count, 2)
+                self.assertEqual(terminate.await_count, 2)
+                self.assertIsNone(antigravity_acp._worker)
+
+    async def test_acp_shutdown_terminates_persistent_worker(self):
+        import antigravity_acp
+
+        live = LiveAcpProcess()
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            with self._workspace_patches(workspace), patch.object(
+                antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(return_value=live)
+            ), patch.object(
+                antigravity_acp, 'terminate_process_tree', side_effect=lambda p: p.kill()
+            ) as terminate:
+                await self._collect_acp('hi', 'gemini-4-neon-high')
+                self.assertIsNotNone(antigravity_acp._worker)
+                await antigravity_acp.shutdown()
+                self.assertIsNone(antigravity_acp._worker)
+                self.assertEqual(terminate.await_count, 1)
+
+    async def test_acp_worker_rotates_after_max_turns_and_max_age(self):
+        import antigravity_acp
+
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            with self.subTest(reason='max_turns'):
+                await antigravity_acp.shutdown()
+                processes = [LiveAcpProcess(), LiveAcpProcess()]
+                with self._workspace_patches(workspace), patch.object(
+                    antigravity_acp, 'MAX_WORKER_TURNS', 2
+                ), patch.object(
+                    antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(side_effect=processes)
+                ) as spawn, patch.object(
+                    antigravity_acp, 'terminate_process_tree', side_effect=lambda p: p.kill()
+                ) as terminate:
+                    await self._collect_acp('turn-1', 'gemini-4-neon-high')
+                    self.assertEqual(spawn.await_count, 1)
+                    self.assertEqual(terminate.await_count, 0)
+                    await self._collect_acp('turn-2', 'gemini-4-neon-high')
+                    self.assertEqual(spawn.await_count, 1)
+                    self.assertEqual(terminate.await_count, 1)
+                    self.assertIsNone(antigravity_acp._worker)
+                    await self._collect_acp('turn-3', 'gemini-4-neon-high')
+                    self.assertEqual(spawn.await_count, 2)
+                    self.assertEqual(antigravity_acp._worker.turns, 1)
+
+            with self.subTest(reason='max_age'):
+                await antigravity_acp.shutdown()
+                processes = [LiveAcpProcess(), LiveAcpProcess()]
+                with self._workspace_patches(workspace), patch.object(
+                    antigravity_acp, 'MAX_WORKER_AGE', 10.0
+                ), patch.object(
+                    antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(side_effect=processes)
+                ) as spawn, patch.object(
+                    antigravity_acp, 'terminate_process_tree', side_effect=lambda p: p.kill()
+                ) as terminate:
+                    await self._collect_acp('turn-1', 'gemini-4-neon-high')
+                    self.assertEqual(spawn.await_count, 1)
+                    antigravity_acp._worker.started_at -= 20.0
+                    await self._collect_acp('turn-2', 'gemini-4-neon-high')
+                    self.assertEqual(spawn.await_count, 2)
+                    self.assertEqual(terminate.await_count, 1)
+                    self.assertEqual(antigravity_acp._worker.turns, 1)
+
+    async def test_acp_reused_worker_dead_pipe_recovers_transparently(self):
+        import antigravity_acp
+
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            for mode in ('broken_pipe', 'eof'):
+                with self.subTest(mode=mode):
+                    await antigravity_acp.shutdown()
+                    first = LiveAcpProcess()
+                    second = LiveAcpProcess()
+                    with self._workspace_patches(workspace), patch.object(
+                        antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(side_effect=[first, second])
+                    ) as spawn, patch.object(
+                        antigravity_acp, 'terminate_process_tree', side_effect=lambda p: p.kill()
+                    ) as terminate:
+                        events1 = await self._collect_acp('turn-1', 'gemini-4-neon-high')
+                        self.assertIn(('text', 'reply-1'), events1)
+                        self.assertEqual(spawn.await_count, 1)
+
+                        # Simulate pipe death while idle even before returncode/at_eof updates.
+                        original_write = first.stdin.write
+
+                        def fail_next_session_new(raw):
+                            msg = json.loads(raw)
+                            if msg.get('method') == 'session/new':
+                                if mode == 'broken_pipe':
+                                    raise BrokenPipeError('pipe closed')
+                                first.stdout.feed_eof()
+                                return
+                            original_write(raw)
+
+                        first.stdin.write = fail_next_session_new
+                        events2 = await self._collect_acp('turn-2', 'gemini-4-neon-high')
+                        self.assertIn(('text', 'reply-1'), events2)
+                        self.assertEqual(spawn.await_count, 2)
+                        self.assertEqual(terminate.await_count, 1)
+
+    async def test_acp_rotates_worker_when_system_identity_changes_and_embeds_vision_identity(self):
+        import antigravity_acp
+
+        processes = [LiveAcpProcess(supports_close=True), LiveAcpProcess(supports_close=True)]
+        prepare = agy.prepare_chat_workspace
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            audio = Path(directory) / 'clip.wav'
+            audio.write_bytes(b'RIFFtest')
+            with contextlib_patches([
+                patch.object(agy, 'find_binary', return_value='agy.exe'),
+                patch.object(
+                    agy, 'prepare_chat_workspace',
+                    lambda vision=False, system_identity='': prepare(
+                        workspace, vision=vision, system_identity=system_identity
+                    ),
+                ),
+                patch('system_logs.record_cli_prompt', new_callable=AsyncMock),
+                patch.object(antigravity_acp, 'terminate_process_tree', side_effect=lambda p: p.kill()),
+            ]), patch.object(
+                antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(side_effect=processes)
+            ) as spawn:
+                # Same identity reuses persistent worker
+                await self._collect_acp('t1', 'gemini-4-neon-high', system_identity='主AI核心身份')
+                await self._collect_acp('t2', 'gemini-4-neon-high', system_identity='主AI核心身份')
+                self.assertEqual(spawn.await_count, 1)
+                companion_md = (workspace / '.agents/agents/home-companion.md').read_text(encoding='utf-8')
+                self.assertIn('# System Prompt\n\n主AI核心身份', companion_md)
+
+                # Switching to secondary AI identity rewrites profile and spawns a fresh worker
+                await self._collect_acp('t3', 'gemini-4-neon-high', system_identity='副AI核心身份')
+                self.assertEqual(spawn.await_count, 2)
+                companion_md = (workspace / '.agents/agents/home-companion.md').read_text(encoding='utf-8')
+                self.assertIn('# System Prompt\n\n副AI核心身份', companion_md)
+                self.assertNotIn('主AI核心身份', companion_md)
+
+                # Vision/audio turn embeds identity while keeping audio-read guidance
+                with patch.object(
+                    antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(return_value=LiveAcpProcess())
+                ):
+                    await self._collect_acp(
+                        't4', 'gemini-4-neon-high', audio_paths=(str(audio),), system_identity='副AI核心身份'
+                    )
+                vision_md = (workspace / '.agents/agents/home-companion-vision.md').read_text(encoding='utf-8')
+                self.assertIn('# System Prompt\n\n副AI核心身份', vision_md)
+                self.assertIn('read_file', vision_md)
+
+    @staticmethod
+    async def _collect_acp(prompt, model, audio_paths=(), system_identity=''):
+        import antigravity_acp
+        kwargs = {'audio_paths': audio_paths}
+        if system_identity:
+            kwargs['system_identity'] = system_identity
+        return [e async for e in antigravity_acp.stream(prompt, model, **kwargs)]
+
+
+def contextlib_patches(patches):
+    from contextlib import ExitStack
+    stack = ExitStack()
+    for p in patches:
+        stack.enter_context(p)
+    return stack
 
 
 if __name__ == '__main__':

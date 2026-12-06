@@ -19,6 +19,8 @@ class ChatAmbienceTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_prompt_is_on_by_default_and_reports_current_state(self):
+        import context_builder
+
         self.assertTrue(capabilities.get_capability_def('chat_ambience').default_enabled)
         self.assertIsNone(chat_ambience.load_state())
         self.assertTrue(chat_ambience.ability_text('测试月亮').endswith('\n当前小家氛围：模式待同步｜无｜无色'))
@@ -30,12 +32,62 @@ class ChatAmbienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('无色', prompt)
         self.assertNotIn('颜色编号', prompt)
         self.assertIn('测试月亮', prompt)
-        # 当前状态跟在指令说明后面，单独一行
-        self.assertIn('放一个特效。\n当前小家氛围：日间｜下雪｜#ff5a5f', prompt)
+        # 静态能力条目中不含动态氛围状态
+        self.assertNotIn('当前小家氛围：', prompt)
+        with (
+            patch.object(context_builder, 'is_capability_enabled', side_effect=lambda key: key == 'chat_ambience'),
+            patch.object(context_builder, 'get_device_context_for_prompt', return_value=''),
+            patch.object(context_builder, 'build_cli_file_storage_text', return_value=''),
+            patch('external_activity.recent_context', AsyncMock(return_value='')),
+            patch('external_memories.recent_context', AsyncMock(return_value='')),
+        ):
+            block = await context_builder.build_ability_block('测试月亮', excluded_capabilities={'post_sentinel'})
+        self.assertIn('[小家氛围：效果|颜色|模式]', block)
+        self.assertIn('当前小家氛围：日间｜下雪｜#ff5a5f', block)
+        self.assertGreater(block.index('当前小家氛围：日间｜下雪｜#ff5a5f'), block.index('</meta>'))
         await chat_ambience.set_state({'tint': '#123456'})
         self.assertTrue(chat_ambience.ability_text('测试月亮').endswith('\n当前小家氛围：日间｜下雪｜#123456'))
         excluded = await capabilities.build_capability_prompt_items('测试月亮', excluded_capabilities={'chat_ambience'})
         self.assertFalse(any('小家氛围' in text for text in excluded))
+
+    async def test_static_prefix_excludes_all_dynamic_state_values(self):
+        import context_builder
+        import svakom_ai
+
+        await chat_ambience.set_state({'effect': 'aurora', 'tint': '#6558c7'})
+        enabled = {'app_supervision', 'chat_ambience', 'transfer', 'svakom', 'english_corner_reminder'}
+        with (
+            patch.object(capabilities, 'is_capability_enabled', side_effect=lambda key: key in enabled),
+            patch.object(context_builder, 'is_capability_enabled', side_effect=lambda key: key in enabled),
+            patch.object(svakom_ai, 'state', return_value={'enabled': True, 'epoch': 'e1'}),
+            patch.object(svakom_ai, 'capture_permission', return_value=True),
+            patch.object(svakom_ai, 'reference_strength_prompt', return_value='当前参考强度：7/10'),
+            patch('app_supervision_ai.is_capability_enabled', side_effect=lambda key: key in enabled),
+            patch('app_supervision_ai.build_app_supervision_status_text', return_value='【应用监管状态】\n- 整机状态 NORMAL'),
+            patch('routes.wallet._get_balance', AsyncMock(return_value=1234.56)),
+            patch('english_corner.get_unlearned_count', AsyncMock(return_value=4)),
+            patch.object(context_builder, 'get_device_context_for_prompt', return_value=''),
+            patch.object(context_builder, 'build_cli_file_storage_text', return_value=''),
+            patch('external_activity.recent_context', AsyncMock(return_value='')),
+            patch('external_memories.recent_context', AsyncMock(return_value='')),
+        ):
+            block = await context_builder.build_ability_block('测试月亮', excluded_capabilities={'post_sentinel'})
+
+        meta_end = block.index('</meta>')
+        static_prefix = block[:meta_end]
+        dynamic_tail = block[meta_end:]
+
+        for static_kw in ('[APP_LOCK:', '[小家氛围：', '[SVAKOM:LOOP:', '[转账：n元]'):
+            self.assertIn(static_kw, static_prefix)
+        for dynamic_kw in (
+            '【应用监管状态】',
+            '当前小家氛围：',
+            '当前参考强度：7/10',
+            '你的钱包当前余额：1234.56元。',
+            '学习角目前还有 4 张',
+        ):
+            self.assertNotIn(dynamic_kw, static_prefix)
+            self.assertIn(dynamic_kw, dynamic_tail)
 
     async def test_ai_command_switches_state_and_is_removed_from_reply(self):
         cleaned = await chat_ambience.process_ambience_commands('外面下雨了。[小家氛围：下雨|#45A8FF]早点睡。', sender='aion')
@@ -176,6 +228,24 @@ class ChatAmbienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['state'], {'effect': 'wind', 'tint': ''})
         self.assertEqual(self.broadcast.await_args.args[0]['data']['source'], 'abc')
         self.assertEqual((await chat_ambience.api_get_state())['state'], {'effect': 'wind', 'tint': ''})
+
+    async def test_rainbow_tint_command_api_and_state_text(self):
+        cleaned = await chat_ambience.process_ambience_commands('换个呼吸流光。[小家氛围：极光|流光|夜间]', sender='aion')
+        self.assertEqual(cleaned, '换个呼吸流光。')
+        self.assertEqual(chat_ambience.load_state(), {'effect': 'aurora', 'tint': 'rainbow', 'theme': 'dark'})
+        self.assertEqual(chat_ambience.state_text(), '当前小家氛围：夜间｜极光｜流光')
+        self.assertEqual(self.broadcast.await_args.args[0]['data']['tint'], 'rainbow')
+
+        await chat_ambience.process_ambience_commands('[小家氛围：无色]', sender='connor')
+        self.assertEqual(chat_ambience.load_state(), {'effect': 'aurora', 'tint': '', 'theme': 'dark'})
+
+        await chat_ambience.process_ambience_commands('[小家氛围：跑马灯]', sender='connor')
+        self.assertEqual(chat_ambience.load_state()['tint'], 'rainbow')
+
+        res = await chat_ambience.api_set_state({'tint': 'RAINBOW'})
+        self.assertEqual(res['state']['tint'], 'rainbow')
+        res = await chat_ambience.api_set_state({'tint': '#45a8ff'})
+        self.assertEqual(res['state']['tint'], '#45a8ff')
 
     async def test_command_is_hidden_from_stream_and_speech(self):
         from context_builder import strip_tool_commands

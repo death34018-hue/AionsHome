@@ -645,3 +645,132 @@ test('clicking kitchen card links opens subpage instead of unloading chat TTS', 
   await standaloneClick(plainEvent);
   assert.equal(plainEvent.prevented, false);
 });
+
+test('backgrounding hands off unplayed segments over WS and keeps only current clip', async () => {
+  for (const room of [false, true]) {
+    const source = fs.readFileSync(path.join(__dirname, 'static', room ? 'chatroom.js' : 'chat.js'), 'utf8');
+    const played = [];
+    const sent = [];
+    const suppressed = new Set();
+    let foreground = true;
+    const audio = {
+      paused: true,
+      ended: false,
+      src: '',
+      beginSpeech() { this.held = true; },
+      endSpeech() { this.held = false; },
+      play() {
+        this.paused = false;
+        played.push(this.src);
+        this.onplaying?.();
+        return Promise.resolve();
+      },
+      pause() { this.paused = true; },
+    };
+    const fakeWs = { readyState: 1, send(data) { sent.push(JSON.parse(data)); } };
+    const context = vm.createContext({
+      WebSocket: { OPEN: 1 },
+      ws: fakeWs,
+      crWs: fakeWs,
+      _clientId: 'phone',
+      crAmbientClientId: 'phone',
+      currentRoom: { type: 'group' },
+      window: { AionTtsAudio: { isForeground: () => foreground, stopAutoPlayback() {} } },
+      document: { hidden: false },
+      _aionAppForeground: true,
+      crAppForeground: true,
+      ttsEnabled: true, ttsPlaying: false, ttsChunkQueues: {}, ttsPlayOrder: [],
+      ttsAudio: audio, ttsManualStop: false, ttsSuppressedMsgIds: suppressed,
+      ttsAcceptAfter: 0, voiceInCall: false,
+      crTtsEnabled: true, crSeenTTSChunks: new Set(), crSeenTTSDone: new Set(),
+      crTtsAcceptAfter: 0, crSuppressedTTSMsgIds: suppressed,
+      persistentSubPageFrames: new Map(), activeSubPageFrame: null,
+      shouldAcceptTTSMsg: id => !suppressed.has(id),
+      suppressTTSMsg: id => suppressed.add(id),
+      crShouldAcceptTTSMsg: id => !suppressed.has(id),
+      crSuppressTTSMsg: id => suppressed.add(id),
+      clearTTSResumeTimer() {},
+      reportPhoneHomePage() {}, _sendTTSState() {}, notifySubPageLifecycle() {},
+      _notifyVoiceCallPrivateTTSStart() {}, _notifyVoiceCallPrivateTTSEnd() {},
+      crCreateHiddenAudio: () => audio, crGetParentAudio: () => null,
+      crAmbientPauseForTts() {}, crAmbientResumeAfterTts() {},
+      crNotifyVoiceCallTTSStart() {}, crNotifyVoiceCallTTSChunkEnd() {}, crNotifyVoiceCallTTSEnd() {},
+      crSendTTSState() {}, crAmbientSyncRunning: () => Promise.resolve(),
+    });
+
+    if (room) {
+      const helperStart = source.indexOf('const crHandedOffTTSMsgIds =');
+      const helperEnd = source.indexOf('const crIsEmbedded =', helperStart);
+      const engineStart = source.indexOf('const _ttsEngine = (function()');
+      const engineEnd = source.indexOf('let crTtsAudio', engineStart);
+      const fgStart = source.indexOf('window.onAionAppForegroundChanged =');
+      const fgEnd = source.indexOf('\nfunction crCurrentTTSVoice(', fgStart);
+      const enqStart = source.indexOf('function crEnqueueTTSChunk(');
+      const enqEnd = source.indexOf('window.ChatroomVoiceCallAdapter =', enqStart);
+      const allowStart = source.indexOf('function crTtsPlaybackAllowed(');
+      const allowEnd = source.indexOf('let crAppForeground =', allowStart);
+      vm.runInContext([
+        source.slice(helperStart, helperEnd),
+        source.slice(engineStart, engineEnd),
+        source.slice(allowStart, allowEnd),
+        source.slice(fgStart, fgEnd),
+        source.slice(enqStart, enqEnd),
+      ].join('\n'), context);
+    } else {
+      const allowStart = source.indexOf('function isTTSPlaybackAllowed(');
+      const allowEnd = source.indexOf('function stopLiveTTSQueue(', allowStart);
+      const sliceStart = source.indexOf('function enqueueTTSChunk(');
+      const sliceEnd = source.indexOf('// 重听 TTS 音频', sliceStart);
+      const fgStart = source.indexOf('window.onAionAppForegroundChanged =');
+      const fgEnd = source.indexOf('\ndocument.addEventListener(\'visibilitychange\'', fgStart);
+      vm.runInContext([
+        source.slice(allowStart, allowEnd),
+        source.slice(sliceStart, sliceEnd),
+        source.slice(fgStart, fgEnd),
+      ].join('\n'), context);
+    }
+
+    const enqueue = room ? context.crEnqueueTTSChunk : context.enqueueTTSChunk;
+    const finish = room ? context.crFinishTTSForMsg : context.finishTTSForMsg;
+
+    enqueue('aion-msg', 0, '/aion-0', 1, 'phone', 's0');
+    enqueue('aion-msg', 1, '/aion-1', 1, 'phone', 's1');
+    enqueue('aion-msg', 2, '/aion-2', 1, 'phone', 's2');
+    assert.deepEqual(played, ['/aion-0']);
+
+    foreground = false;
+    context.window.onAionAppForegroundChanged(false);
+
+    assert.equal(sent.length, 1, 'handoff should be sent once');
+    assert.equal(sent[0].type, 'tts_handoff_background');
+    assert.deepEqual(sent[0].items, [{
+      msg_id: 'aion-msg',
+      base_seq: 1,
+      finished: false,
+      chunks: [
+        { seq: 1, url: '/aion-1', text: 's1' },
+        { seq: 2, url: '/aion-2', text: 's2' },
+      ],
+    }]);
+
+    // When s0 finishes in WebView, s1 and s2 must NOT play locally.
+    audio.onended();
+    await Promise.resolve();
+    assert.deepEqual(played, ['/aion-0']);
+    assert.equal(audio.held, false, 'WebView must release speech ownership after s0');
+
+    // Late in-flight chunk and tts_done arriving while backgrounded forward over handoff.
+    enqueue('aion-msg', 3, '/aion-3', 1, 'phone', 's3');
+    finish('aion-msg', 2, 'phone');
+    assert.deepEqual(played, ['/aion-0']);
+    assert.equal(sent.length, 3);
+    assert.deepEqual(sent[1], {
+      type: 'tts_handoff_background',
+      items: [{ msg_id: 'aion-msg', base_seq: 3, finished: false, chunks: [{ seq: 3, url: '/aion-3', text: 's3' }] }],
+    });
+    assert.deepEqual(sent[2], {
+      type: 'tts_handoff_background',
+      items: [{ msg_id: 'aion-msg', finished: true, chunks: [] }],
+    });
+  }
+});

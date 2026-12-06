@@ -72,6 +72,20 @@ async def ensure_schema():
                 message_id TEXT NOT NULL, content TEXT NOT NULL, source_ts REAL NOT NULL,
                 epoch INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
                 error TEXT NOT NULL DEFAULT '');
+            CREATE TABLE IF NOT EXISTS kitchen_favorite_categories (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS kitchen_favorite_dishes (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                category_id TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
         ''')
         columns = {r[1] for r in await (await db.execute('PRAGMA table_info(kitchen_items)')).fetchall()}
         if 'icon' not in columns:
@@ -492,8 +506,9 @@ def normalize_menu(payload):
 
 async def cleanup_menus(db):
     cutoff = (date.today() - timedelta(days=6)).isoformat()
-    await db.execute('DELETE FROM kitchen_menus WHERE date<?', (cutoff,))
-    await db.execute('DELETE FROM kitchen_proposals WHERE date<?', (cutoff,))
+    cur1 = await db.execute('DELETE FROM kitchen_menus WHERE date<?', (cutoff,))
+    cur2 = await db.execute('DELETE FROM kitchen_proposals WHERE date<?', (cutoff,))
+    return (cur1.rowcount or 0) + (cur2.rowcount or 0) > 0
 
 
 def _choice_key(source, destination):
@@ -735,7 +750,7 @@ async def snapshot(*, as_cards=False):
     current = await state()
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
-        await cleanup_menus(db)
+        cleaned = await cleanup_menus(db)
         items = [_item(r) for r in await (await db.execute(
             'SELECT * FROM kitchen_items ORDER BY CASE WHEN quantity=0 THEN 1 ELSE 0 END,soon DESC,updated_at DESC')).fetchall()]
         pending = [dict(r) for r in await (await db.execute('SELECT * FROM kitchen_pending WHERE resolved_at IS NULL ORDER BY created_at')).fetchall()]
@@ -746,11 +761,166 @@ async def snapshot(*, as_cards=False):
             cards = _proposal_card_index(proposals)
             proposals = [cards[p['id']] for p in proposals if cards[p['id']]['id'] == p['id']]
         errors = [dict(r) for r in await (await db.execute("SELECT source_id,error FROM kitchen_jobs WHERE status='failed' ORDER BY source_ts DESC LIMIT 3")).fetchall()]
-        await db.commit()
+        if cleaned:
+            await db.commit()
     return {**current, 'items': items, 'pending': pending, 'menus': menus, 'proposals':proposals, 'errors': errors}
 
 
 async def notify():
     from ws import manager
-    data = await snapshot()
-    await manager.broadcast({'type': 'kitchen_changed', 'data': {'enabled': data['enabled'], 'pending_count': len(data['pending'])}})
+    async with get_db() as db:
+        count = (await (await db.execute('SELECT count(*) FROM kitchen_pending WHERE resolved_at IS NULL')).fetchone())[0]
+    await manager.broadcast({'type': 'kitchen_changed', 'data': {'enabled': enabled(), 'pending_count': count}})
+
+
+async def list_favorites() -> dict:
+    """Return user-only favorite categories and dishes."""
+    async with get_db() as db:
+        db.row_factory = aiosqlite.Row
+        categories = [
+            dict(r) for r in await (
+                await db.execute(
+                    'SELECT id, name, sort_order, created_at FROM kitchen_favorite_categories '
+                    'ORDER BY sort_order ASC, created_at ASC'
+                )
+            ).fetchall()
+        ]
+        dishes = [
+            dict(r) for r in await (
+                await db.execute(
+                    'SELECT id, name, description, category_id, created_at, updated_at '
+                    'FROM kitchen_favorite_dishes ORDER BY created_at DESC, updated_at DESC'
+                )
+            ).fetchall()
+        ]
+    return {'categories': categories, 'dishes': dishes}
+
+
+async def save_favorite_category(name: str, *, category_id: str = '') -> dict:
+    """Create or rename a user-only favorite dish category."""
+    clean_name = str(name or '').strip()[:24]
+    if not clean_name:
+        raise ValueError('请填写分类名称')
+    if clean_name == '全部':
+        raise ValueError('「全部」是默认分类，换个名字吧')
+    cid = str(category_id or '').strip()
+    async with get_db() as db:
+        db.row_factory = aiosqlite.Row
+        if cid:
+            old = await (
+                await db.execute(
+                    'SELECT id, name, sort_order, created_at FROM kitchen_favorite_categories WHERE id=?',
+                    (cid,),
+                )
+            ).fetchone()
+            if not old:
+                raise ValueError('这个分类不存在，请刷新后重试')
+            conflict = await (
+                await db.execute(
+                    'SELECT 1 FROM kitchen_favorite_categories WHERE name=? AND id!=?',
+                    (clean_name, cid),
+                )
+            ).fetchone()
+            if conflict:
+                raise ValueError('已经有同名分类了')
+            await db.execute(
+                'UPDATE kitchen_favorite_categories SET name=? WHERE id=?',
+                (clean_name, cid),
+            )
+            await db.commit()
+            return {**dict(old), 'name': clean_name}
+
+        conflict = await (
+            await db.execute(
+                'SELECT 1 FROM kitchen_favorite_categories WHERE name=?',
+                (clean_name,),
+            )
+        ).fetchone()
+        if conflict:
+            raise ValueError('已经有同名分类了')
+        row = await (
+            await db.execute('SELECT COALESCE(MAX(sort_order), -1) + 1 FROM kitchen_favorite_categories')
+        ).fetchone()
+        sort_order = int(row[0]) if row else 0
+        new_id = 'kfc_' + uuid4().hex
+        now = time.time()
+        await db.execute(
+            'INSERT INTO kitchen_favorite_categories (id, name, sort_order, created_at) VALUES (?, ?, ?, ?)',
+            (new_id, clean_name, sort_order, now),
+        )
+        await db.commit()
+    return {'id': new_id, 'name': clean_name, 'sort_order': sort_order, 'created_at': now}
+
+
+async def delete_favorite_category(category_id: str) -> dict:
+    """Delete a category while keeping its dishes uncategorized."""
+    cid = str(category_id or '').strip()
+    async with get_db() as db:
+        await db.execute("UPDATE kitchen_favorite_dishes SET category_id='' WHERE category_id=?", (cid,))
+        await db.execute('DELETE FROM kitchen_favorite_categories WHERE id=?', (cid,))
+        await db.commit()
+    return {'ok': True}
+
+
+async def upsert_favorite_dish(payload: dict) -> dict:
+    """Create or update a user-only favorite dish."""
+    dish_id = str(payload.get('id') or '').strip()
+    name = str(payload.get('name') or '').strip()[:60]
+    if not name:
+        raise ValueError('请填写菜名')
+    description = str(payload.get('description') or '').strip()[:2000]
+    category_id = str(payload.get('category_id') or '').strip()
+    now = time.time()
+    async with get_db() as db:
+        db.row_factory = aiosqlite.Row
+        if category_id:
+            cat = await (
+                await db.execute('SELECT 1 FROM kitchen_favorite_categories WHERE id=?', (category_id,))
+            ).fetchone()
+            if not cat:
+                raise ValueError('所选分类已不存在，请刷新后重试')
+        if dish_id:
+            old = await (
+                await db.execute('SELECT created_at FROM kitchen_favorite_dishes WHERE id=?', (dish_id,))
+            ).fetchone()
+            if not old:
+                raise ValueError('这道菜已不存在，请刷新后重试')
+            created_at = old['created_at']
+            await db.execute(
+                'UPDATE kitchen_favorite_dishes SET name=?, description=?, category_id=?, updated_at=? WHERE id=?',
+                (name, description, category_id, now, dish_id),
+            )
+            await db.commit()
+            return {
+                'id': dish_id,
+                'name': name,
+                'description': description,
+                'category_id': category_id,
+                'created_at': created_at,
+                'updated_at': now,
+            }
+
+        new_id = 'kfd_' + uuid4().hex
+        await db.execute(
+            'INSERT INTO kitchen_favorite_dishes (id, name, description, category_id, created_at, updated_at) '
+            'VALUES (?, ?, ?, ?, ?, ?)',
+            (new_id, name, description, category_id, now, now),
+        )
+        await db.commit()
+    return {
+        'id': new_id,
+        'name': name,
+        'description': description,
+        'category_id': category_id,
+        'created_at': now,
+        'updated_at': now,
+    }
+
+
+async def delete_favorite_dish(dish_id: str) -> dict:
+    """Delete a user-only favorite dish."""
+    did = str(dish_id or '').strip()
+    async with get_db() as db:
+        await db.execute('DELETE FROM kitchen_favorite_dishes WHERE id=?', (did,))
+        await db.commit()
+    return {'ok': True}

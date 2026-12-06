@@ -9,7 +9,7 @@ from pathlib import Path
 
 import aiosqlite, httpx
 
-from config import DATA_DIR, DB_PATH, DEFAULT_MODEL, MODELS, _is_test_process, is_model_deprecated, load_worldbook
+from config import DATA_DIR, DB_PATH, DEFAULT_MODEL, MODELS, _is_test_process, is_model_deprecated, load_worldbook, resolve_model_key
 from database import get_db
 from model_json import extract_json_object
 from memory import (
@@ -81,6 +81,7 @@ def filter_valid_random_models(
     pool,
     *,
     available_models: dict | None = None,
+    require_vision: bool = False,
 ) -> list[str]:
     models_map = MODELS if available_models is None else available_models
     cleaned = normalize_random_model_pool(pool)
@@ -96,6 +97,9 @@ def filter_valid_random_models(
             (key in models_map and not is_model_deprecated(models_map[key]))
             or (actor == "connor" and key == "Codex")
         )
+        if is_valid and require_vision and key != "Codex":
+            if (models_map.get(key) or {}).get("vision") is False:
+                is_valid = False
         if not is_valid or key in seen:
             continue
         seen.add(key)
@@ -113,6 +117,7 @@ def pick_random_model_from_pool(
     *,
     available_models: dict | None = None,
     avoid_repeat: bool = True,
+    require_vision: bool = False,
 ) -> Optional[str]:
     """Return a randomly chosen valid model key, avoiding immediate repeats when >= 2 options exist."""
     if actor not in ("aion", "connor"):
@@ -124,6 +129,7 @@ def pick_random_model_from_pool(
         actor,
         config.get(f"{actor}_random_models"),
         available_models=available_models,
+        require_vision=require_vision,
     )
     if not pool:
         return None
@@ -133,6 +139,70 @@ def pick_random_model_from_pool(
         picked = random.choice(candidates)
         _LAST_RANDOM_MODEL_BY_ACTOR[actor] = picked
         return picked
+
+
+def resolve_aion_model_with_pool(
+    fixed_model: str | None,
+    *,
+    allow_random: bool = True,
+    require_vision: bool = False,
+    cfg: dict | None = None,
+    available_models: dict | None = None,
+) -> tuple[str, bool]:
+    """Resolve Aion's model key, preferring the enabled random pool before falling back."""
+    if allow_random:
+        picked = pick_random_model_from_pool(
+            "aion",
+            cfg,
+            available_models=available_models,
+            require_vision=require_vision,
+        )
+        if picked:
+            return resolve_model_key(picked), True
+    return resolve_model_key(fixed_model), False
+
+
+async def insert_private_assistant_message(
+    db,
+    *,
+    msg_id: str,
+    conv_id: str,
+    content: str,
+    created_at: float,
+    attachments_json: str,
+    reasoning_content: str = "",
+    model_key: str = "",
+) -> None:
+    """Insert a private assistant message while tolerating minimal test DB schemas."""
+    col_cur = await db.execute("PRAGMA table_info(messages)")
+    cols = {r[1] for r in await col_cur.fetchall()}
+    if not cols:
+        if model_key:
+            await db.execute(
+                "INSERT INTO messages (id, conv_id, role, content, created_at, attachments, reasoning_content, model_key) VALUES (?,?,?,?,?,?,?,?)",
+                (msg_id, conv_id, "assistant", content, created_at, attachments_json, reasoning_content, model_key),
+            )
+        else:
+            await db.execute(
+                "INSERT INTO messages (id, conv_id, role, content, created_at, attachments, reasoning_content) VALUES (?,?,?,?,?,?,?)",
+                (msg_id, conv_id, "assistant", content, created_at, attachments_json, reasoning_content),
+            )
+        return
+    if "model_key" in cols and "reasoning_content" in cols:
+        await db.execute(
+            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments, reasoning_content, model_key) VALUES (?,?,?,?,?,?,?,?)",
+            (msg_id, conv_id, "assistant", content, created_at, attachments_json, reasoning_content, model_key or ""),
+        )
+    elif "reasoning_content" in cols:
+        await db.execute(
+            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments, reasoning_content) VALUES (?,?,?,?,?,?,?)",
+            (msg_id, conv_id, "assistant", content, created_at, attachments_json, reasoning_content),
+        )
+    else:
+        await db.execute(
+            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
+            (msg_id, conv_id, "assistant", content, created_at, attachments_json),
+        )
 
 
 def _normalize_chatroom_config(data: dict) -> dict:

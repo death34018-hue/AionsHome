@@ -91,7 +91,7 @@ CAPABILITY_DEFS: list[CapabilityDef] = [
     CapabilityDef("moment", "发布朋友圈", "social", "注入 [MOMENT:内容|true/false]，让模型可以在合适时发布朋友圈。"),
     CapabilityDef("pat", "AI 拍拍", "social", "让 AI 自己决定怎么拍：私聊里拍你或自己，群聊里也能拍另一位 AI。关闭只停用 AI 拍拍，你仍可手动拍拍，已有拍拍继续进入聊天上下文。"),
     CapabilityDef("rps", "猜拳", "core", "遇到商议不决的事情时，可以通过猜拳决胜。关闭后不再向 AI 提示这项能力，已有邀请仍可继续。"),
-    CapabilityDef("mini_game", "小游戏邀请", "core", "让 AI 在你无聊或时机合适时邀请你玩桌球、斗地主、德州扑克、吹牛骰子，点击聊天中的邀请按钮进入游戏。关闭后不再发起新邀请，已有按钮仍可使用。"),
+    CapabilityDef("mini_game", "小游戏邀请", "core", "让 AI 在你无聊或时机合适时邀请你玩桌球、斗地主、德州扑克、吹牛骰子、谁是卧底，点击聊天中的邀请按钮进入游戏。关闭后不再发起新邀请，已有按钮仍可使用。"),
     CapabilityDef("chat_ambience", "小家氛围", "core", "让 AI 根据聊天内容调整日夜模式、氛围动效和叠加颜色，也可以放撒花、烟花、流星。关闭后仍可手动调整。"),
     CapabilityDef(
         "message_emoji_reaction",
@@ -567,9 +567,9 @@ async def build_capability_prompt_items(
     if "expressive_voice" not in excluded_capabilities and is_capability_enabled("expressive_voice"):
         from expressive_voice import PROMPT
         abilities.append(PROMPT)
-    from svakom_ai import capture_permission, reference_strength_prompt, PROMPT as SVAKOM_PROMPT
+    from svakom_ai import capture_permission, PROMPT as SVAKOM_PROMPT
     if capture_permission(excluded="svakom" in excluded_capabilities):
-        abilities.append(SVAKOM_PROMPT + '\n' + reference_strength_prompt())
+        abilities.append(SVAKOM_PROMPT)
 
     from ankni_ai import capture_permission as capture_ankni, PROMPT as ANKNI_PROMPT
     if capture_ankni(excluded="ankni" in excluded_capabilities):
@@ -617,8 +617,8 @@ async def build_capability_prompt_items(
         ])
 
     if is_capability_enabled("app_supervision"):
-        from app_supervision_ai import build_app_supervision_ability_text
-        supervision_text = build_app_supervision_ability_text()
+        from app_supervision_ai import build_app_supervision_rules_text
+        supervision_text = build_app_supervision_rules_text()
         if supervision_text:
             abilities.append(supervision_text)
 
@@ -669,14 +669,14 @@ async def build_capability_prompt_items(
     if "mini_game" not in excluded_capabilities and is_capability_enabled("mini_game"):
         abilities.append(
             f"当{user_name}感到无聊或你认为时机合适时，可以邀请{user_name}玩一局小游戏。"
-            "当前游戏：桌球、斗地主、德州扑克、吹牛骰子。"
-            "在回复中使用[小游戏：桌球]、[小游戏：斗地主]、[小游戏：德州扑克]或[小游戏：吹牛骰子]，"
+            "当前游戏：桌球、斗地主、德州扑克、吹牛骰子、谁是卧底。"
+            "在回复中使用[小游戏：桌球]、[小游戏：斗地主]、[小游戏：德州扑克]、[小游戏：吹牛骰子]或[小游戏：谁是卧底]，"
             "回复下方会出现进入游戏的邀请按钮；每次回复最多邀请一个游戏。"
         )
 
     if "chat_ambience" not in excluded_capabilities and is_capability_enabled("chat_ambience"):
-        from chat_ambience import ability_text as ambience_ability_text
-        abilities.append(ambience_ability_text(user_name))
+        from chat_ambience import rules_text as ambience_rules_text
+        abilities.append(ambience_rules_text(user_name))
 
     if "rps" not in excluded_capabilities and is_capability_enabled("rps"):
         abilities.append(f"有商议不决的事情，或想鼓励{user_name}做某件事，比如催促起床，放下手机去运动，以及其他你认为合适的情况，可主动通过猜拳和{user_name}决胜。主动发起必须写一句本局约定，格式为[猜拳:石头|输了就马上起床，赢了可以再赖床五分钟]（石头可换剪刀或布；约定不超过200字，不含方括号或换行）。接到邀请时沿用对方约定，用[猜拳:石头]、[猜拳:剪刀]或[猜拳:布]接招。揭晓前不在正文透露拳型，不自行宣布输赢。结果由系统揭晓并记入聊天，后续结合上下文中的结果、约定和用户的话正常回应。")
@@ -695,14 +695,6 @@ async def build_capability_prompt_items(
             "（n为1~12的整数，例如[查看动态:2]查看过去20分钟，[查看动态:6]查看过去1小时）。"
             f"当你好奇{user_name}最近在干什么、想了解{user_name}的设备使用情况时可以使用。"
             "使用后下条消息会收到动态摘要，查看前不要编造内容。"
-        )
-
-    if is_capability_enabled("poi_search") and _is_outside_location():
-        abilities.append(
-            f"[POI_SEARCH:类型名] — 搜索{user_name}当前位置周边的POI信息。"
-            "可用类型：餐饮美食、风景名胜、休闲娱乐、购物。"
-            f"使用后系统会自动搜索并将结果发给你，你再根据结果回答{user_name}。"
-            "一次只搜一个类型即可，搜索前不要编造内容。"
         )
 
     if is_capability_enabled("web_search") and _is_web_search_available():
@@ -739,15 +731,6 @@ async def build_capability_prompt_items(
 
     if is_capability_enabled("song_gen"):
         abilities.append(build_song_gen_ability_text(user_name))
-
-    if is_capability_enabled("pet_action") and _is_pet_available():
-        abilities.append(
-            "[PET:动作名] — 控制桌面宠物切换动画表情。"
-            "可用动作：idle(默认站立), happy(开心), angry(生气), tsundere(傲娇), "
-            "waving(打招呼), jumping(兴奋跳跃), sleepy(困了), sleep_prone(趴着睡觉), "
-            "failed(失落), review(思考), waiting(等待), running(跑步)。"
-            "根据对话情感自然使用，每条回复最多用一个。"
-        )
 
     if is_capability_enabled("widget_control_prompt"):
         from widget_control import build_widget_control_prompt
@@ -797,40 +780,32 @@ async def build_capability_prompt_items(
         )
 
     if is_capability_enabled("transfer"):
-        try:
-            if who == "connor":
-                from routes.connor_wallet import _get_connor_balance
-                wallet_bal = await _get_connor_balance()
-            else:
-                from routes.wallet import _get_balance
-                wallet_bal = await _get_balance()
-            abilities.append(
-                f"[转账：n元] — 给{user_name}转账（n为正整数），会从你的钱包余额中扣除。"
-                f"你的钱包当前余额：{wallet_bal:.2f}元。余额不足时不要转账。"
-            )
-        except Exception:
-            pass
+        abilities.append(
+            f"[转账：n元] — 给{user_name}转账（n为正整数），会从你的钱包余额中扣除。"
+            "余额不足时不要转账。"
+        )
 
     if is_capability_enabled("luckin"):
         luckin_text = luckin_ability_text()
         if luckin_text:
             abilities.append(luckin_text)
 
-    if is_capability_enabled("english_corner_reminder"):
-        from english_corner import get_unlearned_count
+    if is_capability_enabled("poi_search") and _is_outside_location():
+        abilities.append(
+            f"[POI_SEARCH:类型名] — 搜索{user_name}当前位置周边的POI信息。"
+            "可用类型：餐饮美食、风景名胜、休闲娱乐、购物。"
+            f"使用后系统会自动搜索并将结果发给你，你再根据结果回答{user_name}。"
+            "一次只搜一个类型即可，搜索前不要编造内容。"
+        )
 
-        try:
-            learning_count = await get_unlearned_count()
-        except Exception:
-            learning_count = 0
-        if learning_count > 0:
-            abilities.append(
-                f"学习角目前还有 {learning_count} 张正在学习的英语卡片。这是当前正常聊天中"
-                f"的一项明确提醒任务：当前{user_name}表达无聊，没事干时，或你认为合理的时候，主动提醒"
-                f"{user_name}去学习，但不要一直说教。"
-                "先查看近期对话；如果刚提醒过就不要每轮重复，否则应找机会实际提醒。"
-                "提醒要简短、具体并符合你的人设，可以哄、逗、轻微激将，或者提出陪学，但不要说教、羞辱或制造焦虑。"
-            )
+    if is_capability_enabled("pet_action") and _is_pet_available():
+        abilities.append(
+            "[PET:动作名] — 控制桌面宠物切换动画表情。"
+            "可用动作：idle(默认站立), happy(开心), angry(生气), tsundere(傲娇), "
+            "waving(打招呼), jumping(兴奋跳跃), sleepy(困了), sleep_prone(趴着睡觉), "
+            "failed(失落), review(思考), waiting(等待), running(跑步)。"
+            "根据对话情感自然使用，每条回复最多用一个。"
+        )
 
     proactive_text = proactive_ability_text(who)
     if proactive_text:

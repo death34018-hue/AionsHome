@@ -3,7 +3,7 @@ AI 生图模块：订阅 CLI、Flow AI 或 OpenAI 兼容接口，未配置时沿
 支持 SELFIE（自拍）和 DRAW（自由绘图），两者均可带人物锚点
 """
 
-import base64, json, re, mimetypes, time
+import base64, json, re, mimetypes, shutil, time, uuid
 from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -20,6 +20,11 @@ SECONDARY_REFERENCE_IMAGE_PATH = PUBLIC_DIR / "2号机生图锚点.jpg"
 IMAGE_GEN_MODEL = "gemini-3.1-flash-lite-image"
 IMAGE_GEN_TIMEOUT = 600  # 静图、动图统一等待 10 分钟
 GIF_MODELS = {'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'}
+STUDIO_PROVIDERS = ('codex', 'flowai', 'openai_api', 'gemini')
+FLOWAI_PRESET_MODELS = (
+    ('gpt_image2_5_flare', 'Image 2.5 Flare', 16),
+    ('seedream_5_5', 'Seedream 5.5', 10),
+)
 # 代理隧道静默约 60 秒会被掐断：OpenAI 官方图片接口用流式 + 中间预览图保持连接上有数据。
 STREAM_IDLE_TIMEOUT = 90
 STREAM_PARTIAL_IMAGES = 2
@@ -30,6 +35,7 @@ class _ImageStreamError(Exception):
 
 
 _retry_selfie_reference = ContextVar('retry_selfie_reference', default=None)
+_model_label_override: ContextVar[str | None] = ContextVar('model_label_override', default=None)
 
 
 def generated_image_attachment(filename):
@@ -45,13 +51,131 @@ def _selfie_reference_path(source_identity: str = "") -> Path:
     return REFERENCE_IMAGE_PATH
 
 
+def validate_image_gen_base_url(base_url: str) -> str:
+    url = str(base_url or "").strip()
+    try:
+        parsed_url = httpx.URL(url)
+        if (
+            parsed_url.scheme not in ("http", "https")
+            or not parsed_url.host
+            or parsed_url.query
+            or parsed_url.fragment
+            or parsed_url.userinfo
+        ):
+            raise ValueError("invalid base URL")
+    except (httpx.InvalidURL, ValueError) as exc:
+        raise ValueError("生图 API 地址须为 HTTP(S) 地址，不能包含账号、查询参数或片段") from exc
+    return url
+
+
+def normalize_image_gen_presets(raw_presets, *, strict: bool = False) -> list[dict]:
+    if not isinstance(raw_presets, list):
+        if strict:
+            raise ValueError("自定义生图线路格式不正确")
+        return []
+    normalized: list[dict] = []
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(raw_presets, 1):
+        if not isinstance(item, dict):
+            if strict:
+                raise ValueError("自定义生图线路格式不正确")
+            continue
+        raw_id = str(item.get("id") or "").strip()
+        name = str(item.get("name") or "").strip()
+        base_url = str(item.get("base_url") or "").strip()
+        api_key = str(item.get("api_key") or "").strip()
+        model = str(item.get("model") or "").strip()
+        if not any((name, base_url, api_key, model)):
+            continue
+        if not all((base_url, api_key, model)):
+            if strict:
+                raise ValueError(f"第 {idx} 条生图线路请完整填写 API 地址、Key 和模型名")
+            continue
+        try:
+            base_url = validate_image_gen_base_url(base_url)
+        except ValueError:
+            if strict:
+                raise
+            continue
+        if raw_id and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", raw_id) and raw_id not in seen_ids:
+            preset_id = raw_id
+        else:
+            preset_id = f"img_preset_{uuid.uuid4().hex[:8]}"
+            while preset_id in seen_ids:
+                preset_id = f"img_preset_{uuid.uuid4().hex[:8]}"
+        seen_ids.add(preset_id)
+        normalized.append({
+            "id": preset_id,
+            "name": name or model,
+            "base_url": base_url,
+            "api_key": api_key,
+            "model": model,
+        })
+    return normalized
+
+
+def get_image_gen_presets(settings: dict | None = None) -> list[dict]:
+    cfg = SETTINGS if settings is None else settings
+    if "image_gen_api_presets" in cfg:
+        return normalize_image_gen_presets(cfg.get("image_gen_api_presets"), strict=False)
+    base_url = str(cfg.get("image_gen_base_url") or "").strip()
+    api_key = str(cfg.get("image_gen_api_key") or "").strip()
+    model = str(cfg.get("image_gen_model") or "").strip()
+    if base_url and api_key and model:
+        try:
+            base_url = validate_image_gen_base_url(base_url)
+        except ValueError:
+            return []
+        return [{
+            "id": "default",
+            "name": model,
+            "base_url": base_url,
+            "api_key": api_key,
+            "model": model,
+        }]
+    return []
+
+
+def resolve_openai_image_preset(preset_id: str | None = None, settings: dict | None = None) -> dict | None:
+    cfg = SETTINGS if settings is None else settings
+    presets = get_image_gen_presets(cfg)
+    requested = str(preset_id or "").strip()
+    if requested:
+        for preset in presets:
+            if preset["id"] == requested:
+                return preset
+        raise ValueError("所选自定义生图线路不存在，请刷新后重试")
+    active_id = str(cfg.get("image_gen_active_preset_id") or "").strip()
+    if active_id:
+        for preset in presets:
+            if preset["id"] == active_id:
+                return preset
+    return presets[0] if presets else None
+
+
+def preset_supports_gif(preset: dict | None) -> bool:
+    if not preset:
+        return False
+    return (
+        (preset.get("model") or "").strip() in GIF_MODELS
+        and bool((preset.get("api_key") or "").strip())
+        and bool((preset.get("base_url") or "").strip())
+        and not str(preset.get("base_url") or "").rstrip("/").endswith("/chat/completions")
+    )
+
+
+def supports_openai_api_gif(preset_id: str | None = None) -> bool:
+    try:
+        preset = resolve_openai_image_preset(preset_id)
+    except ValueError:
+        return False
+    return preset_supports_gif(preset)
+
+
 def supports_gif_generation() -> bool:
     return (
-        SETTINGS.get('image_gen_provider') not in ('codex', 'flowai', 'grok')
-        and (SETTINGS.get('image_gen_model') or '').strip() in GIF_MODELS
-        and bool((SETTINGS.get('image_gen_api_key') or '').strip())
-        and bool((SETTINGS.get('image_gen_base_url') or '').strip())
-        and not SETTINGS['image_gen_base_url'].rstrip('/').endswith('/chat/completions')
+        SETTINGS.get('image_gen_provider') not in ('codex', 'flowai', 'gemini')
+        and supports_openai_api_gif()
     )
 
 
@@ -144,8 +268,10 @@ async def _generate_openai_image(prompt: str, is_selfie: bool, source_identity: 
         url = base_url.rstrip("/")
         # Relays often prefix GPT Image IDs with their billing labels.
         image_endpoint = url.endswith(("/images/generations", "/images/edits"))
+        image_model_tokens = ("gpt-image", "h3-image", "minimax-image")
         use_images = (image_endpoint
-                      or ("gpt-image" in model.lower() and not url.endswith("/chat/completions")))
+                      or (any(tok in model.lower() for tok in image_model_tokens)
+                          and not url.endswith("/chat/completions")))
         content = [{"type": "text", "text": prompt}]
         files, labels = [], []
         for index, ref in enumerate(refs, 1):
@@ -270,29 +396,134 @@ async def _generate_codex_image(prompt, is_selfie, source_identity, *, reference
         return None
 
 
-def image_model_label():
-    provider = SETTINGS.get('image_gen_provider')
+def route_model_label(provider: str | None = None, flow_model: str | None = None, openai_preset_id: str | None = None) -> str:
     if provider == 'codex':
         return 'codex/image-generation'
-    if provider == 'grok':
-        return 'grok/imagine'
     if provider == 'flowai':
-        return 'flowai/' + SETTINGS.get('flowai_image_model', 'gpt_image2_5_flare')
-    return SETTINGS.get('image_gen_model') or IMAGE_GEN_MODEL
+        return 'flowai/' + ((flow_model or SETTINGS.get('flowai_image_model') or 'gpt_image2_5_flare').strip() or 'gpt_image2_5_flare')
+    if provider == 'openai_api':
+        try:
+            preset = resolve_openai_image_preset(openai_preset_id)
+        except ValueError:
+            preset = None
+        if preset:
+            return preset['model']
+        return (SETTINGS.get('image_gen_model') or '').strip() or 'openai-image'
+    if provider == 'gemini':
+        return IMAGE_GEN_MODEL
+    current = SETTINGS.get('image_gen_provider')
+    if current == 'codex':
+        return 'codex/image-generation'
+    if current == 'flowai' or flow_model:
+        return 'flowai/' + ((flow_model or SETTINGS.get('flowai_image_model') or 'gpt_image2_5_flare').strip() or 'gpt_image2_5_flare')
+    if current == 'gemini':
+        return IMAGE_GEN_MODEL
+    preset = resolve_openai_image_preset()
+    return preset['model'] if preset else ((SETTINGS.get('image_gen_model') or '').strip() or IMAGE_GEN_MODEL)
+
+
+def image_model_label():
+    return _model_label_override.get() or route_model_label()
+
+
+def describe_image_routes() -> dict:
+    from ai_providers import _CODEX_SCRIPT
+
+    codex_ready = bool(_CODEX_SCRIPT)
+    flowai_ready = bool((shutil.which('node') and _CODEX_SCRIPT) or shutil.which('codex.exe') or shutil.which('codex'))
+    presets = get_image_gen_presets()
+    active_preset = resolve_openai_image_preset()
+    openai_ready = bool(active_preset)
+    openai_gif = preset_supports_gif(active_preset)
+    gemini_ready = bool((get_key('gemini') or '').strip())
+    default_flow_model = (SETTINGS.get('flowai_image_model') or 'gpt_image2_5_flare').strip() or 'gpt_image2_5_flare'
+    preset_limits = {model_id: limit for model_id, _label, limit in FLOWAI_PRESET_MODELS}
+    flowai_max_refs = preset_limits.get(default_flow_model)
+
+    active = SETTINGS.get('image_gen_provider')
+    if active in ('codex', 'flowai', 'gemini'):
+        default_provider = active
+    else:
+        default_provider = 'openai_api' if openai_ready else 'gemini'
+
+    return {
+        'default_provider': default_provider,
+        'default_flow_model': default_flow_model,
+        'default_openai_preset_id': active_preset['id'] if active_preset else '',
+        'openai_presets': [
+            {
+                'id': p['id'],
+                'name': p['name'],
+                'model': p['model'],
+                'supports_gif': preset_supports_gif(p),
+            }
+            for p in presets
+        ],
+        'flowai_presets': [
+            {'id': model_id, 'name': label, 'max_refs': limit}
+            for model_id, label, limit in FLOWAI_PRESET_MODELS
+        ],
+        'routes': [
+            {
+                'id': 'codex',
+                'name': 'Codex',
+                'subtitle': 'Codex 登录额度',
+                'model': 'codex/image-generation',
+                'ready': codex_ready,
+                'max_refs': None,
+                'supports_gif': False,
+            },
+            {
+                'id': 'flowai',
+                'name': 'Flow AI',
+                'subtitle': 'Flow AI 积分 · 多模型切换',
+                'model': f'flowai/{default_flow_model}',
+                'ready': flowai_ready,
+                'max_refs': flowai_max_refs,
+                'supports_gif': False,
+            },
+            {
+                'id': 'openai_api',
+                'name': '自定义 API',
+                'subtitle': active_preset['name'] if active_preset else '未配置',
+                'model': active_preset['model'] if active_preset else '',
+                'ready': openai_ready,
+                'max_refs': None,
+                'supports_gif': openai_gif,
+            },
+            {
+                'id': 'gemini',
+                'name': 'Gemini',
+                'subtitle': IMAGE_GEN_MODEL,
+                'model': IMAGE_GEN_MODEL,
+                'ready': gemini_ready,
+                'max_refs': None,
+                'supports_gif': False,
+            },
+        ],
+    }
 
 
 @logged_ai_call("image", model=image_model_label)
 async def generate_image(prompt: str, is_selfie: bool = False, source_identity: str = "", *, references=None,
                          raise_errors=False, flow_job_id=None, on_flow_job=None, flow_model=None,
-                         output_format: str | None = None) -> str | None:
+                         output_format: str | None = None, provider: str | None = None,
+                         openai_preset_id: str | None = None) -> str | None:
     """
     调用设置中的生图来源，未配置时使用 Gemini；保存到相册并返回 uploads 相对路径。
     is_selfie=True 时自动附带参考图。
     失败默认返回 None；聊天调用可保留超时等异常以展示失败原因。
     """
-    if output_format == 'gif' and (flow_model or not supports_gif_generation()):
+    if provider is not None:
+        if provider not in STUDIO_PROVIDERS:
+            raise ValueError('不支持的生图线路')
+        if output_format == 'gif' and (provider != 'openai_api' or flow_model or not supports_openai_api_gif(openai_preset_id)):
+            raise ValueError('当前生图线路不支持 GIF，请使用支持动图的自定义图片 API。')
+    elif output_format == 'gif' and (flow_model or not supports_gif_generation()):
         raise ValueError('当前生图线路不支持 GIF，请使用 GPT Image 2.6 的图片 API。')
-    if flow_model or SETTINGS.get('image_gen_provider') == 'flowai':
+
+    use_flowai = (provider == 'flowai') if provider is not None else bool(flow_model or SETTINGS.get('image_gen_provider') == 'flowai')
+    if use_flowai:
         from flowai_image_gen import generate_flowai_image, FLARE
         try:
             return await generate_flowai_image(prompt, is_selfie, source_identity, references=references,
@@ -303,26 +534,22 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
             if raise_errors:
                 raise
             return None
-    if SETTINGS.get('image_gen_provider') == 'grok':
-        from grok_image_gen import generate_grok_image
-        try:
-            return await generate_grok_image(prompt, is_selfie, source_identity, references=references)
-        except Exception as exc:
-            print(f'[image_gen] Grok 生图失败（{type(exc).__name__}）')
-            if raise_errors:
-                raise
-            return None
-    if SETTINGS.get('image_gen_provider') == 'codex':
+    use_codex = (provider == 'codex') if provider is not None else (SETTINGS.get('image_gen_provider') == 'codex')
+    if use_codex:
         if raise_errors:
             return await _generate_codex_image(prompt, is_selfie, source_identity, references=references, raise_errors=True)
         return await _generate_codex_image(prompt, is_selfie, source_identity, references=references)
-    custom = [(SETTINGS.get(key) or "").strip() for key in
-              ("image_gen_base_url", "image_gen_api_key", "image_gen_model")]
-    if any(custom):
-        if not all(custom):
+
+    if provider == 'openai_api':
+        try:
+            preset = resolve_openai_image_preset(openai_preset_id)
+        except ValueError:
             if raise_errors:
-                raise ValueError("请在设置里补全生图 API 地址、Key 和模型名")
-            print("[image_gen] 请完整填写生图 API 地址、Key 和模型名，或全部清空以使用 Gemini")
+                raise
+            return None
+        if preset is None:
+            if raise_errors:
+                raise ValueError("请先在设置里添加自定义生图 API 线路")
             return None
         options = {}
         if raise_errors:
@@ -331,7 +558,43 @@ async def generate_image(prompt: str, is_selfie: bool = False, source_identity: 
             options['references'] = references
         if output_format:
             options['output_format'] = output_format
-        return await _generate_openai_image(prompt, is_selfie, source_identity, *custom, **options)
+        return await _generate_openai_image(
+            prompt, is_selfie, source_identity,
+            preset["base_url"], preset["api_key"], preset["model"],
+            **options,
+        )
+
+    if provider != 'gemini' and (provider is not None or SETTINGS.get('image_gen_provider') != 'gemini'):
+        options = {}
+        if raise_errors:
+            options['raise_errors'] = True
+        if references:
+            options['references'] = references
+        if output_format:
+            options['output_format'] = output_format
+        if "image_gen_api_presets" in SETTINGS:
+            try:
+                preset = resolve_openai_image_preset(openai_preset_id)
+            except ValueError:
+                if raise_errors:
+                    raise
+                return None
+            if preset is not None:
+                return await _generate_openai_image(
+                    prompt, is_selfie, source_identity,
+                    preset["base_url"], preset["api_key"], preset["model"],
+                    **options,
+                )
+        else:
+            custom = [(SETTINGS.get(key) or "").strip() for key in
+                      ("image_gen_base_url", "image_gen_api_key", "image_gen_model")]
+            if any(custom):
+                if not all(custom):
+                    if raise_errors:
+                        raise ValueError("请在设置里补全生图 API 地址、Key 和模型名")
+                    print("[image_gen] 请完整填写生图 API 地址、Key 和模型名，或全部清空以使用 Gemini")
+                    return None
+                return await _generate_openai_image(prompt, is_selfie, source_identity, *custom, **options)
 
     api_key = get_key("gemini")
     if not api_key:

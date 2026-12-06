@@ -147,3 +147,115 @@ class TTSRoutingTests(unittest.IsolatedAsyncioTestCase):
         events = [json.loads(call.args[0]) for call in service.send_text.call_args_list]
         self.assertEqual(len(events), 6)
         self.assertTrue(all(event["data"]["target_client_id"] == "android-push:phone" for event in events))
+
+    async def test_group_chat_background_handoff_keeps_order_and_remaps_seq(self):
+        service = AsyncMock()
+        await self.manager.connect(service)
+        self.manager.register_client_id(service, "android-push:phone")
+        self.manager.set_tts_state(service, True, "voice", can_play=False, active_at=10)
+
+        async def reply_turn():
+            for seq in range(4):
+                await self.emit("tts_chunk", "aion-msg", seq)
+            await self.emit("tts_done", "aion-msg")
+
+            # WebView goes to background while playing seq=0; hands off seq=1..3 before service's Intent arrives.
+            ok = await self.manager.handoff_tts_to_background(self.phone, [{
+                "msg_id": "aion-msg",
+                "base_seq": 1,
+                "finished": True,
+                "chunks": [
+                    {"seq": 1, "url": "/api/tts/audio/aion-msg_s1", "text": "s1"},
+                    {"seq": 2, "url": "/api/tts/audio/aion-msg_s2", "text": "s2"},
+                    {"seq": 3, "url": "/api/tts/audio/aion-msg_s3", "text": "s3"},
+                ],
+            }])
+            self.assertTrue(ok)
+            self.manager.set_tts_state(self.phone, True, "voice", can_play=False, active_at=25)
+
+            await self.emit("tts_chunk", "connor-msg", 0)
+            await self.emit("tts_chunk", "connor-msg", 1)
+            await self.emit("tts_done", "connor-msg")
+
+        await Generation("chatroom", "room", "group-handoff").start(reply_turn())
+
+        service_events = [json.loads(call.args[0]) for call in service.send_text.call_args_list]
+        self.assertEqual(
+            [(e["type"], e["data"]["msg_id"], e["data"].get("seq")) for e in service_events],
+            [
+                ("tts_chunk", "aion-msg", 0),
+                ("tts_chunk", "aion-msg", 1),
+                ("tts_chunk", "aion-msg", 2),
+                ("tts_done", "aion-msg", None),
+                ("tts_chunk", "connor-msg", 0),
+                ("tts_chunk", "connor-msg", 1),
+                ("tts_done", "connor-msg", None),
+            ],
+        )
+        self.assertTrue(all(e["data"]["expressive"] for e in service_events if e["type"] == "tts_chunk" and e["data"]["msg_id"] == "aion-msg"))
+        self.desktop.send_text.assert_not_awaited()
+
+    async def test_midstream_handoff_remaps_subsequent_chunks_and_deduplicates(self):
+        service = AsyncMock()
+        await self.manager.connect(service)
+        self.manager.register_client_id(service, "android-push:phone")
+        self.manager.set_tts_state(service, True, "voice", can_play=False, active_at=10)
+
+        async def reply_turn():
+            await self.emit("tts_chunk", "aion-msg", 0)
+            await self.emit("tts_chunk", "aion-msg", 1)
+            ok = await self.manager.handoff_tts_to_background(self.phone, [{
+                "msg_id": "aion-msg",
+                "base_seq": 1,
+                "finished": False,
+                "chunks": [{"seq": 1, "url": "/api/tts/audio/aion-msg_s1", "text": "s1"}],
+            }])
+            self.assertTrue(ok)
+            # Duplicate/already-played chunk forwarded late by WebView must be ignored.
+            await self.manager.handoff_tts_to_background(self.phone, [{
+                "msg_id": "aion-msg",
+                "base_seq": 0,
+                "finished": False,
+                "chunks": [
+                    {"seq": 0, "url": "/api/tts/audio/aion-msg_s0", "text": "s0"},
+                    {"seq": 1, "url": "/api/tts/audio/aion-msg_s1", "text": "s1"},
+                ],
+            }])
+            # Live chunk seq=2 & tts_done from TTSStreamer route to service and remap seq=2 -> 1.
+            await self.emit("tts_chunk", "aion-msg", 2)
+            await self.emit("tts_done", "aion-msg")
+
+        await Generation("chatroom", "room", "midstream-handoff").start(reply_turn())
+
+        service_events = [json.loads(call.args[0]) for call in service.send_text.call_args_list]
+        self.assertEqual(
+            [(e["type"], e["data"]["msg_id"], e["data"].get("seq")) for e in service_events],
+            [
+                ("tts_chunk", "aion-msg", 0),
+                ("tts_chunk", "aion-msg", 1),
+                ("tts_done", "aion-msg", None),
+            ],
+        )
+
+    async def test_pending_handoff_flushes_when_push_service_registers(self):
+        ok = await self.manager.handoff_tts_to_background(self.phone, [{
+            "msg_id": "aion-msg",
+            "base_seq": 1,
+            "finished": True,
+            "chunks": [{"seq": 1, "url": "/api/tts/audio/aion-msg_s1", "text": "s1"}],
+        }])
+        self.assertFalse(ok)
+
+        service = AsyncMock()
+        await self.manager.connect(service)
+        self.manager.register_client_id(service, "android-push:phone")
+        await self.manager.flush_pending_background_handoff(service)
+
+        service_events = [json.loads(call.args[0]) for call in service.send_text.call_args_list]
+        self.assertEqual(
+            [(e["type"], e["data"]["msg_id"], e["data"].get("seq")) for e in service_events],
+            [
+                ("tts_chunk", "aion-msg", 0),
+                ("tts_done", "aion-msg", None),
+            ],
+        )

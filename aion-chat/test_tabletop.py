@@ -520,6 +520,152 @@ class TableReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('共完成 3 手', cards[-1][0])
 
 
+class FourPlayerSeekyTests(unittest.TestCase):
+    def test_four_player_dice_turns_isolation_and_scoring(self):
+        players = ['user', 'aion', 'connor', 'seeky']
+        state = game.new_game('liars-dice', players, wild=True, dice_stake=20)
+        self.assertEqual(sum(state['counts'].values()), 20)
+        state['dice'] = {
+            'user': [2, 3, 4, 5, 6],
+            'aion': [2, 3, 4, 5, 6],
+            'connor': [2, 3, 4, 5, 6],
+            'seeky': [1, 5, 3, 4, 6],
+        }
+        view_seeky = game.view(state, 'seeky')
+        self.assertIn('dice', view_seeky['seats']['seeky'])
+        self.assertNotIn('dice', view_seeky['seats']['user'])
+        self.assertNotIn('dice', view_seeky['seats']['aion'])
+        self.assertNotIn('dice', view_seeky['seats']['connor'])
+
+        game.act(state, 'user', {'action': 'bid', 'count': 2, 'face': 2})
+        self.assertEqual(state['turn'], 'aion')
+        game.act(state, 'aion', {'action': 'bid', 'count': 3, 'face': 2})
+        self.assertEqual(state['turn'], 'connor')
+        game.act(state, 'connor', {'action': 'bid', 'count': 4, 'face': 5})
+        self.assertEqual(state['turn'], 'seeky')
+        game.act(state, 'seeky', {'action': 'challenge'})
+        self.assertEqual(state['result']['actual'], 5)
+        self.assertEqual(state['result']['loser'], 'seeky')
+        self.assertEqual(state['result']['winner'], 'connor')
+        self.assertEqual(state['result']['net'], {'user': 0, 'aion': 0, 'connor': 20, 'seeky': -20})
+
+    def test_four_player_holdem_turn_order_and_isolation(self):
+        players = ['user', 'aion', 'connor', 'seeky']
+        state = game.new_game('texas-holdem', players)
+        self.assertEqual(state['dealer'], 'user')
+        self.assertEqual(state['small_blind'], 'aion')
+        self.assertEqual(state['big_blind'], 'connor')
+        self.assertEqual(state['turn'], 'seeky')
+        view_seeky = game.view(state, 'seeky')
+        self.assertIn('hand', view_seeky['seats']['seeky'])
+        self.assertNotIn('hand', view_seeky['seats']['user'])
+        game.act(state, 'seeky', {'action': 'call'})
+        self.assertEqual(state['turn'], 'user')
+        game.act(state, 'user', {'action': 'fold'})
+        game.act(state, 'aion', {'action': 'fold'})
+        game.act(state, 'connor', {'action': 'check'})
+        self.assertEqual(state['street'], 'flop')
+
+    def test_four_player_wallet_matches_user_without_bookkeeping_for_seeky(self):
+        import tabletop_wallet as money
+        from tabletop_reports import result_card
+        players = ['user', 'aion', 'connor', 'seeky']
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'wallet.db'
+            with money.connect(path) as db:
+                for actor, amount in [('aion', 150), ('connor', 200)]:
+                    db.execute('INSERT INTO bookkeeping VALUES (?,?,?,?,?)',
+                               (actor, money.TYPES[actor][0], amount, 'test funds', 1))
+
+            state = money.open_table(path, 'texas-holdem', players, True, 5000)
+            self.assertEqual(state['wallet']['initial'], {'user': 5000, 'aion': 5000, 'connor': 5000, 'seeky': 5000})
+            for hand in range(3):
+                while state['phase'] == 'playing':
+                    game.act(state, state['turn'], {'action': 'fold'})
+                money.save(path, state)
+                if hand < 2:
+                    game.next_round(state)
+            self.assertEqual(state['wallet']['status'], 'settled')
+            self.assertEqual(set(state['wallet']['net'].keys()), set(players))
+            with money.connect(path) as db:
+                descs = [r[0] for r in db.execute('SELECT id FROM bookkeeping').fetchall()]
+            self.assertFalse(any('_seeky_' in row_id or '_user_' in row_id for row_id in descs))
+
+            content, attachments = result_card(state, {'user': '用户', 'aion': 'Aion', 'connor': 'Connor', 'seeky': 'Seeky'})
+            self.assertIn('Seeky：本场', content)
+            self.assertEqual(len(attachments[0]['rows']), 4)
+
+
+class SeekyTableApiTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from routes import table_games
+        self.api = table_games
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.enterContext(patch.object(table_games, 'DATA_DIR', Path(self.temp.name)))
+        self.enterContext(patch.object(table_games, 'DB_PATH', Path(self.temp.name) / 'tables.db'))
+        self.enterContext(patch.object(table_games, '_deliver_reports', AsyncMock()))
+        self.enterContext(patch.object(table_games.companion, '_player_names', return_value={
+            'user': '测试用户', 'aion': 'Aion', 'connor': 'Connor'}))
+        self.enterContext(patch.object(table_games, 'load_seeky_profile', AsyncMock(return_value={
+            'name': 'Seeky', 'persona': '你是 Seeky，一只爱冒泡的数据小鲸鱼。', 'model': 'Gemini-3.1-lite'})))
+        table_games._thinking.clear()
+
+    async def test_new_table_seat_combinations(self):
+        three = await self.api.new_table('liars-dice', self.api.NewTable(opponent='both', include_seeky=False, stake=0))
+        self.assertEqual(three['state']['players'], ['user', 'aion', 'connor'])
+        four = await self.api.new_table('liars-dice', self.api.NewTable(opponent='both', include_seeky=True, stake=0))
+        self.assertEqual(four['state']['players'], ['user', 'aion', 'connor', 'seeky'])
+        self.assertEqual(four['names']['seeky'], 'Seeky')
+        solo = await self.api.new_table('texas-holdem', self.api.NewTable(opponent='seeky', stake=0))
+        self.assertEqual(solo['state']['players'], ['user', 'seeky'])
+
+    async def test_seeky_ai_step_is_stateless_and_updates_table(self):
+        res = await self.api.new_table('liars-dice', self.api.NewTable(opponent='seeky', stake=0))
+        state = res['state']
+        res = await self.api.user_action('liars-dice', self.api.Turn(
+            game_id=state['id'], revision=state['revision'], action='bid', count=1, face=2))
+        state = res['state']
+        self.assertEqual(state['turn'], 'seeky')
+
+        captured = []
+        async def fake_collect(messages, model_key, *, max_tokens=700):
+            captured.extend(messages)
+            return json.dumps({'action': 'bid', 'count': 2, 'face': 3, 'speech': '咕噜，我叫两个3！'})
+
+        with patch.object(self.api, 'collect_seeky_text', fake_collect), \
+             patch.object(self.api.companion, '_latest_group_context', AsyncMock(side_effect=AssertionError('should not read group context'))):
+            step = await self.api.ai_step('liars-dice', self.api.Turn(game_id=state['id'], revision=state['revision']))
+
+        self.assertEqual(step['state']['bid']['player'], 'seeky')
+        self.assertEqual(step['state']['bid']['count'], 2)
+        self.assertEqual(step['state']['history'][-1]['speech'], '咕噜，我叫两个3！')
+        self.assertEqual(captured[0]['role'], 'system')
+        self.assertIn('数据小鲸鱼', captured[0]['content'])
+        self.assertIn('没有独立记忆库', captured[0]['content'])
+
+    async def test_seeky_table_chat_target_and_broadcast(self):
+        res = await self.api.new_table('liars-dice', self.api.NewTable(opponent='both', include_seeky=True, stake=0))
+        state = res['state']
+
+        async def fake_collect(messages, model_key, *, max_tokens=700):
+            return '咕噜噜，我在认真数骰子呢！'
+
+        with patch.object(self.api, 'collect_seeky_text', fake_collect):
+            targeted = await self.api.table_chat('liars-dice', self.api.ChatMessage(
+                game_id=state['id'], message_id='msg-seeky-only', text='Seeky 手气怎么样？', target='seeky'))
+        self.assertEqual([m['sender'] for m in targeted['state']['messages']], ['user', 'seeky'])
+        self.assertEqual(targeted['state']['messages'][-1]['text'], '咕噜噜，我在认真数骰子呢！')
+
+        with patch.object(self.api, 'collect_seeky_text', fake_collect), \
+             patch.object(self.api.companion, '_latest_group_context', AsyncMock(return_value=('r', {'context_minutes': 30}, []))), \
+             patch.object(self.api.companion, 'build_aion_group_context', AsyncMock(return_value=([], {}))), \
+             patch.object(self.api.companion, 'build_connor_group_context', AsyncMock(return_value=([], {}))), \
+             patch.object(self.api.companion, '_collect_ai_text', AsyncMock(side_effect=['还行。', '稳着呢。'])):
+            broadcast = await self.api.table_chat('liars-dice', self.api.ChatMessage(
+                game_id=state['id'], message_id='msg-all', text='大家觉得这轮谁会赢？', target=''))
+        self.assertEqual([m['sender'] for m in broadcast['state']['messages'][-4:]], ['user', 'aion', 'connor', 'seeky'])
+
 
 if __name__ == '__main__':
     unittest.main()

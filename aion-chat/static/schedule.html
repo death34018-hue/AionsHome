@@ -234,49 +234,180 @@ body[data-theme="dark"] .schedule-page { --sch-muted:#c5c9ef; --sch-subtle:#aeb5
     </div>
 </div>
 <script src="/static/theme.js?v=theme-20260606"></script>
-<script src="/static/common.js?v=20260905-schedule-back"></script>
+<script src="/static/common.js?v=20261206-weaknet"></script>
 <script src="/static/schedule-ui.js?v=20261107-unified"></script>
-<script src="/static/routine-ui.js?v=20261123-nearest-active"></script>
+<script src="/static/routine-ui.js?v=20261206-weaknet"></script>
 <script>
+const sharedScheduleStorage = {
+  get(key) {
+    try {
+      const bridge = window.top?.AppSharedData || window.AppSharedData;
+      const val = bridge?.get?.(key);
+      if (val) return val;
+    } catch (_) {}
+    try { return localStorage.getItem(key) || ''; } catch (_) { return ''; }
+  },
+  put(key, value) {
+    try { localStorage.setItem(key, value); } catch (_) {}
+    try { (window.top?.AppSharedData || window.AppSharedData)?.put?.(key, value); } catch (_) {}
+  },
+};
+const SNAP_SCHEDULES_KEY = 'aion_snapshot_schedules_v1';
+const SNAP_MEMOS_KEY = 'aion_snapshot_memos_v1';
 let scheduleRequestId = 0;
 let memoRequestId = 0;
-const routineUI = RoutineUI.mount($('routineApp'), { api, toast: showToast });
-connectCommonWS(msg => {
-  if (ScheduleUI.shouldReloadSchedules(msg)) loadSchedules();
-  if (ScheduleUI.shouldReloadPrivateMemos(msg)) loadPrivateMemos();
-  if (msg.type === 'routine_changed' || msg.type === 'schedule_changed') routineUI.reload();
-}, { reconcile: () => Promise.all([loadSchedules(), loadPrivateMemos(), routineUI.reload()]) });
+let activeScheduleTab = 'routine';
+let activeSchedules = [];
+let historySchedules = [];
+let activeScheduleLoaded = false;
+let historyScheduleLoaded = false;
+let memoLoaded = false;
+let lastSelfScheduleWriteAt = 0;
+let lastSelfMemoWriteAt = 0;
+let wsRefreshTimer = null;
+const routineUI = RoutineUI.mount($('routineApp'), { api, toast: showToast, storage: sharedScheduleStorage });
+
+function hydrateSnapshots() {
+  try {
+    const schRaw = sharedScheduleStorage.get(SNAP_SCHEDULES_KEY);
+    if (schRaw) {
+      const parsed = JSON.parse(schRaw);
+      if (Array.isArray(parsed.active)) {
+        activeSchedules = parsed.active;
+        renderScheduleList(activeSchedules, 'schList', '暂无日程', false);
+      }
+      if (Array.isArray(parsed.history)) {
+        historySchedules = parsed.history;
+        renderScheduleList(historySchedules, 'schHistoryList', '暂无历史记录', true);
+      }
+    }
+  } catch (_) {}
+  try {
+    const memoRaw = sharedScheduleStorage.get(SNAP_MEMOS_KEY);
+    if (memoRaw) {
+      const parsed = JSON.parse(memoRaw);
+      if (Array.isArray(parsed.active)) activePrivateMemos = parsed.active;
+      if (Array.isArray(parsed.completed)) completedPrivateMemos = parsed.completed;
+      renderPrivateMemoUI();
+    }
+  } catch (_) {}
+}
+
+function persistScheduleSnapshot() {
+  try {
+    sharedScheduleStorage.put(SNAP_SCHEDULES_KEY, JSON.stringify({
+      active: activeSchedules,
+      history: historySchedules,
+    }));
+  } catch (_) {}
+}
+
+function persistMemoSnapshot() {
+  try {
+    sharedScheduleStorage.put(SNAP_MEMOS_KEY, JSON.stringify({
+      active: activePrivateMemos,
+      completed: completedPrivateMemos,
+    }));
+  } catch (_) {}
+}
+
+function refreshVisibleTab({ silent = true } = {}) {
+  if (activeScheduleTab === 'routine') return routineUI.reload({ silent });
+  if (activeScheduleTab === 'active') return loadActiveSchedulesOnly();
+  if (activeScheduleTab === 'history') return loadSchedules();
+  if (activeScheduleTab === 'memo') return loadPrivateMemos();
+  return Promise.resolve();
+}
+
+connectRetainedPageWS(msg => {
+  const isScheduleMsg = ScheduleUI.shouldReloadSchedules(msg);
+  const isMemoMsg = ScheduleUI.shouldReloadPrivateMemos(msg);
+  const isRoutineMsg = msg.type === 'routine_changed' || isScheduleMsg;
+  if (!isScheduleMsg && !isMemoMsg && !isRoutineMsg) return;
+  clearTimeout(wsRefreshTimer);
+  wsRefreshTimer = setTimeout(() => {
+    if (isScheduleMsg && Date.now() - lastSelfScheduleWriteAt >= 1200) {
+      if (activeScheduleTab === 'active') loadActiveSchedulesOnly();
+      else if (activeScheduleTab === 'history') loadSchedules();
+      else activeScheduleLoaded = false;
+    }
+    if (isMemoMsg && Date.now() - lastSelfMemoWriteAt >= 1200) {
+      if (activeScheduleTab === 'memo') loadPrivateMemos();
+      else memoLoaded = false;
+    }
+    if (isRoutineMsg && !routineUI.isRecentLocalMutation(1500)) {
+      routineUI.reload({ silent: true });
+    }
+  }, 150);
+}, {
+  skipInitialReconcile: true,
+  reconcile: () => refreshVisibleTab({ silent: true }),
+});
 
 (async function init() {
-  if (location.hash !== '#history') switchScheduleTab('routine');
-  await Promise.all([loadSchedules(), loadPrivateMemos(), routineUI.reload()]);
+  hydrateSnapshots();
+  if (location.hash === '#history') {
+    syncScheduleHistoryView();
+    await loadSchedules();
+  } else {
+    switchScheduleTab('routine');
+    await routineUI.reload({ silent: routineUI.hasCachedDate() });
+  }
 })();
 
-window.onAionPrivateMemosChanged = () => loadPrivateMemos();
+window.onAionPrivateMemosChanged = () => {
+  memoLoaded = false;
+  if (activeScheduleTab === 'memo') loadPrivateMemos();
+};
+
+async function loadActiveSchedulesOnly() {
+  const requestId = ++scheduleRequestId;
+  try {
+    const active = await api('GET', '/api/schedules?status=active');
+    if (requestId !== scheduleRequestId) return;
+    activeScheduleLoaded = true;
+    activeSchedules = Array.isArray(active) ? active : [];
+    renderScheduleList(activeSchedules, 'schList', '暂无日程', false);
+    persistScheduleSnapshot();
+  } catch (error) {
+    console.error('loadActiveSchedulesOnly:', error);
+  }
+}
 
 async function loadSchedules() {
   const requestId = ++scheduleRequestId;
   const result = await ScheduleUI.loadScheduleLists(api);
   if (requestId !== scheduleRequestId) return;
   if (result.active !== null) {
-    renderScheduleList(result.active, "schList", "暂无日程", false);
+    activeScheduleLoaded = true;
+    activeSchedules = result.active;
+    renderScheduleList(activeSchedules, "schList", "暂无日程", false);
   }
   if (result.history !== null) {
-    renderScheduleList(result.history, "schHistoryList", "暂无历史记录", true);
+    historyScheduleLoaded = true;
+    historySchedules = result.history;
+    renderScheduleList(historySchedules, "schHistoryList", "暂无历史记录", true);
   }
+  if (result.active !== null || result.history !== null) persistScheduleSnapshot();
   result.errors.forEach(item => {
     console.error(`loadSchedules(${item.list}):`, item.error);
   });
 }
 
 function switchScheduleTab(tab) {
-  ScheduleUI.selectScheduleTab(tab);
-  if (tab === 'routine') routineUI.onVisible();
+  activeScheduleTab = ScheduleUI.selectScheduleTab(tab);
+  if (activeScheduleTab === 'routine') routineUI.onVisible();
+  else if (activeScheduleTab === 'active' && !activeScheduleLoaded) loadActiveSchedulesOnly();
+  else if (activeScheduleTab === 'history' && !historyScheduleLoaded) loadSchedules();
+  else if (activeScheduleTab === 'memo' && !memoLoaded) loadPrivateMemos();
 }
 
 function handleScheduleTabKeydown(event, tab) {
   const selected = ScheduleUI.handleScheduleTabKeydown(event, tab);
+  if (selected) activeScheduleTab = selected;
   if (selected === 'routine') routineUI.onVisible();
+  else if (selected === 'active' && !activeScheduleLoaded) loadActiveSchedulesOnly();
+  else if (selected === 'memo' && !memoLoaded) loadPrivateMemos();
 }
 
 function openScheduleHistory() {
@@ -318,17 +449,23 @@ function renderScheduleList(list, elementId, emptyText, history) {
 let activePrivateMemos = [];
 let completedPrivateMemos = [];
 
-async function loadPrivateMemos() {
-  const requestId = ++memoRequestId;
-  const result = await ScheduleUI.loadPrivateMemoLists(api);
-  if (requestId !== memoRequestId) return;
-  if (result.active !== null) activePrivateMemos = result.active;
-  if (result.completed !== null) completedPrivateMemos = result.completed;
+function renderPrivateMemoUI() {
   renderPrivateMemoList(activePrivateMemos, 'privateMemoList', '暂无备忘');
   renderPrivateMemoList(completedPrivateMemos, 'privateMemoCompleted', '暂无已完成备忘');
   $('privateMemoCompletedToggle').textContent = `已完成 ${completedPrivateMemos.length}`;
   $('privateMemoSummary').textContent = activePrivateMemos.length
     ? `${activePrivateMemos.length} 件小事，快捷备忘不会同步给AI伴侣哦` : '小事先记住，慢慢来';
+}
+
+async function loadPrivateMemos() {
+  const requestId = ++memoRequestId;
+  const result = await ScheduleUI.loadPrivateMemoLists(api);
+  if (requestId !== memoRequestId) return;
+  memoLoaded = true;
+  if (result.active !== null) activePrivateMemos = result.active;
+  if (result.completed !== null) completedPrivateMemos = result.completed;
+  renderPrivateMemoUI();
+  if (result.active !== null || result.completed !== null) persistMemoSnapshot();
   result.errors.forEach(error => console.error('loadPrivateMemos:', error));
 }
 
@@ -372,15 +509,49 @@ async function addPrivateMemoManual() {
 }
 
 async function completePrivateMemo(id) {
-  await api('PATCH', `/api/private-memos/${encodeURIComponent(id)}`, { status: 'completed' });
-  notifyNativeMemoChanged();
-  loadPrivateMemos();
+  const prevActive = activePrivateMemos.slice();
+  const prevCompleted = completedPrivateMemos.slice();
+  const target = activePrivateMemos.find(m => String(m.id) === String(id));
+  if (target) {
+    activePrivateMemos = activePrivateMemos.filter(m => String(m.id) !== String(id));
+    completedPrivateMemos = [{ ...target, status: 'completed' }, ...completedPrivateMemos];
+    renderPrivateMemoUI();
+    persistMemoSnapshot();
+  }
+  try {
+    await api('PATCH', `/api/private-memos/${encodeURIComponent(id)}`, { status: 'completed' });
+    lastSelfMemoWriteAt = Date.now();
+    notifyNativeMemoChanged();
+  } catch (error) {
+    activePrivateMemos = prevActive;
+    completedPrivateMemos = prevCompleted;
+    renderPrivateMemoUI();
+    persistMemoSnapshot();
+    alert('操作失败：' + error.message);
+  }
 }
 
 async function restorePrivateMemo(id) {
-  await api('PATCH', `/api/private-memos/${encodeURIComponent(id)}`, { status: 'active' });
-  notifyNativeMemoChanged();
-  loadPrivateMemos();
+  const prevActive = activePrivateMemos.slice();
+  const prevCompleted = completedPrivateMemos.slice();
+  const target = completedPrivateMemos.find(m => String(m.id) === String(id));
+  if (target) {
+    completedPrivateMemos = completedPrivateMemos.filter(m => String(m.id) !== String(id));
+    activePrivateMemos = [{ ...target, status: 'active' }, ...activePrivateMemos];
+    renderPrivateMemoUI();
+    persistMemoSnapshot();
+  }
+  try {
+    await api('PATCH', `/api/private-memos/${encodeURIComponent(id)}`, { status: 'active' });
+    lastSelfMemoWriteAt = Date.now();
+    notifyNativeMemoChanged();
+  } catch (error) {
+    activePrivateMemos = prevActive;
+    completedPrivateMemos = prevCompleted;
+    renderPrivateMemoUI();
+    persistMemoSnapshot();
+    alert('操作失败：' + error.message);
+  }
 }
 
 async function editPrivateMemo(id) {
@@ -388,16 +559,41 @@ async function editPrivateMemo(id) {
   if (!item) return;
   const content = prompt('修改备忘', item.content || '');
   if (content === null || !content.trim()) return;
-  await api('PATCH', `/api/private-memos/${encodeURIComponent(id)}`, { content: content.trim() });
-  notifyNativeMemoChanged();
-  loadPrivateMemos();
+  const prevContent = item.content;
+  item.content = content.trim();
+  renderPrivateMemoUI();
+  persistMemoSnapshot();
+  try {
+    await api('PATCH', `/api/private-memos/${encodeURIComponent(id)}`, { content: item.content });
+    lastSelfMemoWriteAt = Date.now();
+    notifyNativeMemoChanged();
+  } catch (error) {
+    item.content = prevContent;
+    renderPrivateMemoUI();
+    persistMemoSnapshot();
+    alert('修改失败：' + error.message);
+  }
 }
 
 async function deletePrivateMemo(id) {
   if (!confirm('确定删除这条备忘？')) return;
-  await api('DELETE', `/api/private-memos/${encodeURIComponent(id)}`);
-  notifyNativeMemoChanged();
-  loadPrivateMemos();
+  const prevActive = activePrivateMemos.slice();
+  const prevCompleted = completedPrivateMemos.slice();
+  activePrivateMemos = activePrivateMemos.filter(m => String(m.id) !== String(id));
+  completedPrivateMemos = completedPrivateMemos.filter(m => String(m.id) !== String(id));
+  renderPrivateMemoUI();
+  persistMemoSnapshot();
+  try {
+    await api('DELETE', `/api/private-memos/${encodeURIComponent(id)}`);
+    lastSelfMemoWriteAt = Date.now();
+    notifyNativeMemoChanged();
+  } catch (error) {
+    activePrivateMemos = prevActive;
+    completedPrivateMemos = prevCompleted;
+    renderPrivateMemoUI();
+    persistMemoSnapshot();
+    alert('删除失败：' + error.message);
+  }
 }
 
 function toggleCompletedMemos() {
@@ -411,21 +607,38 @@ async function addScheduleManual() {
   const type = $("schAddType").value;
   if (!content || !triggerAt) { alert("请填写内容和时间"); return; }
   try {
-    await api("POST", "/api/schedules", { type, trigger_at: triggerAt, content });
+    const created = await api("POST", "/api/schedules", { type, trigger_at: triggerAt, content });
+    lastSelfScheduleWriteAt = Date.now();
     $("schAddContent").value = "";
     $("schAddTime").value = "";
+    if (created && created.id) {
+      activeSchedules = [...activeSchedules.filter(item => item.id !== created.id), created]
+        .sort((a, b) => String(a.trigger_at || '').localeCompare(String(b.trigger_at || '')));
+      renderScheduleList(activeSchedules, "schList", "暂无日程", false);
+      persistScheduleSnapshot();
+    } else {
+      loadActiveSchedulesOnly();
+    }
     switchScheduleTab("active");
-    loadSchedules();
     showToast("✅ 已添加");
   } catch(e) { alert("添加失败：" + e.message); }
 }
 
 async function deleteSchedule(id) {
   if (!confirm("确定删除此日程？")) return;
+  const prev = activeSchedules.slice();
+  activeSchedules = activeSchedules.filter(item => String(item.id) !== String(id));
+  renderScheduleList(activeSchedules, "schList", "暂无日程", false);
+  persistScheduleSnapshot();
   try {
     await api("DELETE", `/api/schedules/${id}`);
-    loadSchedules();
-  } catch(e) { alert("删除失败：" + e.message); }
+    lastSelfScheduleWriteAt = Date.now();
+  } catch(e) {
+    activeSchedules = prev;
+    renderScheduleList(activeSchedules, "schList", "暂无日程", false);
+    persistScheduleSnapshot();
+    alert("删除失败：" + e.message);
+  }
 }
 </script>
 </body>

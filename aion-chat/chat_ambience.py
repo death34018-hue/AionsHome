@@ -26,6 +26,8 @@ TEXT_BURSTS = {'confetti', 'fireworks'}
 BURST_TEXT_MAX_LEN = 10
 _STRIP_QUOTES = ' \t\r\n"\'“”‘’「」『』《》'
 TINT_CLEAR_ALIASES = {'无色', '不叠加', '不叠加颜色', '关闭颜色', '取消叠色'}
+TINT_RAINBOW = 'rainbow'
+TINT_RAINBOW_ALIASES = {'流光', '跑马灯', '彩虹', '呼吸流光', '七彩', 'rainbow'}
 THEMES = {'light': '日间', 'dark': '夜间'}
 _TINT_PATTERN = re.compile(r'#[0-9a-f]{6}')
 _HEX_TOKEN_PATTERN = re.compile(r'^[#＃]([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$')
@@ -44,8 +46,10 @@ def _clean(data) -> dict:
     if isinstance(effect, str) and effect in EFFECTS:
         cleaned['effect'] = effect
     tint = data.get('tint')
-    if isinstance(tint, str) and (tint == '' or _TINT_PATTERN.fullmatch(tint.lower())):
-        cleaned['tint'] = tint.lower()
+    if isinstance(tint, str):
+        lower_tint = tint.lower()
+        if lower_tint in ('', TINT_RAINBOW) or _TINT_PATTERN.fullmatch(lower_tint):
+            cleaned['tint'] = lower_tint
     return cleaned
 
 
@@ -91,9 +95,11 @@ def _clean_burst_text(value) -> str:
 
 
 def _parse_tint_token(token: str) -> str | None:
-    """把取消叠色别名或 3/6 位十六进制色号规范成存储格式。"""
+    """把取消叠色别名、流光或 3/6 位十六进制色号规范成存储格式。"""
     if token in TINT_CLEAR_ALIASES:
         return ''
+    if token.lower() in TINT_RAINBOW_ALIASES:
+        return TINT_RAINBOW
     match = _HEX_TOKEN_PATTERN.fullmatch(token)
     if not match:
         return None
@@ -135,23 +141,27 @@ def parse_command(value: str) -> dict:
 def state_text() -> str:
     """把界面模式、动效和实际叠色放进本轮 prompt。"""
     state = load_state() or {'effect': 'none', 'tint': ''}
-    color = state['tint'] or '无色'
+    tint = state['tint']
+    color = '流光' if tint == TINT_RAINBOW else (tint or '无色')
     theme = THEMES.get(state.get('theme'), '模式待同步')
     return f'当前小家氛围：{theme}｜{EFFECTS[state["effect"]]}｜{color}'
 
 
-def ability_text(user_name: str) -> str:
+def rules_text(user_name: str) -> str:
     return (
         f'[小家氛围：效果|颜色|模式] — 调整{user_name}的聊天界面，只写要改的项。'
         '效果：' + '、'.join(EFFECTS.values()) + '；'
-        '颜色：任意6位十六进制色号 #RRGGBB，取消叠色写 无色；'
+        '颜色：任意6位十六进制色号 #RRGGBB、流光（慢速色谱过渡），取消叠色写 无色；'
         '模式：日间、夜间。例如 [小家氛围：夜间] 或 [小家氛围：萤火虫|#45a8ff|夜间]。'
         '聊天的情绪或场景变化时自行切换，氛围合适就不用动。'
         '另有播三十秒左右就结束、不改变当前氛围的瞬间特效：' + '、'.join(BURSTS) + '，'
         '留给值得庆祝或许愿的时刻。撒花、烟花可顺带写一句简短祝词（2～8字，4字左右最佳，禁写长句），'
-        '如 [小家氛围：烟花|生日快乐] 或 [小家氛围：撒花|恭贺新春]，流星不带文字。每次回复最多切换一次、放一个特效。\n'
-        + state_text()
+        '如 [小家氛围：烟花|生日快乐] 或 [小家氛围：撒花|恭贺新春]，流星不带文字。每次回复最多切换一次、放一个特效。'
     )
+
+
+def ability_text(user_name: str) -> str:
+    return rules_text(user_name) + '\n' + state_text()
 
 
 async def process_ambience_commands(text: str, *, sender: str) -> str:

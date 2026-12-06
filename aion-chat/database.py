@@ -102,7 +102,10 @@ async def _bootstrap_english_corner_schema(
 
 
 async def init_db():
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(DB_PATH, timeout=5.0) as db:
+        await db.execute("PRAGMA journal_mode=WAL")
+        await db.execute("PRAGMA synchronous=NORMAL")
+        await db.execute("PRAGMA busy_timeout=5000")
         await db.execute("""
             CREATE TABLE IF NOT EXISTS conversations (
                 id TEXT PRIMARY KEY,
@@ -1058,6 +1061,10 @@ async def init_db():
             )
         """)
         await db.execute("CREATE INDEX IF NOT EXISTS idx_health_period_start ON health_period_entries(start_date DESC)")
+        from sleep_store import ensure_sleep_daily_table, sync_sleep_daily_from_miband
+
+        await ensure_sleep_daily_table(db)
+        await sync_sleep_daily_from_miband(db, target_dates=None)
         # ── 跨端增量同步事件 ──
         # WebSocket 负责低延迟；此表负责设备休眠、断网或重连后的可靠补齐。
         await db.execute("""
@@ -1087,4 +1094,4 @@ async def init_db():
 
 
 def get_db():
-    return aiosqlite.connect(DB_PATH)
+    return aiosqlite.connect(DB_PATH, timeout=5.0)

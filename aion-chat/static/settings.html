@@ -520,10 +520,95 @@ body[data-theme="light"] .vision-toggle:has(input:checked) {
 body[data-theme="light"] .danger-btn {
   color: #d0563e;
 }
+.image-preset-switch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.image-preset-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid rgba(255,255,255,0.14);
+  border-radius: 999px;
+  background: rgba(255,255,255,0.05);
+  color: rgba(255,255,255,0.78);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
+}
+.image-preset-pill.is-active {
+  border-color: rgba(25,184,184,0.78);
+  background: rgba(25,184,184,0.18);
+  color: #dfffff;
+}
+.image-preset-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(25,184,184,0.55);
+  background: rgba(25,184,184,0.16);
+  color: #8bf3f3;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.image-preset-use-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.image-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.image-preset-grid .full {
+  grid-column: 1 / -1;
+}
+.secret-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.secret-input-wrap .form-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.secret-toggle-btn {
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+body[data-theme="light"] .image-preset-pill {
+  border-color: rgba(70,92,140,0.18);
+  background: rgba(255,255,255,0.75);
+  color: rgba(31,42,68,0.78);
+}
+body[data-theme="light"] .image-preset-pill.is-active {
+  border-color: rgba(25,184,184,0.65);
+  background: rgba(25,184,184,0.14);
+  color: #087979;
+}
+body[data-theme="light"] .image-preset-badge {
+  border-color: rgba(25,184,184,0.5);
+  background: rgba(25,184,184,0.12);
+  color: #087979;
+}
 @media (max-width: 720px) {
   .settings-grid,
   .settings-grid.compact,
   .route-config-grid,
+  .image-preset-grid,
   .model-card-fields {
     grid-template-columns: 1fr;
   }
@@ -718,14 +803,6 @@ body[data-theme="light"] .danger-btn {
       </div>
     </details>
 
-    <details class="settings-card">
-      <summary>
-        <div class="summary-title"><strong>Grok 思考强度</strong><span>默认高</span></div>
-        <span class="summary-chevron">›</span>
-      </summary>
-      <div class="card-body settings-grid" id="grokReasoningList"></div>
-    </details>
-
     <details class="settings-card transport-settings-card">
       <summary>
         <div class="summary-title">
@@ -752,44 +829,39 @@ body[data-theme="light"] .danger-btn {
         <div class="field">
           <label class="form-label" for="imageGenProviderInput">生图来源</label>
           <select class="form-input" id="imageGenProviderInput" onchange="updateImageGenProviderUi()">
-            <option value="existing">API 接口（原有配置）</option>
+            <option value="existing">自定义 OpenAI 生图 API（多线路切换）</option>
+            <option value="gemini">Gemini 默认生图</option>
             <option value="codex">Codex 登录额度</option>
-            <option value="grok">Grok 订阅</option>
             <option value="flowai">Flow AI 积分</option>
           </select>
         </div>
+        <p class="hint" id="imageGenGeminiHint" hidden>使用 Gemini 默认生图模型和上方 Gemini API Key，下方已保存的自定义生图线路会保留。</p>
         <p class="hint" id="imageGenCodexHint" hidden>使用本机 Codex 已登录账号的额度，无需填写生图 Key。按出场人物附带锚点照片；生成失败时不会自动切换到 API 接口。</p>
-        <p class="hint" id="imageGenGrokHint" hidden>使用本机 Grok Build 已登录账号的订阅额度，最多携带 5 张人物锚点。</p>
         <div id="imageGenFlowConfig" hidden>
           <div class="field">
             <label class="form-label" for="flowaiModelInput">Flow AI 生图模型</label>
-            <select class="form-input" id="flowaiModelInput">
+            <select class="form-input" id="flowaiModelInput" onchange="updateImageGenProviderUi()">
               <option value="gpt_image2_5_flare">Image 2.5 Flare</option>
-              <option value="seedream_5_0_flash">Seedream 5.0 Flash</option>
-              <option value="grok_imagine_image_2_0">Grok Imagine Image 2.0</option>
+              <option value="seedream_5_5">Seedream 5.5</option>
+              <option value="">手填模型 ID</option>
             </select>
+          </div>
+          <div class="field" id="flowaiCustomModelField" hidden>
+            <label class="form-label" for="flowaiCustomModelInput">Flow AI 模型 ID</label>
+            <input class="form-input mono-input" id="flowaiCustomModelInput" placeholder="例如 seedream_5_5" autocomplete="off" autocapitalize="none" spellcheck="false">
           </div>
           <p class="hint">使用本机已登录的 Flow AI 账号。人物锚点会上传到该账号的素材库。</p>
         </div>
         <div class="field"><button type="button" class="action-btn" onclick="ImageAnchors.open()">管理人物锚点</button></div>
         <p class="hint">与小剧场共用同一份人物资料，单人照和合照自动带上出场人物的照片。人物修改在弹窗内单独保存。</p>
         <div id="imageGenApiConfig">
-        <p class="hint">三项全部留空时，继续使用原来的 Gemini 生图模型和上方 Gemini API Key。填写完整并保存后，使用自定义接口；清空三项即可恢复默认。</p>
-        <div class="settings-grid">
-          <div class="field">
-            <label class="form-label" for="imageGenBaseUrlInput">API 地址（Base URL）</label>
-            <input class="form-input mono-input" type="text" id="imageGenBaseUrlInput" placeholder="https://example.com/v1" autocomplete="off">
+          <p class="hint">可保存多条 OpenAI 兼容生图线路并随时一键切换，未添加任何线路时自动回退 Gemini。GPT Image 与 MiniMax H3-Image 自动走图片接口，其他模型按 URL 指定或默认 chat/completions。</p>
+          <div id="imageGenQuickSwitch" class="image-preset-switch-bar" hidden></div>
+          <div id="imageGenPresetsList" class="route-list"></div>
+          <div class="section-actions">
+            <button class="action-btn add" type="button" onclick="addImageGenPreset()">＋ 添加生图线路</button>
+            <button class="action-btn" type="button" onclick="saveImageGenPresetsNow()">保存生图线路</button>
           </div>
-          <div class="field">
-            <label class="form-label" for="imageGenApiKeyInput">API Key</label>
-            <input class="form-input mono-input" type="password" id="imageGenApiKeyInput" placeholder="生图服务的 API Key" autocomplete="off">
-          </div>
-          <div class="field full">
-            <label class="form-label" for="imageGenModelInput">模型名称</label>
-            <input class="form-input mono-input" type="text" id="imageGenModelInput" placeholder="填写服务商提供的完整生图模型 ID" autocomplete="off">
-          </div>
-        </div>
-        <p class="hint">GPT Image 模型自动使用图片接口，带锚点时上传原图。其他模型沿用 chat/completions；也可填写完整的 images/generations、images/edits 或 chat/completions 地址指定接口。</p>
         </div>
       </div>
     </details>
@@ -991,13 +1063,21 @@ body[data-theme="light"] .danger-btn {
             <label class="form-label">空间上限</label>
             <select class="form-input" id="mediaCacheLimitInput">
               <option value="256">256 MB</option>
-              <option value="512">512 MB</option>
-              <option value="1024">1 GB（推荐）</option>
+              <option value="512">512 MB（推荐）</option>
+              <option value="1024">1 GB</option>
               <option value="2048">2 GB</option>
             </select>
           </div>
+          <div class="field">
+            <label class="form-label">自动清理过期缓存</label>
+            <select class="form-input" id="mediaCacheMaxAgeInput">
+              <option value="7">7 天未访问自动清理</option>
+              <option value="14">14 天未访问自动清理（推荐）</option>
+              <option value="30">30 天未访问自动清理</option>
+            </select>
+          </div>
           <div class="field full">
-            <p class="hint">超过上限后自动从最久未使用的语音、图片和视频开始清理，并保留聊天记录。</p>
+            <p class="hint">超过保留天数未访问或超出空间上限后，自动从最久未使用的语音、图片和视频开始清理，不影响聊天记录和服务器原图。</p>
           </div>
         </div>
         <div class="section-actions">
@@ -1030,6 +1110,8 @@ if (!window.AionLocalVoice.available()) {
 }
 
 var customModelRoutes = [];
+var imageGenPresets = [];
+var imageGenActivePresetId = "";
 
 function escHtml(value) {
   var div = document.createElement("div");
@@ -1043,28 +1125,6 @@ function escAttr(value) {
 
 function makeRouteId() {
   return "custom_route_" + Date.now() + "_" + Math.random().toString(16).slice(2, 8);
-}
-
-function renderGrokReasoning(models) {
-  var labels = {low: '低', medium: '中', high: '高', xhigh: '极高'};
-  $("grokReasoningList").innerHTML = models.map(function(row) {
-    var id = 'grok-effort-' + row.model;
-    return '<div class="field"><label class="form-label" for="' + escAttr(id) + '">' +
-      escHtml(row.name) + '</label><select class="form-input" id="' + escAttr(id) +
-      '" data-grok-model="' + escAttr(row.model) + '">' + row.efforts.map(function(effort) {
-        return '<option value="' + escAttr(effort) + '"' +
-          (effort === (row.reasoning_effort || 'high') ? ' selected' : '') + '>' +
-          escHtml(labels[effort] || effort) + '</option>';
-      }).join('') + '</select></div>';
-  }).join('');
-}
-
-function collectGrokReasoningEfforts() {
-  var efforts = {};
-  $("grokReasoningList").querySelectorAll('select[data-grok-model]').forEach(function(select) {
-    efforts[select.dataset.grokModel] = select.value;
-  });
-  return efforts;
 }
 
 function renderModelTransportModes() {
@@ -1299,12 +1359,260 @@ function collectCustomRoutes() {
   return routes;
 }
 
+function makeImagePresetId() {
+  return "img_preset_" + Date.now() + "_" + Math.random().toString(16).slice(2, 8);
+}
+
+function newImageGenPreset() {
+  return { id: makeImagePresetId(), name: "", base_url: "", api_key: "", model: "", collapsed: false, showKey: false };
+}
+
+function currentImagePresetUiState() {
+  var state = {};
+  imageGenPresets.forEach(function(preset) {
+    if (preset && preset.id) {
+      state[preset.id] = { collapsed: !!preset.collapsed, showKey: !!preset.showKey };
+    }
+  });
+  return state;
+}
+
+function normalizeImagePresetsForUi(presets, uiState) {
+  if (!Array.isArray(presets)) return [];
+  return presets.map(function(preset, idx) {
+    var id = preset.id || ("img_preset_" + (idx + 1));
+    var saved = uiState && Object.prototype.hasOwnProperty.call(uiState, id) ? uiState[id] : null;
+    return {
+      id: id,
+      name: preset.name || "",
+      base_url: preset.base_url || "",
+      api_key: preset.api_key || "",
+      model: preset.model || "",
+      collapsed: saved ? !!saved.collapsed : true,
+      showKey: saved ? !!saved.showKey : false
+    };
+  });
+}
+
+function renderImageGenPresets() {
+  var quickSwitch = $("imageGenQuickSwitch");
+  var list = $("imageGenPresetsList");
+  if (!list) return;
+  if (quickSwitch) {
+    if (!imageGenPresets.length) {
+      quickSwitch.hidden = true;
+      quickSwitch.innerHTML = "";
+    } else {
+      quickSwitch.hidden = false;
+      quickSwitch.innerHTML = imageGenPresets.map(function(preset, idx) {
+        var label = (preset.name || preset.model || ("线路 " + (idx + 1))).trim();
+        var active = preset.id === imageGenActivePresetId;
+        return '<button class="image-preset-pill' + (active ? ' is-active' : '') + '" type="button" data-preset-pill="' + escAttr(preset.id) + '" onclick="selectImageGenPreset(\'' + escAttr(preset.id) + '\')">' +
+          escHtml(label) +
+        '</button>';
+      }).join("");
+    }
+  }
+  if (!imageGenPresets.length) {
+    list.innerHTML = '<div class="empty-route">还没有自定义生图线路。点「＋ 添加生图线路」即可保存多套地址、Key 与模型，随时一键切换；未添加时使用 Gemini。</div>';
+    return;
+  }
+  list.innerHTML = imageGenPresets.map(function(preset, idx) {
+    var collapsed = !!preset.collapsed;
+    var active = preset.id === imageGenActivePresetId;
+    var titleName = (preset.name || preset.model || ("生图线路 " + (idx + 1))).trim();
+    var subModel = (preset.model && preset.name && preset.model !== preset.name) ? preset.model : "";
+    return '' +
+      '<div class="route-card" data-image-preset-index="' + idx + '">' +
+        '<div class="route-head">' +
+          '<div class="route-title" id="imagePresetTitle_' + idx + '">' +
+            '线路 ' + (idx + 1) + ' · ' + escHtml(titleName) +
+            (subModel ? '<small>' + escHtml(subModel) + '</small>' : '') +
+          '</div>' +
+          '<div class="route-actions">' +
+            (active
+              ? '<span class="image-preset-badge">当前启用</span>'
+              : '<button class="ghost-btn image-preset-use-btn" type="button" onclick="selectImageGenPreset(\'' + escAttr(preset.id) + '\')">切换使用</button>') +
+            '<button class="ghost-btn route-icon-btn route-toggle ' + (collapsed ? '' : 'is-open') + '" type="button" title="' + (collapsed ? '展开' : '收起') + '" onclick="toggleImageGenPreset(' + idx + ')"><span>›</span></button>' +
+            '<button class="ghost-btn route-icon-btn danger-btn" type="button" title="删除生图线路" onclick="removeImageGenPreset(' + idx + ')">×</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="route-body ' + (collapsed ? 'is-collapsed' : '') + '">' +
+          '<div class="image-preset-grid">' +
+            '<label class="route-field">' +
+              '<span>线路名称（可选）</span>' +
+              '<input class="form-input" type="text" value="' + escAttr(preset.name) + '" placeholder="例：MiniMax H3 / 中转 GPT" oninput="updateImageGenPresetField(' + idx + ', \'name\', this.value)">' +
+            '</label>' +
+            '<label class="route-field">' +
+              '<span>模型名称</span>' +
+              '<input class="form-input mono-input" type="text" value="' + escAttr(preset.model) + '" placeholder="例：MiniMax-H3-Image" oninput="updateImageGenPresetField(' + idx + ', \'model\', this.value)">' +
+            '</label>' +
+            '<label class="route-field full">' +
+              '<span>API 地址（Base URL）</span>' +
+              '<input class="form-input mono-input" type="text" value="' + escAttr(preset.base_url) + '" placeholder="https://api.minimax.cn/v1" oninput="updateImageGenPresetField(' + idx + ', \'base_url\', this.value)">' +
+            '</label>' +
+            '<div class="route-field full">' +
+              '<span>API Key</span>' +
+              '<div class="secret-input-wrap">' +
+                '<input id="imagePresetKey_' + idx + '" class="form-input mono-input" type="' + (preset.showKey ? 'text' : 'password') + '" value="' + escAttr(preset.api_key) + '" placeholder="生图服务的 API Key" autocomplete="off" oninput="updateImageGenPresetField(' + idx + ', \'api_key\', this.value)">' +
+                '<button id="imagePresetKeyBtn_' + idx + '" class="ghost-btn secret-toggle-btn" type="button" onclick="toggleImageGenKeyVisibility(' + idx + ')">' + (preset.showKey ? '隐藏' : '显示') + '</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  }).join("");
+}
+
+function updateImageGenPresetField(idx, field, value) {
+  var preset = imageGenPresets[idx];
+  if (!preset) return;
+  preset[field] = value;
+  if (field === "name" || field === "model") {
+    var titleEl = $("imagePresetTitle_" + idx);
+    var titleName = (preset.name || preset.model || ("生图线路 " + (idx + 1))).trim();
+    var subModel = (preset.model && preset.name && preset.model !== preset.name) ? preset.model : "";
+    if (titleEl) {
+      titleEl.innerHTML = '线路 ' + (idx + 1) + ' · ' + escHtml(titleName) +
+        (subModel ? '<small>' + escHtml(subModel) + '</small>' : '');
+    }
+    var pill = document.querySelector('[data-preset-pill="' + preset.id + '"]');
+    if (pill) pill.textContent = titleName;
+  }
+}
+
+function toggleImageGenPreset(idx) {
+  if (!imageGenPresets[idx]) return;
+  imageGenPresets[idx].collapsed = !imageGenPresets[idx].collapsed;
+  renderImageGenPresets();
+}
+
+function toggleImageGenKeyVisibility(idx) {
+  var preset = imageGenPresets[idx];
+  if (!preset) return;
+  preset.showKey = !preset.showKey;
+  var input = $("imagePresetKey_" + idx);
+  var btn = $("imagePresetKeyBtn_" + idx);
+  if (input) input.type = preset.showKey ? "text" : "password";
+  if (btn) btn.textContent = preset.showKey ? "隐藏" : "显示";
+}
+
+function addImageGenPreset() {
+  var item = newImageGenPreset();
+  imageGenPresets.push(item);
+  if (!imageGenActivePresetId) imageGenActivePresetId = item.id;
+  renderImageGenPresets();
+  var card = document.querySelector('[data-image-preset-index="' + (imageGenPresets.length - 1) + '"] input');
+  if (card) card.focus();
+}
+
+function removeImageGenPreset(idx) {
+  var removed = imageGenPresets.splice(idx, 1)[0];
+  if (removed && removed.id === imageGenActivePresetId) {
+    imageGenActivePresetId = imageGenPresets[0] ? imageGenPresets[0].id : "";
+  }
+  renderImageGenPresets();
+}
+
+function collectImageGenPresets() {
+  var presets = [];
+  imageGenPresets.forEach(function(preset, idx) {
+    var name = (preset.name || "").trim();
+    var baseUrl = (preset.base_url || "").trim();
+    var apiKey = (preset.api_key || "").trim();
+    var model = (preset.model || "").trim();
+    if (!name && !baseUrl && !apiKey && !model) return;
+    if (!baseUrl || !apiKey || !model) {
+      throw new Error("第 " + (idx + 1) + " 条生图线路请完整填写 API 地址、Key 和模型名");
+    }
+    try {
+      var parsed = new URL(baseUrl);
+      if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname || parsed.search || parsed.hash || parsed.username || parsed.password) {
+        throw new Error("invalid URL");
+      }
+    } catch (err) {
+      throw new Error("第 " + (idx + 1) + " 条生图线路地址须为 HTTP(S) 地址，不能包含账号、查询参数或片段");
+    }
+    presets.push({
+      id: preset.id || makeImagePresetId(),
+      name: name || model,
+      base_url: baseUrl,
+      api_key: apiKey,
+      model: model
+    });
+  });
+  var activeId = presets.some(function(p) { return p.id === imageGenActivePresetId; })
+    ? imageGenActivePresetId
+    : (presets[0] ? presets[0].id : "");
+  return { presets: presets, activeId: activeId };
+}
+
+async function selectImageGenPreset(presetId) {
+  imageGenActivePresetId = presetId;
+  renderImageGenPresets();
+  var collected;
+  try {
+    collected = collectImageGenPresets();
+  } catch (err) {
+    showToast("已选中该线路，填完所有线路后再保存");
+    return;
+  }
+  var target = collected.presets.find(function(p) { return p.id === presetId; });
+  if (!target) {
+    showToast("已选中该线路，填完地址、Key 和模型名后点保存即可生效");
+    return;
+  }
+  var uiState = currentImagePresetUiState();
+  try {
+    var res = await api("PUT", "/api/settings", {
+      image_gen_provider: "existing",
+      image_gen_api_presets: collected.presets,
+      image_gen_active_preset_id: target.id
+    });
+    $("imageGenProviderInput").value = "existing";
+    updateImageGenProviderUi();
+    imageGenPresets = normalizeImagePresetsForUi(res.image_gen_api_presets || collected.presets, uiState);
+    imageGenActivePresetId = res.image_gen_active_preset_id || target.id;
+    renderImageGenPresets();
+    showToast("✅ 已切换生图线路：" + target.name);
+  } catch (err) {
+    showToast(err.message || "切换生图线路失败");
+  }
+}
+
+async function saveImageGenPresetsNow() {
+  var collected;
+  try {
+    collected = collectImageGenPresets();
+  } catch (err) {
+    showToast(err.message || "生图线路填写不完整");
+    return;
+  }
+  var uiState = currentImagePresetUiState();
+  try {
+    var res = await api("PUT", "/api/settings", {
+      image_gen_provider: "existing",
+      image_gen_api_presets: collected.presets,
+      image_gen_active_preset_id: collected.activeId
+    });
+    $("imageGenProviderInput").value = "existing";
+    updateImageGenProviderUi();
+    imageGenPresets = normalizeImagePresetsForUi(res.image_gen_api_presets || collected.presets, uiState);
+    imageGenActivePresetId = res.image_gen_active_preset_id || collected.activeId;
+    renderImageGenPresets();
+    showToast("✅ 生图线路已保存");
+  } catch (err) {
+    showToast(err.message || "保存生图线路失败");
+  }
+}
+
 function updateImageGenProviderUi() {
   var provider = $("imageGenProviderInput").value;
   $("imageGenApiConfig").hidden = provider !== "existing";
+  $("imageGenGeminiHint").hidden = provider !== "gemini";
   $("imageGenCodexHint").hidden = provider !== "codex";
-  $("imageGenGrokHint").hidden = provider !== "grok";
   $("imageGenFlowConfig").hidden = provider !== "flowai";
+  $("flowaiCustomModelField").hidden = !!$("flowaiModelInput").value;
 }
 
 function updateSentinelRouteUi() {
@@ -1345,12 +1653,28 @@ function updateAsrProviderUi(usePreset) {
   $("embeddingBaseUrlInput").value = s.embedding_base_url || "";
   $("embeddingApiKeyInput").value = s.embedding_api_key || "";
   $("embeddingModelInput").value = s.embedding_model || "";
-  $("imageGenProviderInput").value = ["codex", "flowai", "grok"].includes(s.image_gen_provider) ? s.image_gen_provider : "existing";
-  $("flowaiModelInput").value = s.flowai_image_model || "gpt_image2_5_flare";
+  $("imageGenProviderInput").value = ["codex", "flowai", "gemini"].includes(s.image_gen_provider) ? s.image_gen_provider : "existing";
+  var flowModel = s.flowai_image_model || "gpt_image2_5_flare";
+  var flowSelect = $("flowaiModelInput");
+  flowSelect.value = flowModel;
+  if (flowSelect.selectedIndex === -1) {
+    flowSelect.value = "";
+    $("flowaiCustomModelInput").value = flowModel;
+  }
   updateImageGenProviderUi();
-  $("imageGenBaseUrlInput").value = s.image_gen_base_url || "";
-  $("imageGenApiKeyInput").value = s.image_gen_api_key || "";
-  $("imageGenModelInput").value = s.image_gen_model || "";
+  var rawImagePresets = Array.isArray(s.image_gen_api_presets) ? s.image_gen_api_presets : [];
+  if (!rawImagePresets.length && s.image_gen_base_url && s.image_gen_api_key && s.image_gen_model) {
+    rawImagePresets = [{
+      id: "default",
+      name: s.image_gen_model,
+      base_url: s.image_gen_base_url,
+      api_key: s.image_gen_api_key,
+      model: s.image_gen_model
+    }];
+  }
+  imageGenPresets = normalizeImagePresetsForUi(rawImagePresets);
+  imageGenActivePresetId = s.image_gen_active_preset_id || (imageGenPresets[0] ? imageGenPresets[0].id : "");
+  renderImageGenPresets();
   $("asrProviderInput").value = s.asr_provider === "dashscope" ? "dashscope" : "openai";
   $("asrBaseUrlInput").value = s.asr_base_url || "";
   $("asrApiKeyInput").value = s.asr_api_key || "";
@@ -1379,7 +1703,6 @@ function updateAsrProviderUi(usePreset) {
   customModelRoutes = normalizeRoutesForUi(s.custom_model_routes || []);
   renderCustomRoutes();
   renderModelTransportModes();
-  renderGrokReasoning(s.grok_models || []);
   refreshPhoneScreenStatus();
   refreshFloatingChatStatus();
   refreshMediaCacheStatus();
@@ -1426,25 +1749,19 @@ async function saveSettings() {
       return;
     }
   }
-  var imageConfig = {
-    image_gen_base_url: $("imageGenBaseUrlInput").value.trim(),
-    image_gen_api_key: $("imageGenApiKeyInput").value.trim(),
-    image_gen_model: $("imageGenModelInput").value.trim()
-  };
-  var imageValues = Object.values(imageConfig);
   var imageGenProvider = $("imageGenProviderInput").value;
-  if (imageGenProvider === "existing" && imageValues.some(Boolean) && !imageValues.every(Boolean)) {
-    showToast("请完整填写生图 API 地址、Key 和模型名，或全部清空以使用 Gemini");
+  var flowModel = $("flowaiModelInput").value || $("flowaiCustomModelInput").value.trim();
+  if (imageGenProvider === "flowai" && !flowModel) {
+    showToast("请填写 Flow AI 生图模型 ID");
+    $("flowaiCustomModelInput").focus();
     return;
   }
-  if (imageGenProvider === "existing" && imageConfig.image_gen_base_url) {
-    try {
-      var imageUrl = new URL(imageConfig.image_gen_base_url);
-      if (!["http:", "https:"].includes(imageUrl.protocol) || !imageUrl.hostname || imageUrl.search || imageUrl.hash || imageUrl.username || imageUrl.password) throw new Error("invalid URL");
-    } catch (err) {
-      showToast("生图 API 地址须为 HTTP(S) 地址，不能包含账号、查询参数或片段");
-      return;
-    }
+  var collectedImagePresets;
+  try {
+    collectedImagePresets = collectImageGenPresets();
+  } catch (err) {
+    showToast(err.message || "自定义生图线路填写不完整");
+    return;
   }
   var customRoutes = [];
   try {
@@ -1454,7 +1771,8 @@ async function saveSettings() {
     return;
   }
   var collapsedState = currentRouteCollapsedState();
-  await api("PUT", "/api/settings", {
+  var imageUiState = currentImagePresetUiState();
+  var saveRes = await api("PUT", "/api/settings", {
     ...asrConfig,
     gemini_key: $("geminiKeyInput").value.trim(),
     gemini_free_key: $("geminiFreeKeyInput").value.trim(),
@@ -1466,8 +1784,9 @@ async function saveSettings() {
     embedding_api_key: $("embeddingApiKeyInput").value.trim(),
     embedding_model: $("embeddingModelInput").value.trim(),
     image_gen_provider: imageGenProvider,
-    ...(imageGenProvider === "existing" ? imageConfig : {}),
-    ...(imageGenProvider === "flowai" ? {flowai_image_model: $("flowaiModelInput").value} : {}),
+    image_gen_api_presets: collectedImagePresets.presets,
+    image_gen_active_preset_id: collectedImagePresets.activeId,
+    ...(imageGenProvider === "flowai" ? {flowai_image_model: flowModel} : {}),
     siliconflow_key: $("sfKeyInput").value.trim(),
     minimax_tts_key: $("minimaxTtsKeyInput").value.trim(),
     ...elevenSettings(),
@@ -1482,9 +1801,14 @@ async function saveSettings() {
     luckin_default_latitude: $("luckinLatitudeInput").value.trim(),
     luckin_default_shop_keyword: $("luckinShopKeywordInput").value.trim(),
     custom_model_routes: customRoutes,
-    model_transport_modes: collectModelTransportModes(),
-    grok_reasoning_efforts: collectGrokReasoningEfforts()
+    model_transport_modes: collectModelTransportModes()
   });
+  imageGenPresets = normalizeImagePresetsForUi(
+    saveRes.image_gen_api_presets || collectedImagePresets.presets,
+    imageUiState
+  );
+  imageGenActivePresetId = saveRes.image_gen_active_preset_id || collectedImagePresets.activeId;
+  renderImageGenPresets();
   customModelRoutes = normalizeRoutesForUi(customRoutes, collapsedState);
   renderCustomRoutes();
   showToast("✅ 已保存，模型列表刷新后可选择新模型");
@@ -1575,7 +1899,8 @@ function refreshMediaCacheStatus() {
     var info = JSON.parse(bridge.getInfo());
     var usedMb = (Number(info.bytes || 0) / 1024 / 1024).toFixed(1);
     $("mediaCacheStatus").textContent = "已使用 " + usedMb + " MB，共 " + Number(info.files || 0) + " 个文件";
-    $("mediaCacheLimitInput").value = String(info.limitMb || 1024);
+    $("mediaCacheLimitInput").value = String(info.limitMb || 512);
+    if ($("mediaCacheMaxAgeInput")) $("mediaCacheMaxAgeInput").value = String(info.maxAgeDays || 14);
   } catch (e) {
     $("mediaCacheStatus").textContent = "暂时无法读取缓存占用";
   }
@@ -1584,8 +1909,11 @@ function refreshMediaCacheStatus() {
 function saveMediaCacheLimit() {
   var bridge = getMediaCacheBridge();
   if (!bridge || !bridge.setLimitMb) return;
-  bridge.setLimitMb(Number($("mediaCacheLimitInput").value || 1024));
-  showToast("缓存上限已更新");
+  bridge.setLimitMb(Number($("mediaCacheLimitInput").value || 512));
+  if (bridge.setMaxAgeDays && $("mediaCacheMaxAgeInput")) {
+    bridge.setMaxAgeDays(Number($("mediaCacheMaxAgeInput").value || 14));
+  }
+  showToast("缓存策略已更新");
   setTimeout(refreshMediaCacheStatus, 300);
 }
 

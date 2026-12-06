@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#11110f">
   <title>小家的游戏桌</title>
-  <link rel="stylesheet" href="/static/table-games.css?v=20261021-chat-target">
+  <link rel="stylesheet" href="/static/table-games.css?v=20261204-seeky">
 </head>
 <body data-theme="dark" data-page="table-games">
 <main class="table-room">
@@ -15,7 +15,8 @@
   </header>
   <dialog id="setup" class="table-dialog setup">
     <button id="settingsClose" class="dialog-close" aria-label="关闭设置">×</button><h2>设置</h2>
-    <div class="setup-fields"><label>和谁一起玩<select id="opponent"><option value="both">三个人一起</option><option value="aion">与第一位伴侣双人玩</option><option value="connor">与第二位伴侣双人玩</option></select></label>
+    <div class="setup-fields"><label>和谁一起玩<select id="opponent"><option value="both">两位伴侣一起</option><option value="aion">和第一位伴侣双人玩</option><option value="connor">和第二位伴侣双人玩</option><option value="seeky">只和 Seeky 玩</option></select></label>
+      <label id="seekySetting" class="seeky-toggle"><input id="includeSeeky" type="checkbox"><span id="seekyLabel">拉上 Seeky 一起玩（无记忆纯人设）</span></label>
       <label id="wildSetting">骰子规则<select id="wild"><option value="yes">1 点百搭 · 叫 1 后失效</option><option value="no">不百搭 · 只数实际点数</option></select></label>
       <label><span id="stakeLabel">本局约定金额（元）</span><input id="stake" type="number" inputmode="decimal" min="0" max="1000000" step="0.01" value="10"></label>
       <button id="newGame" class="primary">入座开局</button></div>
@@ -66,6 +67,7 @@
 <script src="/static/theme.js?v=theme-20260606"></script>
 <script src="/static/table-voice.js?v=20261019"></script>
 <script src="/static/table-atmosphere.js?v=20261020-scene"></script>
-<script src="/static/table-companion.js?v=20261021-session"></script>
-<script src="/static/table-games.js?v=20261030-three-hands"></script>
+<script src="/static/seeky-sound.js?v=20261204-seeky"></script>
+<script src="/static/table-companion.js?v=20261204-seeky"></script>
+<script src="/static/table-games.js?v=20261204-seeky"></script>
 </body></html>

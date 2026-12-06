@@ -97,6 +97,7 @@ window.ImageAnchors = (() => {
             card.dataset.image = saved.image || '';
           }
           node.close();
+          window.dispatchEvent(new CustomEvent('aion-image-anchors-updated'));
           window.showToast?.('人物锚点已保存，聊天与小剧场共用');
         } catch (error) {
           status.textContent = error.message || '保存失败，请重试；已填写的内容仍保留';

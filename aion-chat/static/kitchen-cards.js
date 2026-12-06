@@ -5,8 +5,19 @@
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
   async function request(path, options = {}) {
-    const response = await fetch('/api/kitchen' + path, {cache:'no-store', ...options,
-      headers: {'Content-Type':'application/json', ...options.headers}});
+    const controller = new AbortController();
+    const timeoutMs = Number(options.timeoutMs || 15000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response;
+    try {
+      response = await fetch('/api/kitchen' + path, {cache:'no-store', signal: controller.signal, ...options,
+        headers: {'Content-Type':'application/json', ...options.headers}});
+    } catch (error) {
+      clearTimeout(timer);
+      if (error?.name === 'AbortError') throw new Error('网络响应超时，请稍后重试');
+      throw error;
+    }
+    clearTimeout(timer);
     const data = await response.json().catch(() => ({}));
     if (!response.ok) { const error = new Error(data.detail || '暂时没有连接上小厨房'); error.status = response.status; throw error; }
     return data;
@@ -200,9 +211,16 @@
           expected_selection_at:slots[choice]?.confirmed_at || 0,
         })});
       }
-      await refresh(); window.dispatchEvent(new CustomEvent('kitchen:changed'));
+      if (document.body.classList.contains('kh-page')) {
+        window.dispatchEvent(new CustomEvent('kitchen:changed'));
+      } else {
+        await refresh(); window.dispatchEvent(new CustomEvent('kitchen:changed'));
+      }
     } catch (error) {
-      if (error.status===409) { await refresh(); window.dispatchEvent(new CustomEvent('kitchen:changed')); }
+      if (error.status===409) {
+        if (document.body.classList.contains('kh-page')) window.dispatchEvent(new CustomEvent('kitchen:changed'));
+        else { await refresh(); window.dispatchEvent(new CustomEvent('kitchen:changed')); }
+      }
       const status = card.querySelector('.kc-action-status'); if (status) status.textContent=error.message;
     }
     finally { busy.delete(key); card.querySelectorAll('button').forEach(b => { b.disabled = false; }); }
@@ -217,7 +235,11 @@
     new MutationObserver(schedule).observe(document.body, {childList:true,subtree:true});
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, {once:true}); else boot();
-  window.addEventListener('kitchen:changed', refresh);
-  window.addEventListener('pageshow', refresh);
+  window.addEventListener('kitchen:changed', () => {
+    if (!document.body.classList.contains('kh-page')) refresh();
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) refresh();
+  });
   window.KitchenCards = {render, hydrate, menuHTML, refresh, refreshBadge, request, esc, contentParts, lookupHTML};
 })();

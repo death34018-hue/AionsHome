@@ -10,7 +10,7 @@ from datetime import datetime
 
 import aiosqlite
 
-from config import DB_PATH, DEFAULT_MODEL, load_worldbook, SETTINGS, resolve_model_transport_mode
+from config import DB_PATH, DEFAULT_MODEL, MODELS, load_worldbook, SETTINGS, resolve_model_transport_mode
 from database import get_db
 from active_window_state import last_user_private_conversation
 from ws import manager
@@ -419,6 +419,7 @@ class ScheduleManager:
         music_atts: list,
         reasoning_content: str = "",
         system_atts: list | None = None,
+        model_key: str = "",
     ):
         """将系统消息和 AI 回复保存到 Aion 私聊"""
         system_atts = list(system_atts or [])
@@ -460,15 +461,22 @@ class ScheduleManager:
         music_atts = await with_band_vibration_attachment(ai_msg_id, music_atts)
         att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
         async with get_db() as db:
-            await db.execute(
-                "INSERT INTO messages (id, conv_id, role, content, created_at, attachments, reasoning_content) VALUES (?,?,?,?,?,?,?)",
-                (ai_msg_id, conv_id, "assistant", ai_text, now2, att_json, reasoning_content),
+            from chatroom import insert_private_assistant_message
+            await insert_private_assistant_message(
+                db,
+                msg_id=ai_msg_id,
+                conv_id=conv_id,
+                content=ai_text,
+                created_at=now2,
+                attachments_json=att_json,
+                reasoning_content=reasoning_content,
+                model_key=model_key,
             )
             await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now2, conv_id))
             await db.commit()
         ai_msg = {"id": ai_msg_id, "conv_id": conv_id, "role": "assistant",
                   "content": ai_text, "created_at": now2, "attachments": music_atts,
-                  "reasoning_content": reasoning_content}
+                  "reasoning_content": reasoning_content, "model_key": model_key or ""}
         await manager.broadcast({"type": "msg_created", "data": ai_msg}, expressive_autoplay=True)
 
         from routes.files import export_conversation
@@ -485,6 +493,7 @@ class ScheduleManager:
         music_atts: list,
         reasoning_content: str = "",
         system_atts: list | None = None,
+        model_key: str = "",
     ):
         """将系统消息和 AI 回复保存到聊天室（群聊/Connor 私聊）"""
         system_atts = list(system_atts or [])
@@ -526,15 +535,23 @@ class ScheduleManager:
         music_atts = await with_band_vibration_attachment(ai_msg_id, music_atts)
         att_json = json.dumps(music_atts, ensure_ascii=False) if music_atts else "[]"
         async with get_db() as db:
-            await db.execute(
-                "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments, reasoning_content) VALUES (?,?,?,?,?,?,?)",
-                (ai_msg_id, room_id, sender, ai_text, now2, att_json, reasoning_content),
-            )
+            col_cur = await db.execute("PRAGMA table_info(chatroom_messages)")
+            cols = {r[1] for r in await col_cur.fetchall()}
+            if ("model_key" in cols) or (not cols and model_key):
+                await db.execute(
+                    "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments, reasoning_content, model_key) VALUES (?,?,?,?,?,?,?,?)",
+                    (ai_msg_id, room_id, sender, ai_text, now2, att_json, reasoning_content, model_key or ""),
+                )
+            else:
+                await db.execute(
+                    "INSERT INTO chatroom_messages (id, room_id, sender, content, created_at, attachments, reasoning_content) VALUES (?,?,?,?,?,?,?)",
+                    (ai_msg_id, room_id, sender, ai_text, now2, att_json, reasoning_content),
+                )
             await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (now2, room_id))
             await db.commit()
         ai_msg = {"id": ai_msg_id, "room_id": room_id, "sender": sender,
                   "content": ai_text, "created_at": now2, "attachments": music_atts,
-                  "reasoning_content": reasoning_content}
+                  "reasoning_content": reasoning_content, "model_key": model_key or ""}
         await manager.broadcast({"type": "chatroom_msg_created", "data": ai_msg}, expressive_autoplay=True)
 
     # ── 触发闹铃 ─────────────────────────────────
@@ -753,11 +770,15 @@ class ScheduleManager:
         has_error = False
         error_text = None
 
+        need_vision = bool(checkpoint_phone_attachment)
         # Connor 来源时根据配置的模型调用
         if origin == "connor":
-            _resolve_connor_model, _stream_connor_model, _lcc_cr = _load_connor_stream_runtime()
+            from chatroom import pick_random_model_from_pool
 
-            _connor_model = _resolve_connor_model(_lcc_cr().get("connor_model"))
+            _resolve_connor_model, _stream_connor_model, _lcc_cr = _load_connor_stream_runtime()
+            _cfg_cr = _lcc_cr()
+            _picked = pick_random_model_from_pool("connor", _cfg_cr, available_models=MODELS, require_vision=need_vision)
+            _connor_model = _resolve_connor_model(_picked or _cfg_cr.get("connor_model"))
             debug_model_key = _connor_model
 
             alarm_tts = None
@@ -776,6 +797,10 @@ class ScheduleManager:
                         continue
                     yield chunk
         else:
+            from chatroom import resolve_aion_model_with_pool
+
+            model_key, _ = resolve_aion_model_with_pool(model_key, allow_random=True, require_vision=need_vision)
+            debug_model_key = model_key
             # Aion 来源用常规 stream_ai
             alarm_tts = None
             tts_voice = _tts_voice_for_target(is_chatroom, "aion")
@@ -873,9 +898,9 @@ class ScheduleManager:
             if is_app_checkpoint else f"⏰ 日程闹铃触发：{content}"
         )
         if is_chatroom:
-            await self._save_to_chatroom(target["room_id"], sender, sys_content, full_text, ai_msg_id, att_json, music_atts, reasoning_content)
+            await self._save_to_chatroom(target["room_id"], sender, sys_content, full_text, ai_msg_id, att_json, music_atts, reasoning_content, model_key=debug_model_key)
         else:
-            await self._save_to_private(conv_id, sys_content, full_text, ai_msg_id, att_json, music_atts, reasoning_content)
+            await self._save_to_private(conv_id, sys_content, full_text, ai_msg_id, att_json, music_atts, reasoning_content, model_key=debug_model_key)
         await _broadcast_trigger_debug(
             msg_id=ai_msg_id,
             model_key=debug_model_key,
@@ -1114,11 +1139,15 @@ class ScheduleManager:
         has_error = False
         error_text = None
 
+        need_vision = bool(fname)
         # Connor 来源时根据配置的模型调用
         if origin == "connor":
-            _resolve_connor_model, _stream_connor_model, _lcc_cr = _load_connor_stream_runtime()
+            from chatroom import pick_random_model_from_pool
 
-            _connor_model = _resolve_connor_model(_lcc_cr().get("connor_model"))
+            _resolve_connor_model, _stream_connor_model, _lcc_cr = _load_connor_stream_runtime()
+            _cfg_cr = _lcc_cr()
+            _picked = pick_random_model_from_pool("connor", _cfg_cr, available_models=MODELS, require_vision=need_vision)
+            _connor_model = _resolve_connor_model(_picked or _cfg_cr.get("connor_model"))
             debug_model_key = _connor_model
 
             monitor_tts = None
@@ -1137,6 +1166,10 @@ class ScheduleManager:
                         continue
                     yield chunk
         else:
+            from chatroom import resolve_aion_model_with_pool
+
+            model_key, _ = resolve_aion_model_with_pool(model_key, allow_random=True, require_vision=need_vision)
+            debug_model_key = model_key
             monitor_tts = None
             tts_voice = _tts_voice_for_target(is_chatroom, "aion")
             if tts_voice:
@@ -1249,6 +1282,7 @@ class ScheduleManager:
                 music_atts,
                 reasoning_content,
                 system_atts=system_atts,
+                model_key=debug_model_key,
             )
         else:
             await self._save_to_private(
@@ -1260,6 +1294,7 @@ class ScheduleManager:
                 music_atts,
                 reasoning_content,
                 system_atts=system_atts,
+                model_key=debug_model_key,
             )
         await _broadcast_trigger_debug(
             msg_id=ai_msg_id,

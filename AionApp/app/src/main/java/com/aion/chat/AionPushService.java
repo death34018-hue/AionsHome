@@ -200,6 +200,7 @@ public class AionPushService extends Service {
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
     private volatile Network pushDefaultNetwork;
+    private volatile AutoRoutePolicy.TransportKind lastTransportKind = AutoRoutePolicy.TransportKind.NONE;
 
     // ── ESP32-CAM 桥接 ──
     private volatile boolean esp32BridgeActive = false;
@@ -684,6 +685,13 @@ public class AionPushService extends Service {
                 synchronized (AionPushService.this) {
                     if (network.equals(pushDefaultNetwork)) return;
                     pushDefaultNetwork = network;
+                    NetworkCapabilities caps = connectivityManager != null
+                            ? connectivityManager.getNetworkCapabilities(network) : null;
+                    lastTransportKind = AutoRouteManager.classifyCapabilities(caps);
+                    if (AutoRouteManager.isAutoRouteEnabled(AionPushService.this)) {
+                        resolveAutoRouteForPush(false, true);
+                        return;
+                    }
                     if (shouldRun) {
                         boolean needsLogin = cloudflareAuthRequired;
                         resetWebSocketForEndpointChange();
@@ -693,10 +701,23 @@ public class AionPushService extends Service {
                 }
             }
             @Override
+            public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                if (!AutoRouteManager.isAutoRouteEnabled(AionPushService.this)) return;
+                AutoRoutePolicy.TransportKind nextKind = AutoRouteManager.classifyCapabilities(caps);
+                synchronized (AionPushService.this) {
+                    if (!network.equals(pushDefaultNetwork)) return;
+                    if (nextKind == lastTransportKind) return;
+                    lastTransportKind = nextKind;
+                    Log.i(TAG, "★ Transport changed -> " + nextKind);
+                }
+                resolveAutoRouteForPush(false, true);
+            }
+            @Override
             public void onLost(Network network) {
                 synchronized (AionPushService.this) {
                     if (!network.equals(pushDefaultNetwork)) return;
                     pushDefaultNetwork = null;
+                    lastTransportKind = AutoRoutePolicy.TransportKind.NONE;
                     Log.w(TAG, "★ Default network lost");
                     boolean needsLogin = cloudflareAuthRequired;
                     resetWebSocketForEndpointChange();
@@ -3892,6 +3913,45 @@ public class AionPushService extends Service {
         return serverUrl.replace("ws://", "http://")
                 .replace("wss://", "https://")
                 .replace("/ws", "");
+    }
+
+    private String getCurrentPageUrlForAutoRoute() {
+        String base = getHttpBase();
+        if (base != null && !base.isEmpty()) return base + "/chat";
+        return getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(PushServiceStartPolicy.PREF_LAST_ACTIVE_URL, DEFAULT_PAGE_URL);
+    }
+
+    private void resolveAutoRouteForPush(boolean forceProbe, boolean networkHandoff) {
+        if (!AutoRouteManager.isAutoRouteEnabled(this)) return;
+        AutoRouteManager.shared().resolveAsync(this, getCurrentPageUrlForAutoRoute(), forceProbe,
+                (resolvedUrl, urgent) -> applyAutoRouteEndpoint(resolvedUrl, urgent, networkHandoff));
+    }
+
+    private void applyAutoRouteEndpoint(String resolvedPageUrl, boolean urgent, boolean networkHandoff) {
+        if (resolvedPageUrl == null || resolvedPageUrl.trim().isEmpty()) return;
+        String nextWs = ConnectionEndpoint.toWebSocketUrl(resolvedPageUrl);
+        synchronized (this) {
+            boolean endpointChanged = nextWs != null && !nextWs.equals(serverUrl);
+            if (endpointChanged) {
+                Log.i(TAG, "★ Auto-route switch WS -> " + nextWs);
+                resetWebSocketForEndpointChange();
+                serverUrl = nextWs;
+                getSharedPreferences(PREFS, MODE_PRIVATE)
+                        .edit()
+                        .putString(PushServiceStartPolicy.PREF_LAST_ACTIVE_URL, resolvedPageUrl)
+                        .apply();
+                if (shouldRun) socketReconnect.soon();
+            } else if (networkHandoff && shouldRun) {
+                boolean needsLogin = cloudflareAuthRequired;
+                resetWebSocketForEndpointChange();
+                cloudflareAuthRequired = needsLogin;
+                socketReconnect.soon();
+            } else if (shouldRun && !wsConnected.get() && !wsConnecting.get()) {
+                socketReconnect.soon();
+            }
+        }
+        WebViewActivity.onAutoRouteResolved(resolvedPageUrl, urgent);
     }
 
     private void uploadPhoneScreenBase64(String b64, String reason) {

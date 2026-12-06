@@ -17,6 +17,7 @@ _COMMAND_START = re.compile(r"\[伙伴私聊\s*([：:])?")
 _tasks = {}
 _turn_lock = asyncio.Lock()
 log = logging.getLogger(__name__)
+_LAST_PEER_DM_MODEL: contextvars.ContextVar[str] = contextvars.ContextVar("_LAST_PEER_DM_MODEL", default="")
 
 
 def extract_peer_dm(text: str, *, strip: bool = True) -> tuple[str, str]:
@@ -51,12 +52,20 @@ async def init_storage(db):
     )
 
 
-async def _insert_message(db, exchange, position, actor, body):
+async def _insert_message(db, exchange, position, actor, body, *, model_key: str = ""):
     now = time.time()
-    await db.execute(
-        "INSERT INTO chatroom_messages (id,room_id,sender,content,created_at) VALUES (?,?,?,?,?)",
-        (f"peer_{exchange}_{position:02d}", ROOM_ID, actor, body, now),
-    )
+    col_cur = await db.execute("PRAGMA table_info(chatroom_messages)")
+    cols = {r[1] for r in await col_cur.fetchall()}
+    if "model_key" in cols:
+        await db.execute(
+            "INSERT INTO chatroom_messages (id,room_id,sender,content,model_key,created_at) VALUES (?,?,?,?,?,?)",
+            (f"peer_{exchange}_{position:02d}", ROOM_ID, actor, body, model_key or "", now),
+        )
+    else:
+        await db.execute(
+            "INSERT INTO chatroom_messages (id,room_id,sender,content,created_at) VALUES (?,?,?,?,?)",
+            (f"peer_{exchange}_{position:02d}", ROOM_ID, actor, body, now),
+        )
     await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (now, ROOM_ID))
 
 
@@ -77,7 +86,7 @@ async def _next_reply(actor, transcript):
     from chatroom import get_chatroom_names, recall_chatroom_memories, recall_main_chat_memories
     from ai_providers import stream_ai
     from context_builder import fetch_merged_timeline, render_merged_timeline
-    from routes.chatroom import _resolve_aion_model, _stream_connor_model
+    from routes.chatroom import _resolve_aion_chat_model, _resolve_connor_chat_model, _stream_connor_model
 
     user_name, ai_name, companion_name = get_chatroom_names()
     names = {"aion": ai_name, "connor": companion_name}
@@ -101,8 +110,14 @@ async def _next_reply(actor, transcript):
         + ("这是最后一个发言位置，请收尾。" if len(transcript) == MAX_MESSAGES - 1 else "")
     )})
     meta = {"_room_log": {"room_id": ROOM_ID, "actor": actor}}
-    source = (_stream_connor_model(messages, meta=meta) if actor == "connor"
-              else stream_ai(messages, _resolve_aion_model(), meta))
+    if actor == "connor":
+        model_key, _ = _resolve_connor_chat_model(allow_random=True)
+        _LAST_PEER_DM_MODEL.set(model_key)
+        source = _stream_connor_model(messages, model_key, meta=meta)
+    else:
+        model_key, _ = _resolve_aion_chat_model(allow_random=True)
+        _LAST_PEER_DM_MODEL.set(model_key)
+        source = stream_ai(messages, model_key, meta)
     result = extract_json_object(await _collect(source)) or {}
     body = result.get("message")
     if not isinstance(body, str):
@@ -129,11 +144,15 @@ async def _continue(exchange):
                 body, end = opener, False
             else:
                 try:
+                    _LAST_PEER_DM_MODEL.set("")
                     async with asyncio.timeout(900):
                         body, end = await _next_reply(actor, transcript)
                 except Exception as exc:
                     log.warning("Peer conversation stopped after model failure (%s)", type(exc).__name__)
                     body, end = "", True
+                used_model = _LAST_PEER_DM_MODEL.get() if body else ""
+            if count == 0:
+                used_model = ""
             position = count + bool(body)
             next_actor = None if end or not body or position >= MAX_MESSAGES else _other(actor)
             async with get_db() as db:
@@ -145,7 +164,7 @@ async def _continue(exchange):
                 if not updated.rowcount:
                     return
                 if body:
-                    await _insert_message(db, exchange, position, actor, body)
+                    await _insert_message(db, exchange, position, actor, body, model_key=used_model)
                 await db.commit()
             if body:
                 await _notify()

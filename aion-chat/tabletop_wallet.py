@@ -50,8 +50,8 @@ def _write(db, state):
 
 
 def _entry(db, state, actor, amount, event):
-    if actor == 'user':
-        return  # The user's bankroll is a table limit, not a new persistent wallet.
+    if actor not in TYPES:
+        return  # User and Seeky use table-only stakes without persistent wallet entries.
     db.execute('INSERT OR IGNORE INTO bookkeeping (id,record_type,amount,description,created_at) VALUES (?,?,?,?,?)',
                (f"table_{state['id']}_{actor}_{event}", TYPES[actor][1], amount / 100,
                 f"{tabletop.KINDS[state['kind']]} · {event} · 桌号 {state['id'][:8]}", time.time()))
@@ -67,10 +67,10 @@ def open_table(path, kind, players, wild, amount):
         user_limit = max(available.values())
         if amount and kind == 'texas-holdem' and amount > user_limit:
             raise ValueError(f'你的开桌额度不能超过两位伴侣中较高的钱包余额：¥{user_limit / 100:.2f}')
-        initial = {p: (amount * 3 if kind == 'liars-dice' else amount if p == 'user' else min(amount, available[p]))
+        initial = {p: (amount * 3 if kind == 'liars-dice' else amount if p not in TYPES else min(amount, available[p]))
                    for p in players}
         if amount:
-            if kind == 'liars-dice' and any(available[p] < amount * 3 for p in players if p != 'user'):
+            if kind == 'liars-dice' and any(available[p] < amount * 3 for p in players if p in TYPES):
                 raise ValueError('开局需暂存 3 轮约定金额，有伴侣余额不足，请调低每轮金额')
             if kind == 'texas-holdem' and any(n < 1000 for n in initial.values()):
                 raise ValueError('每位玩家至少需要 ¥10.00 才能入座，请调低金额或补充钱包')

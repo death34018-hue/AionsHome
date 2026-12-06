@@ -438,19 +438,11 @@ def _minutes(milliseconds: float) -> str:
     return f"{max(0.0, milliseconds) / 60_000:.1f} 分钟"
 
 
-def build_app_supervision_ability_text(
-    cache: AppSupervisionStateCache | None = None,
-    *,
-    now: float | None = None,
-) -> str:
+def build_app_supervision_rules_text() -> str:
     if not is_capability_enabled("app_supervision"):
         return ""
 
-    selected_cache = cache or state_cache
-    snapshot, received_at = selected_cache.read()
-    current_time = float(time.time() if now is None else now)
-    age_seconds = max(0, int(current_time - received_at)) if received_at else 0
-    lines = [
+    return "\n".join([
         "[APP_LOCK:groupId|分钟|锁屏提示] — 锁定应用组。",
         "[APP_TEMP_UNLOCK:groupId|分钟|解锁说明] — 暂时解锁应用组。",
         "[APP_UNLOCK:groupId] — 解除应用组锁定。",
@@ -464,16 +456,28 @@ def build_app_supervision_ability_text(
         "一句话请直接写你想对用户说的话，不要留空。每条消息最多执行一条监管指令。",
         "LOOK_AT_ME 从手机执行时开始计时，期间不能切换到其他普通应用；本应用内所有功能照常使用，"
         "来电、通话和紧急呼叫仍保留。确认按钮只关闭弹框，不解除专注；到时自动结束。",
-    ]
+    ])
+
+
+def build_app_supervision_status_text(
+    cache: AppSupervisionStateCache | None = None,
+    *,
+    now: float | None = None,
+) -> str:
+    if not is_capability_enabled("app_supervision"):
+        return ""
+
+    selected_cache = cache or state_cache
+    snapshot, received_at = selected_cache.read()
+    current_time = float(time.time() if now is None else now)
 
     groups = [item for item in snapshot.get("groups", []) if isinstance(item, dict)]
     device = snapshot.get("deviceLock")
     device = device if isinstance(device, dict) else None
     if not groups and not device:
-        lines.append("当前还没有手机上报的应用监管状态。")
-        return "\n".join(lines)
+        return "【应用监管状态】\n当前还没有手机上报的应用监管状态。"
 
-    lines.append(f"当前缓存状态（快照于 {age_seconds} 秒前收到）：")
+    lines = ["【应用监管状态】"]
     if device:
         state = str(device.get("effectiveState") or "NORMAL")
         if state == "LOCKED":
@@ -510,6 +514,18 @@ def build_app_supervision_ability_text(
         foreground = "，当前前台打开" if foreground_open else ""
         lines.append(f"- {group_id} → {display_name}：本轮 {usage}，状态 {state}{foreground}")
     return "\n".join(lines)
+
+
+def build_app_supervision_ability_text(
+    cache: AppSupervisionStateCache | None = None,
+    *,
+    now: float | None = None,
+) -> str:
+    rules = build_app_supervision_rules_text()
+    if not rules:
+        return ""
+    status = build_app_supervision_status_text(cache, now=now)
+    return f"{rules}\n{status}" if status else rules
 
 
 def inject_app_supervision_context(messages: list[dict]) -> list[dict]:

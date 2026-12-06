@@ -15,10 +15,12 @@ import tabletop_wallet as wallet
 from tabletop_reports import result_card, last_active_group
 from billiards.reports import save_chat_card
 from config import DATA_DIR, DEFAULT_MODEL, DB_PATH
+from game_seeky import build_seeky_game_messages, collect_seeky_text, get_cached_seeky_name, load_seeky_profile
 from routes import doudizhu as companion
 from billiards.companionship import spoken_text, table_context_text
 
 router = APIRouter(prefix='/api/table-games', tags=['table-games'])
+AI_PLAYERS = ('aion', 'connor', 'seeky')
 _locks = {kind: asyncio.Lock() for kind in tabletop.KINDS}
 _thinking = {}
 _chatting = {}
@@ -26,7 +28,8 @@ _report_lock = asyncio.Lock()
 
 
 class NewTable(BaseModel):
-    opponent: Literal['both', 'aion', 'connor'] = 'both'
+    opponent: Literal['both', 'aion', 'connor', 'seeky', 'all'] = 'both'
+    include_seeky: bool = False
     wild: bool = True
     stake: Decimal | None = Field(default=None, ge=0, le=1000000, decimal_places=2)
 
@@ -45,7 +48,27 @@ class ChatMessage(BaseModel):
     game_id: str
     message_id: str = Field(min_length=1, max_length=100)
     text: str = Field(min_length=1, max_length=2000)
-    target: Literal['', 'aion', 'connor'] = ''
+    target: Literal['', 'aion', 'connor', 'seeky'] = ''
+
+
+def _resolve_players(body: NewTable) -> list[str]:
+    if body.opponent == 'all':
+        return ['user', 'aion', 'connor', 'seeky']
+    if body.opponent == 'seeky':
+        return ['user', 'seeky']
+    players = ['user', 'aion', 'connor'] if body.opponent == 'both' else ['user', body.opponent]
+    if body.include_seeky:
+        players.append('seeky')
+    return players
+
+
+def _sync_names():
+    return {**companion._player_names(), 'seeky': get_cached_seeky_name()}
+
+
+async def _player_names():
+    profile = await load_seeky_profile()
+    return {**companion._player_names(), 'seeky': profile['name']}
 
 
 def _check_kind(kind):
@@ -72,14 +95,14 @@ def _save(state):
     wallet.save(DB_PATH, state)
 
 
-def _response(state):
-    names = companion._player_names()
+def _response(state, names=None):
+    names = names or _sync_names()
     visible = tabletop.view(state) if state else None
     if visible:
         visible['busy'] = _thinking.get(state['kind']) == (state['id'], state['revision'])
         visible['chat_busy'] = _chatting.get(state['kind'], (None,))[0] == state['id']
         for p, seat in visible['seats'].items():
-            seat['name'] = names[p]
+            seat['name'] = names.get(p, p)
     return {'ok': True, 'state': visible, 'names': names, 'wallets': wallet.balances(DB_PATH)}
 
 
@@ -115,7 +138,7 @@ async def _closing_report(state):
         target = None
     state['reported_table'] = True
     return dict(id=f"table_result_{state['id']}_final", scope='table', target=target,
-                names=companion._player_names())
+                names=await _player_names())
 
 
 async def _deliver_reports():
@@ -152,12 +175,12 @@ async def _notify_wallets():
         logging.getLogger(__name__).warning('钱包已保存，界面等待刷新', exc_info=True)
 
 
-def _prompt(state, player):
-    names = companion._player_names()
+def _prompt(state, player, names=None):
+    names = names or _sync_names()
     public = tabletop.view(state, player)
     public['messages'] = public['messages'][-24:]
     for p, seat in public['seats'].items():
-        seat['name'] = names[p]
+        seat['name'] = names.get(p, p)
     if state['kind'] == 'liars-dice':
         rules = ('叫数表示全桌至少有 count 个 face 点；数量必须增加，或数量相同而点数增加。'
                  '最多叫到当前全桌骰子数。challenge 表示质疑上一家，不足叫数则上一家输，否则你输。'
@@ -168,7 +191,7 @@ def _prompt(state, player):
         if state.get('dice_mode') == 'three_rounds':
             rules = ('全桌每人5颗骰子，共玩3轮，每轮重新摇5颗，不淘汰。叫数表示全桌至少有count个face点；'
                      '数量增加或数量相同而点数增加，不能超过全桌骰子数。challenge质疑上一家；'
-                     '实际数量够则开骰者输，不够则叫数者输。输家付每轮约定金额给另一方，第三人不输不赢。'
+                     '实际数量够则开骰者输，不够则叫数者输。输家付每轮约定金额给另一方，其余人不输不赢。'
                      'wild_active=true时1点百搭，叫过1本轮失效，下轮恢复。wallet金额均为整数分（100分=1元）。')
         schema = {'action': 'bid 或 challenge', 'count': '叫数时填整数', 'face': '叫数时填 1~6',
                   'speech': '一句符合人设的桌边发言，建议40字以内'}
@@ -177,14 +200,23 @@ def _prompt(state, player):
                  'amount 是本条街加注到的总额，不是额外加多少；只能从 legal.actions 选择动作，'
                  '加注须在 min_raise 与 max_raise 之间。call 自动补足跟注或短码全下；all_in 投入剩余筹码。'
                  '筹码不足完整加注的全下，不会给已经行动者重新加注的权利。服务端自动结算边池及平分。')
-        rules += (f'金额字段及 amount 均以整数分计，100分=1元；盲注{state.get("blind", 100) // 2}/{state.get("blind", 100)}分。wallet.initial是实际带入金额，'
-                  '只能下注桌上剩余金额，不能赊账或从钱包自动追加。用户入桌额度以两位伴侣中较高的钱包为上限。'
-                  if state.get('wallet') else '免费练习，每人500筹码，盲注5/10。')
+        if state.get('wallet'):
+            rules += (f'金额字段及 amount 均以整数分计，100分=1元；盲注{state.get("blind", 100) // 2}/{state.get("blind", 100)}分。wallet.initial是实际带入金额，'
+                      '只能下注桌上剩余金额，不能赊账或从钱包自动追加。用户入桌额度以两位伴侣中较高的钱包为上限。')
+            if 'seeky' in state.get('players', []):
+                rules += f'{names.get("seeky", "Seeky")} 与用户同额入桌，仅在牌桌内结算，不扣真实钱包。'
+        else:
+            rules += '免费练习，每人500筹码，盲注5/10。'
         rules += '每次发底牌算一手，翻牌/转牌/河牌仍属于同一手；最多3手后自动收桌结算。'
         schema = {'action': 'fold / check / call / raise / all_in', 'amount': 'raise 时填整数总额',
                   'speech': '一句符合人设的桌边发言，建议40字以内'}
-    return (f'【{tabletop.KINDS[state["kind"]]}回合】你是{names[player]}（座位 {player}）。'
-            '保持原本人设，接续最近聊天和本桌发言。你自己决定动作与数字，可以诈唬；没有预设策略替你出招。'
+    persona_line = (
+        f'保持你的 {names.get("seeky", "Seeky")} 人设，接续本桌发言。'
+        if player == 'seeky'
+        else '保持原本人设，接续最近聊天和本桌发言。'
+    )
+    return (f'【{tabletop.KINDS[state["kind"]]}回合】你是{names.get(player, player)}（座位 {player}）。'
+            f'{persona_line}你自己决定动作与数字，可以诈唬；没有预设策略替你出招。'
             '你只能知道自己的暗骰/底牌与公开信息。禁止调用工具、读取文件或查找其他玩家的秘密。'
             '只输出一个 JSON 对象，不要 Markdown 或思考过程。speech 是公开发言，不要无意泄露自己的暗牌。\n'
             f'规则：{rules}\nJSON 格式：{json.dumps(schema, ensure_ascii=False)}\n'
@@ -192,6 +224,23 @@ def _prompt(state, player):
 
 
 async def _ask_ai(state, player):
+    if player == 'seeky':
+        profile = await load_seeky_profile()
+        names = {**companion._player_names(), 'seeky': profile['name']}
+        messages = build_seeky_game_messages(profile, _prompt(state, 'seeky', names))
+        for attempt in range(2):
+            raw = await collect_seeky_text(messages, profile['model'])
+            try:
+                decision = companion._extract_json_object(raw)
+                decision['speech'] = spoken_text(str(decision.get('speech') or ''))[:160]
+                tabletop.act(copy.deepcopy(state), 'seeky', decision)
+                return decision
+            except (ValueError, TypeError) as exc:
+                if attempt:
+                    raise ValueError('AI 连续返回了不合法的动作，请重试这一回合') from exc
+                messages += [{'role': 'assistant', 'content': raw[:1500]},
+                             {'role': 'user', 'content': f'动作无效：{exc}。请依据 legal 重新决定，只返回合法 JSON。'}]
+
     room_id, room, history = await companion._latest_group_context()
     builder = companion.build_aion_group_context if player == 'aion' else companion.build_connor_group_context
     messages, _ = await builder(room_id, history, room.get('context_minutes', 30),
@@ -212,17 +261,40 @@ async def _ask_ai(state, player):
 
 
 async def _chat_reply(state, player):
+    if player == 'seeky':
+        profile = await load_seeky_profile()
+        names = {**companion._player_names(), 'seeky': profile['name']}
+        visible = tabletop.view(state, 'seeky')
+        visible['messages'] = visible['messages'][-24:]
+        for p, seat in visible['seats'].items():
+            seat['name'] = names.get(p, p)
+        scene_prompt = (
+            f'【当前场景：小家娱乐室·{tabletop.KINDS[state["kind"]]}桌边聊天】你是{names["seeky"]}。'
+            '用户刚在桌边说话，请保持你的人设，自然回应一到三句，可以聊游戏也可以聊当下的感受。'
+            '这是独立闲聊，不是行动回合；不要替任何人叫数、下注或改变牌局。'
+            '只输出说给在场人听的普通文字，不要 JSON、工具调用、内心旁白、动作或语音标记。'
+            '不知道其他人的暗骰或底牌，不要编造结果或无意泄露自己的暗牌。'
+            '如果牌局包含 wallet，所有金额数字都是整数分（100分=1元），对话里请换算成元。'
+            f'\n真实可见牌局与最近桌边对话：{json.dumps(visible, ensure_ascii=False)}'
+        )
+        messages = build_seeky_game_messages(profile, scene_prompt)
+        raw = await asyncio.wait_for(collect_seeky_text(messages, profile['model']), 150)
+        text = spoken_text(raw).strip()
+        if not text:
+            raise ValueError('没有收到可显示的回复')
+        return text[:2000]
+
     room_id, room, history = await companion._latest_group_context()
     builder = companion.build_aion_group_context if player == 'aion' else companion.build_connor_group_context
     messages, _ = await builder(room_id, history, room.get('context_minutes', 30),
                                 f'{tabletop.KINDS[state["kind"]]}桌边闲聊')
     messages = [{**m, 'content': table_context_text(m['content']) if isinstance(m.get('content'), str)
                  else m.get('content', '')} for m in messages]
-    names = companion._player_names()
+    names = _sync_names()
     visible = tabletop.view(state, player)
     visible['messages'] = visible['messages'][-24:]
     for p, seat in visible['seats'].items():
-        seat['name'] = names[p]
+        seat['name'] = names.get(p, p)
     messages.append({'role': 'user', 'content': (
         f'【当前场景：小家娱乐室·{tabletop.KINDS[state["kind"]]}桌边聊天】你是{names[player]}。'
         '用户刚在桌边说话，请保留人设、关系与最近聊天，自然回应一到三句，可以聊游戏也可以聊日常。'
@@ -253,7 +325,7 @@ async def table_chat(kind: str, body: ChatMessage):
         targets = [p for p in state['players'] if p != 'user']
         if body.target:
             if body.target not in targets:
-                raise HTTPException(400, '这位伴侣不在桌边')
+                raise HTTPException(400, '这位玩家不在桌边')
             targets = [body.target]
         if _chatting.get(kind, (None,))[0] == state['id']:
             raise HTTPException(409, '正在接话，请稍候再发')
@@ -293,22 +365,25 @@ async def table_chat(kind: str, body: ChatMessage):
     finally:
         if _chatting.get(kind) == token:
             _chatting.pop(kind, None)
+    names = await _player_names()
     async with _locks[kind]:
-        return _response(_load(kind))
+        return _response(_load(kind), names)
 
 
 @router.get('/{kind}/state')
 async def get_state(kind: str):
     _check_kind(kind)
     await _deliver_reports()
+    names = await _player_names()
     async with _locks[kind]:
-        return _response(_load(kind))
+        return _response(_load(kind), names)
 
 
 @router.post('/{kind}/new')
 async def new_table(kind: str, body: NewTable):
     _check_kind(kind)
-    players = ['user', 'aion', 'connor'] if body.opponent == 'both' else ['user', body.opponent]
+    players = _resolve_players(body)
+    names = await _player_names()
     async with _locks[kind]:
         try:
             stake = body.stake if body.stake is not None else Decimal('50' if kind == 'liars-dice' else '200')
@@ -319,12 +394,13 @@ async def new_table(kind: str, body: NewTable):
         _save(state)
         if state.get('wallet'):
             await _notify_wallets()
-        return _response(state)
+        return _response(state, names)
 
 
 @router.post('/{kind}/action')
 async def user_action(kind: str, body: Turn):
     _check_kind(kind)
+    names = await _player_names()
     async with _locks[kind]:
         state = _current(kind, body)
         try:
@@ -332,12 +408,13 @@ async def user_action(kind: str, body: Turn):
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         await _commit(state)
-        return _response(state)
+        return _response(state, names)
 
 
 @router.post('/{kind}/next')
 async def next_hand(kind: str, body: Turn):
     _check_kind(kind)
+    names = await _player_names()
     async with _locks[kind]:
         state = _current(kind, body)
         try:
@@ -345,7 +422,7 @@ async def next_hand(kind: str, body: Turn):
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         await _commit(state)
-        return _response(state)
+        return _response(state, names)
 
 
 @router.post('/{kind}/ai-step')
@@ -353,7 +430,7 @@ async def ai_step(kind: str, body: Turn):
     _check_kind(kind)
     async with _locks[kind]:
         state = _current(kind, body)
-        if state['phase'] != 'playing' or state['turn'] not in ('aion', 'connor'):
+        if state['phase'] != 'playing' or state['turn'] not in AI_PLAYERS:
             raise HTTPException(400, '现在不是 AI 回合')
         token = (state['id'], state['revision'])
         if _thinking.get(kind) == token:
@@ -361,11 +438,12 @@ async def ai_step(kind: str, body: Turn):
         _thinking[kind] = token
     try:
         decision = await asyncio.wait_for(_ask_ai(state, state['turn']), timeout=240)
+        names = await _player_names()
         async with _locks[kind]:
             current = _current(kind, body)
             tabletop.act(current, current['turn'], decision)
             await _commit(current)
-            return _response(current)
+            return _response(current, names)
     except HTTPException:
         raise
     except asyncio.TimeoutError as exc:
@@ -381,6 +459,7 @@ async def ai_step(kind: str, body: Turn):
 @router.post('/{kind}/cashout')
 async def cashout(kind: str, body: Turn):
     _check_kind(kind)
+    names = await _player_names()
     async with _locks[kind]:
         state = _current(kind, body)
         try:
@@ -393,4 +472,4 @@ async def cashout(kind: str, body: Turn):
             await _deliver_reports()
         if state.get('wallet'):
             await _notify_wallets()
-        return _response(state)
+        return _response(state, names)

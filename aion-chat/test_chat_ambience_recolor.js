@@ -10,6 +10,8 @@ function createMockEnv({ stored = null, theme = 'dark', desktop = true } = {}) {
   if (stored !== null) storage.set('aion_chat_ambience', stored);
 
   const mutationCallbacks = [];
+  const docListeners = new Map();
+  const winListeners = new Map();
   const timers = [];
   const rafQueue = [];
   const imageLoads = [];
@@ -120,7 +122,10 @@ function createMockEnv({ stored = null, theme = 'dark', desktop = true } = {}) {
       getElementById: () => null,
       querySelector: sel => (sel === '.chat-area' ? area : null),
       querySelectorAll: () => [],
-      addEventListener() {}
+      addEventListener(type, cb) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(cb);
+      }
     },
     matchMedia: () => ({
       matches: desktop,
@@ -159,7 +164,10 @@ function createMockEnv({ stored = null, theme = 'dark', desktop = true } = {}) {
     clearTimeout(id) {
       activeTimers.delete(id);
     },
-    addEventListener() {}
+    addEventListener(type, cb) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(cb);
+    }
   };
   context.window = context;
   context.window.AionAmbienceSync = { save() {} };
@@ -199,6 +207,27 @@ function createMockEnv({ stored = null, theme = 'dark', desktop = true } = {}) {
     }
   }
 
+  function stepRaf(now) {
+    const batch = rafQueue.splice(0, rafQueue.length);
+    let ran = 0;
+    for (const item of batch) {
+      if (activeRafs.has(item.id)) {
+        activeRafs.delete(item.id);
+        item.cb(now);
+        ran++;
+      }
+    }
+    return ran;
+  }
+
+  async function flushImages() {
+    while (imageLoads.length) {
+      const img = imageLoads.shift();
+      img.onload?.();
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+    }
+  }
+
   const bgCanvas = area.children[0].children.find(c => c.className === 'chat-ambience-bg');
   const pageBgCanvas = body.children.find(c => c.className === 'chat-ambience-page-bg');
 
@@ -212,6 +241,19 @@ function createMockEnv({ stored = null, theme = 'dark', desktop = true } = {}) {
     pageBgDraws,
     flush,
     flushTimers,
+    stepRaf,
+    flushImages,
+    activeRafCount: () => activeRafs.size,
+    emitDoc(type) {
+      for (const cb of docListeners.get(type) || []) cb();
+    },
+    emitWin(type) {
+      for (const cb of winListeners.get(type) || []) cb();
+    },
+    setHidden(hidden) {
+      context.document.hidden = hidden;
+      for (const cb of docListeners.get('visibilitychange') || []) cb();
+    },
     setTheme(nextTheme) {
       body.dataset.theme = nextTheme;
       for (const cb of mutationCallbacks) cb([{ attributeName: 'data-theme' }]);
@@ -274,10 +316,10 @@ test('neutral gray custom tint outputs achromatic silver-gray without red hue le
 
 test('strength slider increases chroma from 20% to 100% and v1 cache migrates strength to 70%', () => {
   const oldCached = createMockEnv({ stored: JSON.stringify({ effect: 'rain', tint: '#45a8ff', strength: 12 }) });
-  assert.deepEqual({ ...oldCached.api.get() }, { effect: 'rain', tint: '#45a8ff', strength: 70 });
+  assert.deepEqual({ ...oldCached.api.get() }, { effect: 'rain', tint: '#45a8ff', strength: 70, rainbowSpeed: 'medium' });
 
   const v2Cached = createMockEnv({ stored: JSON.stringify({ v: 2, effect: 'snow', tint: '#ff5a5f', strength: 92 }) });
-  assert.deepEqual({ ...v2Cached.api.get() }, { effect: 'snow', tint: '#ff5a5f', strength: 92 });
+  assert.deepEqual({ ...v2Cached.api.get() }, { effect: 'snow', tint: '#ff5a5f', strength: 92, rainbowSpeed: 'medium' });
 
   const lowLut = oldCached.api.buildLut('#45a8ff', true, 20);
   const highLut = oldCached.api.buildLut('#45a8ff', true, 100);
@@ -394,4 +436,149 @@ test('text palette CSS variables sync immediately on tint, theme switch, and cle
   for (const key of ['--text', '--text2', '--text3', '--accent', '--ambience-strong', '--ambience-quote-bar']) {
     assert.equal(env.body.style.getPropertyValue(key), '');
   }
+});
+
+test('rainbow mode draws base LUT once, rotates hue smoothly with throttled text palette, and stops cleanly', async () => {
+  const env = createMockEnv({ desktop: true, theme: 'dark' });
+  assert.equal(env.activeRafCount(), 0);
+
+  env.api.set({ tint: 'rainbow' });
+  assert.equal(env.bgCanvas.classList.contains('is-rainbow'), true);
+  assert.equal(env.body.getAttribute('data-ambience-tint'), '1');
+
+  // 第一步执行 paintTintNow 与首帧，随后异步完成 luma 加载
+  env.stepRaf(100);
+  await env.flushImages();
+  assert.equal(env.bgDraws.length, 1);
+  assert.equal(env.pageBgDraws.length, 1);
+  assert.equal(env.pageBgCanvas.classList.contains('is-rainbow'), true);
+
+  const hue0 = env.api.getRainbowHue();
+  const strong0 = env.body.style.getPropertyValue('--ambience-strong');
+
+  // 推进一帧（间隔 100ms < 250ms 文字节流阈值）：色相平滑转动，不重复绘制 LUT，不刷 CSS 变量
+  env.stepRaf(200);
+  const hue1 = env.api.getRainbowHue();
+  assert.ok(hue1 > hue0);
+  assert.equal(env.bgDraws.length, 1);
+  assert.match(env.bgCanvas.style.filter, /^hue-rotate\(\d+\.\ddeg\)$/);
+  assert.equal(env.bgCanvas.style.filter, env.pageBgCanvas.style.filter);
+  assert.equal(env.body.style.getPropertyValue('--ambience-strong'), strong0);
+
+  // 推进到 380ms（>= 250ms 阈值），且改用多帧稳定到明显不同的色相
+  env.stepRaf(300);
+  env.stepRaf(400);
+  env.stepRaf(500);
+  env.stepRaf(600);
+  assert.equal(env.bgDraws.length, 1);
+  assert.notEqual(env.body.style.getPropertyValue('--ambience-strong'), strong0);
+
+  // 切到关闭后应立刻移除滤镜、清零 rAF
+  env.api.set({ tint: '' });
+  assert.equal(env.bgCanvas.classList.contains('is-rainbow'), false);
+  assert.equal(env.bgCanvas.style.filter, '');
+  assert.equal(env.pageBgCanvas.classList.contains('is-rainbow'), false);
+  assert.equal(env.pageBgCanvas.style.filter, '');
+  assert.equal(env.activeRafCount(), 0);
+});
+
+test('rainbow speed switching changes angular rate without resetting hue or redrawing base LUT', async () => {
+  const env = createMockEnv({ desktop: true, theme: 'dark' });
+  env.api.set({ tint: 'rainbow' });
+  env.stepRaf(100);
+  await env.flushImages();
+  assert.equal(env.bgDraws.length, 1);
+
+  env.api.set({ rainbowSpeed: 'slow' });
+  const beforeSlow = env.api.getRainbowHue();
+  env.stepRaf(200);
+  const slowDelta = env.api.getRainbowHue() - beforeSlow;
+
+  env.api.set({ rainbowSpeed: 'fast' });
+  assert.equal(env.api.getRainbowHue(), beforeSlow + slowDelta);
+  env.stepRaf(300);
+  const fastDelta = env.api.getRainbowHue() - (beforeSlow + slowDelta);
+
+  assert.ok(fastDelta > slowDelta * 3);
+  assert.equal(env.bgDraws.length, 1);
+});
+
+test('rainbow pauses on hidden page, clears filter on fixed tint, and preserves hue across theme/strength change', async () => {
+  const env = createMockEnv({ desktop: true, theme: 'dark' });
+  env.api.set({ tint: 'rainbow', rainbowSpeed: 'fast' });
+  env.stepRaf(100);
+  await env.flushImages();
+  env.stepRaf(200);
+  const savedHue = env.api.getRainbowHue();
+  assert.ok(env.activeRafCount() > 0);
+
+  // 切后台立刻停掉循环
+  env.setHidden(true);
+  assert.equal(env.activeRafCount(), 0);
+  env.setHidden(false);
+  assert.ok(env.activeRafCount() > 0);
+
+  // 切换主题仅重绘底图一次且保留当前色相
+  env.setTheme('light');
+  env.stepRaf(300);
+  await env.flushImages();
+  assert.equal(env.bgDraws.length, 2);
+  assert.ok(env.api.getRainbowHue() >= savedHue);
+  assert.match(env.bgCanvas.style.filter, /^hue-rotate\(/);
+
+  // 调整浓淡在缓存已加载的情况下只重绘一次底图
+  env.api.set({ strength: 90 });
+  env.stepRaf(400);
+  assert.equal(env.bgDraws.length, 3);
+
+  // 切回固定色后立刻取消流光滤镜并停止循环
+  env.api.set({ tint: '#45a8ff' });
+  env.stepRaf(500);
+  assert.equal(env.bgCanvas.style.filter, '');
+  assert.equal(env.bgCanvas.classList.contains('is-rainbow'), false);
+  assert.equal(env.activeRafCount(), 0);
+});
+
+test('rainbow stops immediately on app background, subpage hide, pagehide, and freeze, then resumes cleanly', async () => {
+  const env = createMockEnv({ desktop: true, theme: 'dark' });
+  env.api.set({ tint: 'rainbow', rainbowSpeed: 'fast' });
+  env.stepRaf(100);
+  await env.flushImages();
+  env.stepRaf(200);
+  const hueBeforePause = env.api.getRainbowHue();
+  assert.ok(env.activeRafCount() > 0);
+  assert.equal(env.bgCanvas.classList.contains('is-rainbow'), true);
+  assert.equal(env.body.classList.contains('chat-ambience-paused'), false);
+
+  // 1. Android App 切后台：立刻停掉 rAF、移除 will-change 类并标记暂停态
+  env.api.setAppForeground(false);
+  assert.equal(env.activeRafCount(), 0);
+  assert.equal(env.bgCanvas.classList.contains('is-rainbow'), false);
+  assert.equal(env.pageBgCanvas.classList.contains('is-rainbow'), false);
+  assert.equal(env.body.classList.contains('chat-ambience-paused'), true);
+
+  // 回到前台：从原色相无缝继续
+  env.api.setAppForeground(true);
+  assert.equal(env.api.getRainbowHue(), hueBeforePause);
+  assert.equal(env.bgCanvas.classList.contains('is-rainbow'), true);
+  assert.equal(env.body.classList.contains('chat-ambience-paused'), false);
+  assert.ok(env.activeRafCount() > 0);
+
+  // 2. 群聊 iframe 等子页面切走隐藏时立即停止
+  env.api.setSubPageVisible(false);
+  assert.equal(env.activeRafCount(), 0);
+  assert.equal(env.bgCanvas.classList.contains('is-rainbow'), false);
+  env.api.setSubPageVisible(true);
+  assert.ok(env.activeRafCount() > 0);
+
+  // 3. pagehide / freeze 均立刻停止，pageshow / resume 后恢复
+  env.emitWin('pagehide');
+  assert.equal(env.activeRafCount(), 0);
+  env.emitWin('pageshow');
+  assert.ok(env.activeRafCount() > 0);
+
+  env.emitDoc('freeze');
+  assert.equal(env.activeRafCount(), 0);
+  env.emitDoc('resume');
+  assert.ok(env.activeRafCount() > 0);
 });

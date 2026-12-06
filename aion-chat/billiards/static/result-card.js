@@ -44,7 +44,7 @@
       if(card.winnerName||card.landlordName)extra.push(`先出完：${card.winnerName||'—'} · 地主：${card.landlordName||'—'}`);
       if(card.remaining)extra.push(`剩余手牌：${card.remaining}`);
     }
-    const title=ddz?'斗地主':card.title||'游戏',symbol=ddz?'♠':title==='吹牛骰子'?'⚄':'♧';
+    const title=ddz?'斗地主':card.title||'游戏',symbol=ddz?'♠':title==='吹牛骰子'?'⚄':title==='谁是卧底'?'◎':'♧';
     const note=card.note||(ddz?'按本局阵营结算 · 用户金额仅记本桌':'');
     return shell(heading(`${title}战报`,symbol,ddz?'本局结算':'本场结算')+`<p class="game-report-summary">${esc(card.outcome)}</p>`+table+extra.map(line=>`<p class="game-report-legacy-line">${esc(line)}</p>`).join('')+(note?`<footer class="game-report-footer">${wallet()}<span>${esc(note)}</span></footer>`:''),'table');
   }

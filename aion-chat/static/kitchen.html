@@ -7,7 +7,7 @@
   <title>小厨房 · 小家</title>
   <link rel="stylesheet" href="/static/common.css">
   <link rel="stylesheet" href="/static/kitchen-cards.css?v=20261103-lookup2">
-  <link rel="stylesheet" href="/static/kitchen.css?v=20261107-icons">
+  <link rel="stylesheet" href="/static/kitchen.css?v=20261203-favorites">
   <script>document.documentElement.dataset.theme=localStorage.getItem('aion_chat_theme')||'light';</script>
 </head>
 <body class="kh-page">
@@ -22,6 +22,7 @@
       <nav class="kh-tabs" aria-label="小厨房" role="tablist">
         <button type="button" role="tab" aria-selected="true" aria-controls="panelToday" data-tab="today">今日餐桌</button>
         <button type="button" role="tab" aria-selected="false" aria-controls="panelStock" data-tab="stock">冰箱清单</button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="panelFavorites" data-tab="favorites">爱吃的菜</button>
         <button type="button" role="tab" aria-selected="false" aria-controls="panelPreferences" data-tab="preferences">我的口味</button>
         <button type="button" role="tab" aria-selected="false" aria-controls="panelPending" data-tab="pending">待确认<span id="pendingDot" class="kh-red-dot" hidden></span><span id="pendingCount" class="kh-pending-count"></span></button>
       </nav>
@@ -47,6 +48,12 @@
         <div class="kh-section-heading kh-stock-heading"><div><h2>冰箱清单</h2></div><div class="kh-button-row"><button type="button" class="kh-outline" id="batchButton">批量记一笔</button><button type="button" class="kh-primary" id="addButton">＋ 记食材</button></div></div>
         <div class="kh-stock-toolbar"><div class="kh-storage-tabs" aria-label="存放位置"><button type="button" class="is-active" data-storage="">全部</button><button type="button" data-storage="fridge">冷藏</button><button type="button" data-storage="freezer">冷冻</button><button type="button" data-storage="pantry">常温</button></div><label class="kh-search"><span aria-hidden="true">⌕</span><input id="stockSearch" type="search" placeholder="找一样食材" aria-label="搜索食材"></label></div>
         <div id="stockArea"></div>
+      </section>
+
+      <section id="panelFavorites" class="kh-panel-view" role="tabpanel" hidden>
+        <div class="kh-section-heading kh-stock-heading"><div><h2>爱吃的菜</h2></div><div class="kh-button-row"><button type="button" class="kh-outline" id="manageFavCategoriesButton">分类</button><button type="button" class="kh-primary" id="addFavDishButton">＋ 记一道菜</button></div></div>
+        <div class="kh-fav-toolbar"><div id="favCategoryTabs" class="kh-fav-cats" role="tablist" aria-label="菜品分类"></div><label class="kh-search"><span aria-hidden="true">⌕</span><input id="favSearch" type="search" placeholder="找一道菜" aria-label="搜索爱吃的菜"></label></div>
+        <div id="favDishArea"></div>
       </section>
 
       <section id="panelPreferences" class="kh-panel-view" role="tabpanel" hidden>
@@ -99,9 +106,34 @@
     <form id="batchForm"><div class="kh-dialog-heading"><div><h2 id="batchDialogTitle">批量记一笔</h2></div><button type="button" class="kh-close" data-close-dialog aria-label="关闭">×</button></div><label class="kh-field">每行一项，按家里现在的余量填写<textarea name="text" rows="7" required placeholder="黄瓜 2 根&#10;西兰花 1 颗&#10;肥牛 半盒&#10;冷冻鱼丸 半袋"></textarea></label><p class="kh-section-note">不用称重，半盒、半袋也可以。同名、同单位的食材会更新为这次填写的余量。</p><p id="batchError" class="kh-inline-error" role="alert"></p><div class="kh-dialog-footer"><button type="submit" class="kh-primary">保存这份清单</button></div></form>
   </dialog>
 
+  <dialog id="favDishDialog" class="kh-dialog" aria-labelledby="favDishDialogTitle">
+    <form id="favDishForm">
+      <div class="kh-dialog-heading"><div><h2 id="favDishDialogTitle">记一道菜</h2></div><button type="button" class="kh-close" data-close-dialog aria-label="关闭">×</button></div>
+      <input type="hidden" name="id">
+      <div class="kh-form-grid">
+        <label class="kh-field kh-span-two">菜名<input name="name" required maxlength="60" placeholder="比如：番茄滑蛋虾仁"></label>
+        <label class="kh-field kh-span-two">分类<select name="category_id"><option value="">不分类</option></select></label>
+        <label class="kh-field kh-span-two">做法或说明<textarea name="description" rows="5" maxlength="2000" placeholder="什么时候吃、做法要点、用哪家的调味料…"></textarea></label>
+      </div>
+      <p id="favDishError" class="kh-inline-error" role="alert"></p>
+      <div class="kh-dialog-footer"><button type="button" id="deleteFavDishButton" class="kh-delete" hidden>删除这道菜</button><button type="submit" class="kh-primary">保存</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="favCategoryDialog" class="kh-dialog" aria-labelledby="favCategoryDialogTitle">
+    <div class="kh-dialog-heading"><div><h2 id="favCategoryDialogTitle">菜品分类</h2></div><button type="button" class="kh-close" data-close-dialog aria-label="关闭">×</button></div>
+    <form id="favCategoryAddForm" class="kh-fav-cat-add-form">
+      <input id="favCategoryNewName" name="name" required maxlength="24" placeholder="新建分类，比如：快手菜">
+      <button type="submit" class="kh-primary">添加</button>
+    </form>
+    <p id="favCategoryError" class="kh-inline-error" role="alert"></p>
+    <div id="favCategoryList" class="kh-fav-cat-manage"></div>
+    <p class="kh-section-note">删除分类不会删掉里面的菜，它们仍会留在「全部」里。</p>
+  </dialog>
+
   <div id="khToast" class="kh-toast" role="status" aria-live="polite"></div>
   <script src="/static/common.js"></script>
   <script src="/static/kitchen-cards.js?v=20261103-lookup3"></script>
-  <script src="/static/kitchen.js?v=20261107-icons"></script>
+  <script src="/static/kitchen.js?v=20261203-favorites"></script>
 </body>
 </html>

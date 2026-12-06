@@ -107,7 +107,8 @@ class AppSupervisionCapabilityTests(unittest.TestCase):
         self.assertIn("douyin-main → 抖音", text)
         self.assertIn("21.0 分钟（估算）", text)
         self.assertIn("5.0 分钟", text)
-        self.assertIn("快照于 60 秒前", text)
+        self.assertIn("【应用监管状态】", text)
+        self.assertNotIn("快照于", text)
 
     def test_normal_device_state_omits_stale_directive_details(self):
         self.cache.replace_snapshot(
@@ -136,14 +137,30 @@ class AppSupervisionCapabilityTests(unittest.TestCase):
         self.assertNotIn("旧的整机锁提示", text)
 
     def test_capability_prompt_builder_uses_in_memory_cache_synchronously(self):
-        sentinel = "cached supervision text"
+        import context_builder
+        rules_sentinel = "static supervision rules"
+        status_sentinel = "【应用监管状态】\n- 整机状态 NORMAL"
         with (
             patch("capabilities.is_capability_enabled", side_effect=lambda key: key == "app_supervision"),
-            patch("app_supervision_ai.build_app_supervision_ability_text", return_value=sentinel) as build,
+            patch("context_builder.is_capability_enabled", side_effect=lambda key: key == "app_supervision"),
+            patch("app_supervision_ai.build_app_supervision_rules_text", return_value=rules_sentinel) as build_rules,
+            patch("app_supervision_ai.build_app_supervision_status_text", return_value=status_sentinel) as build_status,
+            patch("context_builder.get_device_context_for_prompt", return_value=""),
+            patch("context_builder.build_cli_file_storage_text", return_value=""),
+            patch("external_activity.recent_context", AsyncMock(return_value="")),
+            patch("external_memories.recent_context", AsyncMock(return_value="")),
         ):
             items = asyncio.run(capabilities.build_capability_prompt_items("User X"))
-        self.assertIn(sentinel, items)
-        build.assert_called_once()
+            block = asyncio.run(
+                context_builder.build_ability_block("User X", excluded_capabilities={"post_sentinel"})
+            )
+        self.assertIn(rules_sentinel, items)
+        self.assertNotIn("【应用监管状态】", "\n".join(items))
+        build_rules.assert_called()
+        build_status.assert_called_once()
+        meta_end = block.index("</meta>")
+        self.assertLess(block.index(rules_sentinel), meta_end)
+        self.assertGreater(block.index(status_sentinel), meta_end)
 
     def test_passive_context_injection_is_shared_and_does_not_duplicate(self):
         messages = [{"role": "assistant", "content": "recent"}, {"role": "user", "content": "trigger"}]

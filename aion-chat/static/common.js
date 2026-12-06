@@ -3,7 +3,7 @@
 (function () {
   const KEY = 'aion_chat_theme';
   const STYLE_ID = 'aion-theme-css';
-  const STYLE_HREF = '/static/theme.css?v=20260606';
+  const STYLE_HREF = '/static/theme.css?v=20261204-select-dark';
 
   function normalizeTheme(theme) {
     return theme === 'light' ? 'light' : 'dark';
@@ -213,31 +213,59 @@ function showToast(msg) {
 let _commonWs = null;
 let _commonReconnectTimer = null;
 let _wsHandlers = {};
-const _securityAlertUi = import('/static/security-alert.js')
-  .then(() => globalThis.AionSecurityAlerts?.init())
-  .then(() => globalThis.AionSecurityAlerts)
-  .catch(() => null);
+const _securityAlertUi = (typeof window !== 'undefined' && window.parent === window)
+  ? import('/static/security-alert.js')
+      .then(() => globalThis.AionSecurityAlerts?.init())
+      .then(() => globalThis.AionSecurityAlerts)
+      .catch(() => null)
+  : Promise.resolve(null);
 
 const COMMON_SYNC_SEQ_KEY = `aion_sync_seq_v1:${location.pathname}`;
 let _commonSyncPromise = null;
 
+function _commonSyncBridge() {
+  try { return window.top?.AppSharedData || window.AppSharedData || null; }
+  catch (_) { return window.AppSharedData || null; }
+}
+
+function _readCommonSyncSeq() {
+  const localVal = Number(localStorage.getItem(COMMON_SYNC_SEQ_KEY) || 0);
+  let sharedVal = 0;
+  try {
+    const raw = _commonSyncBridge()?.get?.(COMMON_SYNC_SEQ_KEY);
+    if (raw) sharedVal = Number(raw) || 0;
+  } catch (_) {}
+  return Math.max(localVal, sharedVal);
+}
+
+function _writeCommonSyncSeq(seq) {
+  const num = Number(seq || 0);
+  if (!num) return;
+  if (num > _readCommonSyncSeq()) {
+    const text = String(num);
+    localStorage.setItem(COMMON_SYNC_SEQ_KEY, text);
+    try { _commonSyncBridge()?.put?.(COMMON_SYNC_SEQ_KEY, text); } catch (_) {}
+  }
+}
+
 function _commonRememberSyncSeq(msg) {
-  const seq = Number(msg?.sync_seq || 0);
-  if (!seq) return;
-  const current = Number(localStorage.getItem(COMMON_SYNC_SEQ_KEY) || 0);
-  if (seq > current) localStorage.setItem(COMMON_SYNC_SEQ_KEY, String(seq));
+  _writeCommonSyncSeq(msg?.sync_seq);
 }
 
 async function reconcileCommonSync(extraHandler) {
   if (_commonSyncPromise) return _commonSyncPromise;
   _commonSyncPromise = (async () => {
-    let after = Number(localStorage.getItem(COMMON_SYNC_SEQ_KEY) || 0);
-    for (let batch = 0; batch < 20; batch++) {
+    let after = _readCommonSyncSeq();
+    if (after === 0) {
+      const seed = await api('GET', '/api/sync/changes?after=0&limit=1&cursor_only=1', null, { timeoutMs: 10000 });
+      _writeCommonSyncSeq(seed?.latest_seq);
+      return;
+    }
+    for (let batch = 0; batch < 3; batch++) {
       const result = await api('GET', `/api/sync/changes?after=${after}&limit=200`, null, { timeoutMs: 10000 });
       if (result?.reset_required) {
         if (extraHandler) extraHandler({ type: 'sync_reset_required', sync_event: true });
-        const latest = Number(result.latest_seq || 0);
-        localStorage.setItem(COMMON_SYNC_SEQ_KEY, String(latest));
+        _writeCommonSyncSeq(result.latest_seq);
         return;
       }
       const events = Array.isArray(result?.events) ? result.events : [];
@@ -246,8 +274,11 @@ async function reconcileCommonSync(extraHandler) {
         _commonRememberSyncSeq(event);
         after = Math.max(after, Number(event.sync_seq || 0));
       }
-      if (!result?.has_more || !events.length) break;
+      if (!result?.has_more || !events.length) return;
     }
+    const tail = await api('GET', '/api/sync/changes?after=0&limit=1&cursor_only=1', null, { timeoutMs: 10000 });
+    if (extraHandler) extraHandler({ type: 'sync_reset_required', sync_event: true });
+    _writeCommonSyncSeq(tail?.latest_seq);
   })().catch(e => {
     console.warn('[sync] reconcile failed:', e);
   }).finally(() => { _commonSyncPromise = null; });
@@ -259,11 +290,19 @@ function connectCommonWS(extraHandler, options = {}) {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   _commonWs = new WebSocket(`${proto}//${location.host}/ws`);
   const socket = _commonWs;
+  const initialOpenState = options._initialOpenState || { pending: Boolean(options.skipInitialReconcile) };
+  const nextOptions = options._initialOpenState ? options : { ...options, _initialOpenState: initialOpenState };
   const reconcile = () => {
     if (options.isActive && !options.isActive()) return;
     return options.reconcile ? options.reconcile() : reconcileCommonSync(extraHandler);
   };
-  _commonWs.onopen = reconcile;
+  _commonWs.onopen = () => {
+    if (initialOpenState.pending) {
+      initialOpenState.pending = false;
+      return;
+    }
+    return reconcile();
+  };
   _commonWs.onmessage = e => {
     if (options.isActive && !options.isActive()) return;
     const msg = JSON.parse(e.data);
@@ -303,7 +342,7 @@ function connectCommonWS(extraHandler, options = {}) {
     if (extraHandler) extraHandler(msg);
   };
   _commonWs.onclose = () => {
-    _commonReconnectTimer = setTimeout(() => connectCommonWS(extraHandler, options), 2000);
+    _commonReconnectTimer = setTimeout(() => connectCommonWS(extraHandler, nextOptions), 2000);
   };
   _commonWs.onerror = () => socket.close();
 
@@ -329,6 +368,7 @@ function connectRetainedPageWS(extraHandler, options = {}) {
   let pageVisible = true;
   try { pageVisible = window.frameElement?.dataset.aionSubPageVisible !== '0'; } catch (_) {}
   const isActive = () => pageVisible && document.visibilityState !== 'hidden';
+  const initialOpenState = { pending: Boolean(options.skipInitialReconcile) };
   let wasActive = false;
   function sync() {
     const active = isActive();
@@ -336,7 +376,7 @@ function connectRetainedPageWS(extraHandler, options = {}) {
     wasActive = active;
     clearTimeout(_commonReconnectTimer);
     if (active) {
-      connectCommonWS(extraHandler, { ...options, isActive });
+      connectCommonWS(extraHandler, { ...options, isActive, _initialOpenState: initialOpenState });
     } else if (_commonWs) {
       _commonWs.onopen = _commonWs.onmessage = _commonWs.onclose = _commonWs.onerror = null;
       _commonWs.close();

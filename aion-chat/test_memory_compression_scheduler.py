@@ -87,9 +87,45 @@ class AutoCompressionTests(unittest.IsolatedAsyncioTestCase):
         ), patch.object(self.scheduler, "create_calendar_compression_job", create), patch.object(
             self.scheduler, "_ACTIVE_JOB_TASKS", tasks
         ), patch.object(self.scheduler, "get_calendar_compression_job", AsyncMock(return_value={"status": "completed"})):
+            result = await self.scheduler.compress_target("chatroom")
+        self.assertTrue(result["ok"])
+        self.assertEqual(created, [("chatroom", "daily", "first"), ("chatroom", "weekly", "latest")])
+
+    async def test_main_compression_uses_latest_private_conversation_model(self):
+        created = []
+        tasks = {}
+
+        async with self.connect() as db:
+            await db.execute(
+                "CREATE TABLE conversations (id TEXT PRIMARY KEY, model TEXT, updated_at REAL)"
+            )
+            await db.execute(
+                "INSERT INTO conversations (id, model, updated_at) VALUES ('c1', 'private-first', 100)"
+            )
+            await db.commit()
+
+        async def create(target, level, model_key):
+            created.append((target, level, model_key))
+            if level == "daily":
+                async with self.connect() as db:
+                    await db.execute(
+                        "UPDATE conversations SET model='private-latest', updated_at=200 WHERE id='c1'"
+                    )
+                    await db.commit()
+            job_id = str(len(created))
+            tasks[job_id] = asyncio.create_task(asyncio.sleep(0))
+            return {"ok": True, "job": {"id": job_id}}
+
+        with patch.object(self.scheduler, "compression_preview", AsyncMock(return_value={"can_run": True})), patch.object(
+            self.scheduler, "load_chatroom_config", return_value={"connor_model": "connor-only", "aion_model": "fallback-aion"}
+        ), patch.object(self.scheduler, "resolve_model_key", side_effect=lambda k: k), patch.object(
+            self.scheduler, "create_calendar_compression_job", create
+        ), patch.object(self.scheduler, "_ACTIVE_JOB_TASKS", tasks), patch.object(
+            self.scheduler, "get_calendar_compression_job", AsyncMock(return_value={"status": "completed"})
+        ):
             result = await self.scheduler.compress_target("main")
         self.assertTrue(result["ok"])
-        self.assertEqual(created, [("main", "daily", "first"), ("main", "weekly", "latest")])
+        self.assertEqual(created, [("main", "daily", "private-first"), ("main", "weekly", "private-latest")])
 
     async def test_no_candidates_never_start_job_and_daily_failure_stops_weekly(self):
         create = AsyncMock(return_value={"ok": False, "message": "invalid model"})

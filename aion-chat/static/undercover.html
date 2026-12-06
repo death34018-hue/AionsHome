@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#10151d">
+  <title>谁是卧底 · 小家的娱乐室</title>
+  <link rel="stylesheet" href="/static/undercover.css?v=20261204-uc1">
+</head>
+<body data-theme="dark" data-page="undercover">
+<main class="uc-room">
+  <header class="uc-header">
+    <div class="uc-title-wrap">
+      <a href="/playground" class="uc-back" aria-label="返回娱乐室" title="返回娱乐室">◎</a>
+      <div>
+        <h1>谁是卧底</h1>
+        <p class="uc-eyebrow">PRIVATE LOUNGE · UNDERCOVER</p>
+      </div>
+    </div>
+    <div class="uc-tools">
+      <button id="voiceToggle" type="button" aria-pressed="true">朗读</button>
+      <button id="rulesToggle" type="button">玩法</button>
+      <button id="setupToggle" type="button">新局</button>
+    </div>
+  </header>
+
+  <section id="wordCard" class="word-card" hidden>
+    <div class="word-meta">
+      <span id="roundBadge" class="phase-pill">第 1 轮</span>
+      <span id="phaseBadge" class="phase-pill subtle">准备中</span>
+      <span id="categoryBadge" class="phase-pill subtle"></span>
+    </div>
+    <button id="wordRevealBtn" class="word-secret" type="button" aria-pressed="true">
+      <span class="word-caption">你的词牌（点一下可遮盖防偷看）</span>
+      <strong id="wordText" class="word-value">——</strong>
+    </button>
+  </section>
+
+  <section id="seatStrip" class="seat-strip" aria-label="在场玩家"></section>
+
+  <div id="errorBox" class="uc-error" role="alert" hidden>
+    <span id="errorText"></span>
+    <button id="retryBtn" type="button">重试这一步</button>
+  </div>
+
+  <section id="timeline" class="uc-timeline" aria-label="发言与投票记录">
+    <div class="uc-empty">
+      <p>一人一个词，全靠嘴巴演。</p>
+      <small>默认拉上 Seeky 凑满 4 人桌；点上方「新局」或下方按钮就可以开玩。</small>
+      <button id="emptyStartBtn" type="button" class="primary">开始一局谁是卧底</button>
+    </div>
+  </section>
+
+  <footer class="uc-console" aria-label="当前操作">
+    <p id="statusText" class="uc-status" role="status" aria-live="polite">准备开局。</p>
+
+    <div id="speakPanel" class="speak-panel" hidden>
+      <form id="speakForm" class="speak-form">
+        <input id="speakInput" type="text" maxlength="120" autocomplete="off" placeholder="用一句话描述你的词，别直接说出来……">
+        <button id="speakSendBtn" type="submit" class="primary">发送描述</button>
+      </form>
+      <div class="voice-row">
+        <button id="ucVoiceHold" type="button" aria-pressed="false"><span class="voice-label">按住说话</span></button>
+        <small id="ucVoiceHint" class="voice-hint">松手直接发出描述 · 滑开取消</small>
+      </div>
+    </div>
+
+    <div id="votePanel" class="vote-panel" hidden>
+      <div id="voteTargets" class="vote-targets" role="radiogroup" aria-label="选择投票对象"></div>
+      <div class="vote-submit-row">
+        <input id="voteReasonInput" type="text" maxlength="100" autocomplete="off" placeholder="可选：附上一句怀疑理由……">
+        <button id="voteSubmitBtn" type="button" class="primary" disabled>确认投票</button>
+      </div>
+    </div>
+
+    <div id="overPanel" class="over-panel" hidden>
+      <button id="playAgainBtn" type="button" class="primary">再来一局</button>
+      <a href="/playground" class="uc-link-btn">换个玩法</a>
+    </div>
+  </footer>
+</main>
+
+<dialog id="setupDialog" class="uc-dialog">
+  <button id="setupClose" class="dialog-close" type="button" aria-label="关闭设置">×</button>
+  <h2>开局设置</h2>
+  <div class="setup-fields">
+    <label class="toggle-row">
+      <input id="includeSeeky" type="checkbox" checked>
+      <span>拉上 <strong id="seekyNameLabel">Seeky</strong> 一起玩（推荐 4 人局 · 无记忆纯人设）</span>
+    </label>
+    <label id="blankRow" class="toggle-row">
+      <input id="withBlank" type="checkbox">
+      <span>加入白板身份（4 人局：2 平民 + 1 卧底 + 1 白板）</span>
+    </label>
+    <label class="select-row">
+      <span>词库分类</span>
+      <select id="categorySelect">
+        <option value="all">全部随机</option>
+        <option value="food">美食饮品</option>
+        <option value="daily">生活日常</option>
+        <option value="fun">兴趣娱乐</option>
+        <option value="nature">自然萌宠</option>
+        <option value="story">影视脑洞</option>
+      </select>
+    </label>
+    <button id="newGameBtn" type="button" class="primary">开始新一局</button>
+    <button id="endEarlyBtn" type="button" class="danger" hidden>提前结束并揭晓词牌</button>
+  </div>
+  <p class="dialog-note">对局结束会自动把战报同步到最近聊天的群里；进行中不会泄露任何人的词牌。</p>
+</dialog>
+
+<dialog id="rulesDialog" class="uc-dialog">
+  <button id="rulesClose" class="dialog-close" type="button" aria-label="关闭玩法">×</button>
+  <h2>谁是卧底 · 怎么玩？</h2>
+  <div class="rules-body">
+    <p><strong>1. 发词牌：</strong>4 人经典局为 3 名平民 + 1 名卧底。平民拿到同一个词（比如「奶茶」），卧底拿到相近词（比如「咖啡」），但开局时没人知道自己是平民还是卧底。</p>
+    <p><strong>2. 轮流描述：</strong>每轮按顺序用一句话描述自己的词。<strong>不能直接说出词语本身</strong>，也不能太直白以免被卧底猜到。</p>
+    <p><strong>3. 投票淘汰：</strong>所有存活玩家同时投票选出最可疑的人，得票最多者出局。若出现平票，平票者进入 <strong>PK 辩解</strong>，由其余人再投一次；若再次平票，则本轮无人出局，进入下一轮。</p>
+    <p><strong>4. 胜负条件：</strong>卧底（与白板）全部出局则平民获胜；卧底撑到场上只剩 2 人时卧底获胜。</p>
+    <p><strong>5. 白板模式（可选）：</strong>4 人局可开启白板（2 平民 + 1 卧底 + 1 白板）。白板没有任何词语，全靠听别人的描述猜主题蒙混过关；若白板撑到最后 2 人，白板逆袭获胜。</p>
+  </div>
+</dialog>
+
+<script src="/static/theme.js?v=theme-20260606"></script>
+<script src="/static/table-voice.js?v=20261019"></script>
+<script src="/static/seeky-sound.js?v=20261204-seeky"></script>
+<script src="/static/undercover.js?v=20261204-uc1"></script>
+</body>
+</html>

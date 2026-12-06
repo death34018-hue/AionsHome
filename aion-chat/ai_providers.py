@@ -25,8 +25,6 @@ from codex_app_server import (
 from codex_chat_profile import prepare_chat_model_catalog
 import antigravity_cli
 import antigravity_acp
-import grok_cli
-from config import resolve_grok_reasoning_effort
 from config import antigravity_model_supports_audio
 from config import VERTEX_CREDENTIALS_PATH
 from stream_safety import StreamActivity
@@ -1336,12 +1334,13 @@ async def call_antigravity_cli(messages: list, model: str, meta: dict | None = N
     if not binary:
         yield "[AntigravityCLI错误] 未找到 agy CLI，请先安装官方 Antigravity CLI"
         return
-    image_paths = _collect_cli_image_paths(messages)
-    audio_paths = _collect_cli_media_paths(messages, "audio/") if antigravity_model_supports_audio(model) else ()
+    system_identity, stripped_messages = antigravity_cli.extract_persona_identity_core(messages)
+    image_paths = _collect_cli_image_paths(stripped_messages)
+    audio_paths = _collect_cli_media_paths(stripped_messages, "audio/") if antigravity_model_supports_audio(model) else ()
     image_numbers = {path: index for index, path in enumerate(image_paths, 1)}
     audio_numbers = {path: index for index, path in enumerate(audio_paths, 1)}
     prompt_messages = []
-    for message in messages:
+    for message in stripped_messages:
         paths = _collect_cli_image_paths([message])
         if paths:
             labels = "、".join(f"图片{image_numbers[path]}" for path in paths)
@@ -1354,9 +1353,15 @@ async def call_antigravity_cli(messages: list, model: str, meta: dict | None = N
     prompt = _build_cli_prompt(prompt_messages, include_image_refs=False, include_audio_refs=False)
     yield f"{CLI_STATUS_PREFIX}正在回复🚀…"
     try:
+        stream_kwargs = {
+            "timeout": _antigravity_print_timeout(meta),
+            "image_paths": image_paths,
+            "audio_paths": audio_paths,
+        }
+        if system_identity:
+            stream_kwargs["system_identity"] = system_identity
         async for event in antigravity_cli.stream_chat(
-            binary, prompt, model, timeout=_antigravity_print_timeout(meta), image_paths=image_paths,
-            audio_paths=audio_paths,
+            binary, prompt, model, **stream_kwargs,
         ):
             if event["kind"] == "text":
                 yield event["text"]
@@ -1377,10 +1382,11 @@ async def call_antigravity_cli(messages: list, model: str, meta: dict | None = N
 
 @logged_ai_call("antigravity_acp")
 async def call_antigravity_acp(messages, model, meta=None):
-    image_paths = _collect_cli_image_paths(messages)
-    audio_paths = _collect_cli_media_paths(messages, "audio/") if antigravity_model_supports_audio(model) else ()
+    system_identity, stripped_messages = antigravity_cli.extract_persona_identity_core(messages)
+    image_paths = _collect_cli_image_paths(stripped_messages)
+    audio_paths = _collect_cli_media_paths(stripped_messages, "audio/") if antigravity_model_supports_audio(model) else ()
     prompt_messages = []
-    for message in messages:
+    for message in stripped_messages:
         paths = _collect_cli_image_paths([message]) if image_paths else ()
         if paths:
             labels = "、".join(f"图片{image_paths.index(path) + 1}" for path in paths)
@@ -1394,8 +1400,11 @@ async def call_antigravity_acp(messages, model, meta=None):
     yield f"{CLI_STATUS_PREFIX}正在回复🚀…"
     try:
         timeout = antigravity_cli._timeout_seconds(_antigravity_print_timeout(meta))
+        stream_kwargs = {"timeout": timeout}
+        if system_identity:
+            stream_kwargs["system_identity"] = system_identity
         async with aclosing(antigravity_acp.stream(
-            prompt, model, image_paths, audio_paths, timeout=timeout,
+            prompt, model, image_paths, audio_paths, **stream_kwargs,
         )) as events:
             async for kind, data in events:
                 if kind == 'text':
@@ -1412,43 +1421,6 @@ async def call_antigravity_acp(messages, model, meta=None):
                 yield StreamActivity()
     except (antigravity_cli.AntigravityError, OSError) as error:
         yield f"[AntigravityCLI错误] ACP：{error}"
-
-
-@logged_ai_call("grok_cli")
-async def call_grok_cli(messages: list, model: str, meta: dict | None = None):
-    binary = grok_cli.find_binary()
-    if not binary:
-        if meta is not None:
-            meta['provider_error'] = '未找到 Grok Build，请先安装并登录官方 CLI'
-        yield '[GrokCLI错误] 未找到 Grok Build，请先安装并登录官方 CLI'
-        return
-    prompt = _build_cli_prompt(messages, include_image_refs=False, include_audio_refs=False)
-    try:
-        await record_sent_messages([{"role": "system", "content": grok_cli.CHAT_INSTRUCTIONS},
-                                    {"role": "user", "content": prompt}])
-        async for event in own_stream(grok_cli.stream_chat(
-            binary, prompt, model, reasoning_effort=resolve_grok_reasoning_effort(model),
-        )):
-            if event['kind'] == 'text':
-                yield event['text']
-            else:
-                if event['kind'] == 'thought' and meta is not None:
-                    meta['reasoning_content'] = meta.get('reasoning_content', '') + event['text']
-                elif event['kind'] == 'completed' and meta is not None:
-                    usage = event.get('usage', {})
-                    cached = _usage_int(usage.get('cache_read_input_tokens'))
-                    _apply_codex_usage_meta(meta, {
-                        **usage,
-                        'input_tokens': _usage_int(usage.get('input_tokens')) + cached
-                                        + _usage_int(usage.get('cache_creation_input_tokens')),
-                        'cached_input_tokens': cached,
-                        'reasoning_output_tokens': usage.get('reasoning_tokens', 0),
-                    })
-                yield StreamActivity()
-    except (grok_cli.GrokError, OSError) as error:
-        if meta is not None:
-            meta['provider_error'] = str(error)
-        yield f'[GrokCLI错误] {error}'
 
 
 # ── Codex CLI ─────────────────────────────────────
@@ -2168,9 +2140,6 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
                 yield chunk
         elif cfg["provider"] == "codex_cli":
             async for chunk in call_codex_cli(normalized, cfg["model"], meta, temperature, max_tokens):
-                yield chunk
-        elif cfg["provider"] == "grok_cli":
-            async for chunk in call_grok_cli(normalized, cfg["model"], meta):
                 yield chunk
         else:
             yield f"[閿欒] 鏈煡 provider: {cfg.get('provider')}"

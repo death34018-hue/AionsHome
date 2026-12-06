@@ -1102,6 +1102,85 @@ class KitchenChatTests(KitchenFixture):
         self.assertEqual(messages[0]['content'], tools)
         self.assertEqual(''.join(result),'故事继续。')
 
+    async def test_favorite_categories_and_dishes_lifecycle_and_isolation(self):
+        from fastapi import HTTPException
+        from routes import kitchen as kitchen_routes
+
+        await self.k.set_enabled(False)
+        with self.assertRaisesRegex(ValueError, '请填写分类名称'):
+            await self.k.save_favorite_category('   ')
+        with self.assertRaisesRegex(ValueError, '全部'):
+            await self.k.save_favorite_category('全部')
+
+        cat_quick = await self.k.save_favorite_category('快手菜')
+        cat_soup = await self.k.save_favorite_category('汤煲')
+        with self.assertRaisesRegex(ValueError, '同名'):
+            await self.k.save_favorite_category('快手菜')
+        with self.assertRaisesRegex(ValueError, '同名'):
+            await self.k.save_favorite_category('快手菜', category_id=cat_soup['id'])
+
+        renamed = await self.k.save_favorite_category('热汤', category_id=cat_soup['id'])
+        self.assertEqual(renamed['name'], '热汤')
+
+        with self.assertRaisesRegex(ValueError, '请填写菜名'):
+            await self.k.upsert_favorite_dish({'name': '  '})
+        with self.assertRaisesRegex(ValueError, '不存在'):
+            await self.k.upsert_favorite_dish({'name': '蒸蛋', 'category_id': 'missing'})
+
+        dish1 = await self.k.upsert_favorite_dish({
+            'name': '番茄滑蛋虾仁',
+            'description': '少油滑蛋，虾仁最后放',
+            'category_id': cat_quick['id'],
+        })
+        dish2 = await self.k.upsert_favorite_dish({
+            'name': '冬瓜排骨汤',
+            'category_id': cat_soup['id'],
+        })
+        updated = await self.k.upsert_favorite_dish({
+            'id': dish1['id'],
+            'name': '番茄虾仁滑蛋',
+            'description': '加一点番茄酱更浓郁',
+            'category_id': cat_quick['id'],
+        })
+        self.assertEqual(updated['created_at'], dish1['created_at'])
+        self.assertEqual(updated['name'], '番茄虾仁滑蛋')
+
+        await self.k.delete_favorite_category(cat_quick['id'])
+        listed = await self.k.list_favorites()
+        self.assertEqual([c['name'] for c in listed['categories']], ['热汤'])
+        by_id = {d['id']: d for d in listed['dishes']}
+        self.assertEqual(by_id[dish1['id']]['category_id'], '')
+        self.assertEqual(by_id[dish2['id']]['category_id'], cat_soup['id'])
+
+        snap = await self.k.snapshot(as_cards=True)
+        self.assertEqual(snap['items'], [])
+        self.assertNotIn('favorites', snap)
+        self.assertNotIn('favorite_dishes', snap)
+
+        await self.k.delete_favorite_dish(dish2['id'])
+        self.assertEqual([d['id'] for d in (await self.k.list_favorites())['dishes']], [dish1['id']])
+
+        # Route checks while AI remains disabled.
+        route_cat = await kitchen_routes.create_favorite_category(
+            kitchen_routes.FavoriteCategoryRequest(name='甜点')
+        )
+        route_dish = await kitchen_routes.save_favorite_dish(
+            kitchen_routes.FavoriteDishRequest(name='杨枝甘露', description='西柚别省', category_id=route_cat['id'])
+        )
+        fetched = await kitchen_routes.get_favorites()
+        self.assertTrue(any(d['id'] == route_dish['id'] for d in fetched['dishes']))
+        with self.assertRaises(HTTPException) as ctx:
+            await kitchen_routes.create_favorite_category(kitchen_routes.FavoriteCategoryRequest(name=''))
+        self.assertEqual(ctx.exception.status_code, 422)
+        with self.assertRaises(HTTPException) as dish_ctx:
+            await kitchen_routes.save_favorite_dish(kitchen_routes.FavoriteDishRequest(name=''))
+        self.assertEqual(dish_ctx.exception.status_code, 422)
+        await kitchen_routes.rename_favorite_category(
+            route_cat['id'], kitchen_routes.FavoriteCategoryRequest(name='糖水')
+        )
+        await kitchen_routes.delete_favorite_category(route_cat['id'])
+        await kitchen_routes.remove_favorite_dish(route_dish['id'])
+
 
 if __name__ == '__main__':
     unittest.main()

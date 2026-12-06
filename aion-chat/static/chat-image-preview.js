@@ -3,6 +3,11 @@
   const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;')
     .replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll("'", '&#39;');
 
+  function resolveDisplayUrl(url) {
+    const local = root.ChatImageUpload?.getLocalUrl?.(url);
+    return local || String(url || '');
+  }
+
   function attributes(url, escaped = false) {
     let original = String(url || '');
     if (escaped) {
@@ -17,7 +22,8 @@
           && /^\/(uploads|cr-uploads|public|screenshots)\//.test(parsed.pathname)
           && !parsed.pathname.startsWith('/public/wallpaper/')
           && /\.(jpe?g|png|webp)$/i.test(parsed.pathname)) {
-        source = '/api/chat-media/thumbnail?src=' + encodeURIComponent(parsed.pathname);
+        const local = root.ChatImageUpload?.getLocalUrl?.(parsed.pathname);
+        source = local || ('/api/chat-media/thumbnail?src=' + encodeURIComponent(parsed.pathname));
       }
     } catch (_) {}
     // Reserve space before lazy images load so off-screen history stays off-screen.
@@ -179,5 +185,5 @@
     requestAnimationFrame(() => overlay.classList.add('active'));
   }
 
-  root.ChatImagePreview = { attributes, original, group, toggle, showSaveMenu, reusableAttachmentUrl, quoteToAttachments };
+  root.ChatImagePreview = { attributes, original, resolveDisplayUrl, group, toggle, showSaveMenu, reusableAttachmentUrl, quoteToAttachments };
 })(typeof window !== 'undefined' ? window : globalThis);

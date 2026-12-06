@@ -17,6 +17,25 @@ test('local attachment previews are lazy thumbnails, with original URL retained'
   assert.match(preview.attributes('/uploads/a" onload="alert(1).jpg'), /&quot;/);
 });
 
+test('local blob cache hit bypasses thumbnail endpoint while preserving data-original-src', () => {
+  const cachedCtx = {
+    URL,
+    window: {
+      location: { href: 'https://chat.test/chat', origin: 'https://chat.test' },
+      ChatImageUpload: {
+        getLocalUrl: path => (path === '/uploads/just-sent.jpg' ? 'blob:https://chat.test/local-123' : ''),
+      },
+    },
+  };
+  vm.runInNewContext(fs.readFileSync(`${__dirname}/static/chat-image-preview.js`, 'utf8'), cachedCtx);
+  const cachedPreview = cachedCtx.window.ChatImagePreview;
+  const hitAttrs = cachedPreview.attributes('/uploads/just-sent.jpg');
+  assert.match(hitAttrs, /src="blob:https:\/\/chat\.test\/local-123"/);
+  assert.match(hitAttrs, /data-original-src="\/uploads\/just-sent\.jpg"/);
+  const missAttrs = cachedPreview.attributes('/uploads/older.jpg');
+  assert.match(missAttrs, /src="\/api\/chat-media\/thumbnail\?src=/);
+});
+
 test('remote images and GIFs retain their source and still load lazily', () => {
   for (const url of ['https://other.test/a.jpg', '/uploads/moving.gif']) {
     assert.ok(preview.attributes(url).startsWith(`src="${url}"`));

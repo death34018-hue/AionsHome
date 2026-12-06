@@ -36,6 +36,37 @@ from autonomy_niches import archive_album_event, create_niche_card, recent_niche
 
 _AUTONOMY_WAKE_INTERNAL = ContextVar("autonomy_wake_internal", default=False)
 _AUTONOMY_WAKE_MONITOR_CONTEXT = ContextVar("autonomy_wake_monitor_context", default=None)
+_LAST_AUTONOMY_MODEL_BY_ACTOR: ContextVar[dict[str, str] | None] = ContextVar(
+    "_LAST_AUTONOMY_MODEL_BY_ACTOR", default=None
+)
+
+
+def _record_actor_model(actor: str, model_key: str) -> None:
+    if not actor or not model_key:
+        return
+    current = dict(_LAST_AUTONOMY_MODEL_BY_ACTOR.get() or {})
+    current[actor] = str(model_key).strip()
+    _LAST_AUTONOMY_MODEL_BY_ACTOR.set(current)
+
+
+def _get_last_actor_model(actor: str) -> str:
+    current = _LAST_AUTONOMY_MODEL_BY_ACTOR.get() or {}
+    return str(current.get(actor) or "").strip()
+
+
+def _messages_have_images(messages: list[dict]) -> bool:
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        atts = msg.get("attachments")
+        if isinstance(atts, list) and any(atts):
+            return True
+        content = msg.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") in ("image", "image_url"):
+                    return True
+    return False
 
 QUIET_ACTIONS = (
     "web_roam",
@@ -423,11 +454,37 @@ async def _collect(aiter) -> str:
     return full.strip()
 
 
+async def _resolve_autonomy_aion_model(*, require_vision: bool = False) -> tuple[str, bool]:
+    from chatroom import resolve_aion_model_with_pool
+
+    return resolve_aion_model_with_pool(
+        await _aion_model(),
+        allow_random=True,
+        require_vision=require_vision,
+    )
+
+
+def _resolve_autonomy_connor_model(*, require_vision: bool = False) -> tuple[str, bool]:
+    from routes.chatroom import _resolve_connor_chat_model
+
+    return _resolve_connor_chat_model(
+        _connor_model(),
+        allow_random=True,
+        require_vision=require_vision,
+    )
+
+
 async def _call_actor(actor: str, messages: list[dict]) -> str:
+    need_vision = _messages_have_images(messages)
     if actor == "connor":
         from routes.chatroom import _stream_connor_model
-        return await _collect(_stream_connor_model(messages, _connor_model()))
-    return await _collect(stream_ai(messages, await _aion_model(), {}))
+
+        model_key, _ = _resolve_autonomy_connor_model(require_vision=need_vision)
+        _record_actor_model("connor", model_key)
+        return await _collect(_stream_connor_model(messages, model_key))
+    model_key, _ = await _resolve_autonomy_aion_model(require_vision=need_vision)
+    _record_actor_model("aion", model_key)
+    return await _collect(stream_ai(messages, model_key, {}))
 
 
 async def _actor_context(actor: str, limit: int = 30, *, include_history: bool = True) -> list[dict]:
@@ -967,10 +1024,14 @@ async def _save_aion_private_message(
     *,
     auto_tts: bool = True,
     reading_notice: str = "",
+    model_key: str = "",
 ) -> dict | None:
+    from chatroom import insert_private_assistant_message
+
     content = (content or "").strip()
     if not content:
         return None
+    resolved_model_key = (model_key or _get_last_actor_model("aion") or "").strip()
     now = time.time()
     conv_id, model = await _latest_conversation(prefer_user=True)
     from chat_web_cards import split_reply
@@ -1017,13 +1078,27 @@ async def _save_aion_private_message(
         if reading_notice:
             from autonomy_reading import insert_reading_notice
             notice_event = await insert_reading_notice(db, reading_notice, msg_id, now, conv_id=conv_id)
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "assistant", content, now, json.dumps(att_list, ensure_ascii=False)),
+        await insert_private_assistant_message(
+            db,
+            msg_id=msg_id,
+            conv_id=conv_id,
+            content=content,
+            created_at=now,
+            attachments_json=json.dumps(att_list, ensure_ascii=False),
+            reasoning_content="",
+            model_key=resolved_model_key,
         )
         await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
         await db.commit()
-    msg = {"id": msg_id, "conv_id": conv_id, "role": "assistant", "content": content, "created_at": now, "attachments": att_list}
+    msg = {
+        "id": msg_id,
+        "conv_id": conv_id,
+        "role": "assistant",
+        "content": content,
+        "created_at": now,
+        "attachments": att_list,
+        "model_key": resolved_model_key,
+    }
     if notice_event:
         await manager.broadcast(notice_event)
     await manager.broadcast({"type": "msg_created", "data": msg})
@@ -1192,6 +1267,10 @@ async def _save_autonomy_chatroom_message(room_id, sender, content, **kwargs):
     content = strip_reaction_commands(content or "")
     if not (content or "").strip() and not kwargs.get("attachments"):
         return None
+    if sender in ("aion", "connor") and not kwargs.get("model_key"):
+        last_model = _get_last_actor_model(sender)
+        if last_model:
+            kwargs["model_key"] = last_model
     return await _save_msg(room_id, sender, content, **kwargs)
 
 
@@ -1203,8 +1282,12 @@ async def _save_private_message(
     force_private: bool = False,
     auto_tts: bool = True,
     reading_notice: str = "",
+    model_key: str = "",
 ) -> dict | None:
+    resolved_model_key = (model_key or _get_last_actor_model(actor) or "").strip()
     notice_args = {"reading_notice": reading_notice} if reading_notice else {}
+    if resolved_model_key:
+        notice_args["model_key"] = resolved_model_key
     if actor == "aion":
         if not force_private:
             target = manager.get_aion_last_active()
@@ -1559,9 +1642,11 @@ async def _run_role_chat(actor: str, selected: dict | None = None) -> dict:
     context_limit = room.get("context_minutes", 30) if room else 30
     context_args = {"reading_context": selected["reading_context"]} if selected.get("reading_context") else {}
     if target == "aion":
-        await _reply_aion(room_id, msgs, context_limit, message, await _aion_model(), queue, **context_args)
+        target_model, from_pool = await _resolve_autonomy_aion_model()
+        await _reply_aion(room_id, msgs, context_limit, message, target_model, queue, random_pool=from_pool, **context_args)
     else:
-        await _reply_connor(room_id, msgs, context_limit, message, queue, connor_model_key=_connor_model(), **context_args)
+        target_model, from_pool = _resolve_autonomy_connor_model()
+        await _reply_connor(room_id, msgs, context_limit, message, queue, connor_model_key=target_model, random_pool=from_pool, **context_args)
     event = await append_idle_event(
         actor, "role_chat", f"{actor_name}在群聊里找{target_name}主动聊了起来",
         message, target_type="chatroom", target_id=room_id,
@@ -1966,9 +2051,11 @@ async def _run_home_group_tease(actor: str, result: dict, items: list[dict], tex
     queue: asyncio.Queue = asyncio.Queue()
     context_limit = room.get("context_minutes", 30) if room else 30
     if target == "aion":
-        await _reply_aion(room_id, msgs, context_limit, message, await _aion_model(), queue)
+        target_model, from_pool = await _resolve_autonomy_aion_model()
+        await _reply_aion(room_id, msgs, context_limit, message, target_model, queue, random_pool=from_pool)
     else:
-        await _reply_connor(room_id, msgs, context_limit, message, queue, connor_model_key=_connor_model())
+        target_model, from_pool = _resolve_autonomy_connor_model()
+        await _reply_connor(room_id, msgs, context_limit, message, queue, connor_model_key=target_model, random_pool=from_pool)
     await append_idle_event(
         actor, "home_dynamics_result", f"{_actor_label(actor)}根据家庭动态在群聊里调侃了{target_name}",
         message, target_type="chatroom", target_id=room_id, result_type="chatroom_message",

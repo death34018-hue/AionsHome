@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx, aiosqlite
 
 from config import (
-    DATA_DIR, SETTINGS, get_key, get_sentinel_config,
+    DATA_DIR, DEFAULT_MODEL, SETTINGS, get_key, get_sentinel_config,
     load_worldbook, save_chat_status,
 )
 from database import get_db
@@ -805,8 +805,9 @@ async def _call_core_location(
         if not conv:
             return
         conv_id = conv["id"]
-        model_key = conv["model"] or "gemini-3-flash"
+        model_key = conv["model"] or DEFAULT_MODEL
 
+    from chatroom import insert_private_assistant_message, load_chatroom_config, resolve_aion_model_with_pool
     from schedule import (
         _consume_background_stream,
         _new_background_meta,
@@ -818,12 +819,12 @@ async def _call_core_location(
     is_chatroom = target["type"] == "chatroom"
     if is_chatroom:
         try:
-            from chatroom import load_chatroom_config
             chatroom_model = (load_chatroom_config().get("aion_model") or "").strip()
             if chatroom_model:
                 model_key = chatroom_model
         except Exception:
             pass
+    model_key, _ = resolve_aion_model_with_pool(model_key, allow_random=True)
 
     merged = await fetch_merged_timeline("aion", 20, conv_id=conv_id)
     history = render_merged_timeline(
@@ -916,7 +917,7 @@ async def _call_core_location(
     sys_content = f"检测到{user_name}的位置发生变化，拉响警报！"
     if is_chatroom:
         await schedule_mgr._save_to_chatroom(
-            target["room_id"], "aion", sys_content, full_text, core_msg_id, "[]", [], reasoning_content
+            target["room_id"], "aion", sys_content, full_text, core_msg_id, "[]", [], reasoning_content, model_key=model_key
         )
         now2 = time.time()
     else:
@@ -942,9 +943,15 @@ async def _call_core_location(
 
         async with get_db() as db:
             now2 = time.time()
-            await db.execute(
-                "INSERT INTO messages (id, conv_id, role, content, created_at, attachments, reasoning_content) VALUES (?,?,?,?,?,?,?)",
-                (core_msg_id, conv_id, "assistant", full_text, now2, "[]", reasoning_content),
+            await insert_private_assistant_message(
+                db,
+                msg_id=core_msg_id,
+                conv_id=conv_id,
+                content=full_text,
+                created_at=now2,
+                attachments_json="[]",
+                reasoning_content=reasoning_content,
+                model_key=model_key,
             )
             await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now2, conv_id))
             await db.commit()
@@ -952,7 +959,7 @@ async def _call_core_location(
         core_msg = {
             "id": core_msg_id, "conv_id": conv_id, "role": "assistant",
             "content": full_text, "created_at": now2, "attachments": [],
-            "reasoning_content": reasoning_content,
+            "reasoning_content": reasoning_content, "model_key": model_key or "",
         }
         await manager.broadcast({"type": "msg_created", "data": core_msg})
 

@@ -83,7 +83,16 @@ public class WebViewActivity extends AppCompatActivity
     private boolean initialPageLoadStarted = false;
     private boolean pageLoaded = false;
     private boolean activityResumed = false;
+    private String pendingAutoRouteUrl = null;
     private static java.lang.ref.WeakReference<WebViewActivity> visibleChat = new java.lang.ref.WeakReference<>(null);
+    private static java.lang.ref.WeakReference<WebViewActivity> activeInstance = new java.lang.ref.WeakReference<>(null);
+
+    static void onAutoRouteResolved(String resolvedPageUrl, boolean urgent) {
+        WebViewActivity activity = activeInstance.get();
+        if (activity != null) {
+            activity.mainHandler.post(() -> activity.handleAutoRouteResult(resolvedPageUrl, urgent, false));
+        }
+    }
 
     static void notifyNativeMessages() {
         WebViewActivity activity = visibleChat.get();
@@ -179,6 +188,17 @@ public class WebViewActivity extends AppCompatActivity
         targetUrl = ConnectionEndpoint.normalizePageUrl(launchUrl);
         if (targetUrl == null || targetUrl.isEmpty()) {
             targetUrl = "http://192.168.1.100:8080/chat";
+        }
+        activeInstance = new java.lang.ref.WeakReference<>(this);
+        final boolean useColdAutoRoute = AutoRouteManager.isAutoRouteEnabled(this)
+                && !getIntent().hasExtra("url");
+        String instantAutoRoute = null;
+        if (useColdAutoRoute) {
+            instantAutoRoute = AutoRouteManager.shared().peekInstantRoute(this, targetUrl);
+            if (instantAutoRoute != null) {
+                targetUrl = AutoRoutePolicy.rewriteUrlForOrigin(
+                        instantAutoRoute, extractRoutePathFromShellUrl(targetUrl));
+            }
         }
         startPushService(targetUrl);
 
@@ -384,6 +404,18 @@ public class WebViewActivity extends AppCompatActivity
             }
 
             @JavascriptInterface
+            public void setMaxAgeDays(int days) {
+                mediaCacheStore.setMaxAgeDays(days);
+            }
+
+            @JavascriptInterface
+            public void putBase64(String path, String contentType, String base64Data) {
+                if (path == null || base64Data == null || base64Data.isEmpty()) return;
+                mediaCacheStore.putAsync(path, contentType,
+                        () -> android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT));
+            }
+
+            @JavascriptInterface
             public void clear() {
                 mediaCacheStore.clear();
             }
@@ -448,7 +480,20 @@ public class WebViewActivity extends AppCompatActivity
                     if ("retry".equals(host)) {
                         retryCount = 0;
                         pageLoaded = false;
-                        webView.loadUrl(targetUrl);
+                        if (AutoRouteManager.isAutoRouteEnabled(WebViewActivity.this)) {
+                            AutoRouteManager.shared().invalidateWifiCache();
+                            AutoRouteManager.shared().resolveAsync(WebViewActivity.this, targetUrl, true,
+                                    (resolved, urgent) -> {
+                                        if (isDestroyed() || webView == null) return;
+                                        if (!AutoRoutePolicy.sameOrigin(targetUrl, resolved)) {
+                                            applyRouteSwitch(resolved, extractRoutePathFromShellUrl(targetUrl), null);
+                                        } else {
+                                            webView.loadUrl(targetUrl);
+                                        }
+                                    });
+                        } else {
+                            webView.loadUrl(targetUrl);
+                        }
                     } else if ("switch".equals(host)) {
                         SharedPreferences prefs = getSharedPreferences("aion_prefs", MODE_PRIVATE);
                         prefs.edit().putBoolean("auto_connect", false).apply();
@@ -631,8 +676,31 @@ public class WebViewActivity extends AppCompatActivity
         // 加载目标 URL
         // Cached active documents render immediately. Version discovery and
         // staging happen in the background and never hold the first frame.
-        loadTargetUrlOnce();
-        maybeRefreshClientAssets(true);
+        if (useColdAutoRoute && instantAutoRoute == null) {
+            final String initialTarget = targetUrl;
+            AutoRouteManager.shared().resolveAsync(this, initialTarget, false, (resolved, urgent) -> {
+                if (isDestroyed() || webView == null) return;
+                targetUrl = AutoRoutePolicy.rewriteUrlForOrigin(
+                        resolved, extractRoutePathFromShellUrl(initialTarget));
+                startPushService(targetUrl);
+                loadTargetUrlOnce();
+                scheduleInitialAssetRefresh();
+            });
+        } else {
+            loadTargetUrlOnce();
+            scheduleInitialAssetRefresh();
+        }
+    }
+
+    private void scheduleInitialAssetRefresh() {
+        long delayMs = ConnectionEndpoint.isCloudflareUrl(targetUrl) ? 4000L : 0L;
+        if (delayMs > 0L) {
+            mainHandler.postDelayed(() -> {
+                if (!isDestroyed()) maybeRefreshClientAssets(true);
+            }, delayMs);
+        } else {
+            maybeRefreshClientAssets(true);
+        }
     }
 
     private void loadTargetUrlOnce() {
@@ -703,6 +771,10 @@ public class WebViewActivity extends AppCompatActivity
      * 加载失败时显示错误页：自动重试 + 手动按钮
      */
     private void showErrorPage(WebView view, String errorMsg) {
+        if (retryCount == 0 && AutoRouteManager.isAutoRouteEnabled(this)) {
+            AutoRouteManager.shared().resolveAsync(this, targetUrl, true,
+                    (resolved, urgent) -> handleAutoRouteResult(resolved, true, false));
+        }
         if (retryCount < MAX_RETRY) {
             retryCount++;
             int delay = Math.min(retryCount * 2000, 8000); // 2s, 4s, 6s, 8s, 8s
@@ -1048,6 +1120,111 @@ public class WebViewActivity extends AppCompatActivity
         if (privateMemoBridge != null) privateMemoBridge.sync();
         WidgetStateSyncClient.sync(this);
         maybeRefreshClientAssets(false);
+        if (AutoRouteManager.isAutoRouteEnabled(this)) {
+            if (pendingAutoRouteUrl != null && !AutoRoutePolicy.sameOrigin(targetUrl, pendingAutoRouteUrl)) {
+                String queued = pendingAutoRouteUrl;
+                pendingAutoRouteUrl = null;
+                handleAutoRouteResult(queued, false, true);
+            } else {
+                AutoRouteManager.shared().resolveAsync(this, targetUrl, false,
+                        (resolved, urgent) -> handleAutoRouteResult(resolved, urgent, true));
+            }
+        }
+    }
+
+    private void handleAutoRouteResult(String resolvedPageUrl, boolean urgent, boolean fromResume) {
+        if (isDestroyed() || webView == null || resolvedPageUrl == null || resolvedPageUrl.isEmpty()) return;
+        if (!AutoRouteManager.isAutoRouteEnabled(this)) return;
+        if (AutoRoutePolicy.sameOrigin(targetUrl, resolvedPageUrl)) {
+            pendingAutoRouteUrl = null;
+            return;
+        }
+        if (!activityResumed) {
+            pendingAutoRouteUrl = resolvedPageUrl;
+            return;
+        }
+        if (!pageLoaded) {
+            if (AutoRouteManager.shared().shouldSwitchWebView(targetUrl, resolvedPageUrl, true)) {
+                applyRouteSwitch(resolvedPageUrl, extractRoutePathFromShellUrl(targetUrl),
+                        AutoRoutePolicy.isHomeLanUrl(resolvedPageUrl) ? "已自动切回家庭 WiFi" : "已自动切换至户外线路");
+            }
+            return;
+        }
+        if (!fromResume && !urgent && AutoRoutePolicy.isHomeLanUrl(resolvedPageUrl)) {
+            // Returning home while user is actively viewing Cloudflare: switch on next idle resume.
+            pendingAutoRouteUrl = resolvedPageUrl;
+            return;
+        }
+        webView.evaluateJavascript(
+                "(function(){try{return JSON.stringify({can:typeof window.canAionAutoSwitchRoute==='function'?!!window.canAionAutoSwitchRoute():true,path:typeof window.getAionCurrentRoutePath==='function'?String(window.getAionCurrentRoutePath()||''):''});}catch(e){return JSON.stringify({can:true,path:''});}})()",
+                raw -> mainHandler.post(() -> {
+                    if (isDestroyed() || webView == null) return;
+                    boolean canSwitch = true;
+                    String routePath = "";
+                    try {
+                        String decoded = raw != null && raw.startsWith("\"")
+                                ? new org.json.JSONTokener(raw).nextValue().toString()
+                                : raw;
+                        if (decoded != null && !decoded.isEmpty() && !"null".equals(decoded)) {
+                            org.json.JSONObject obj = new org.json.JSONObject(decoded);
+                            canSwitch = obj.optBoolean("can", true);
+                            routePath = obj.optString("path", "");
+                        }
+                    } catch (Exception ignored) {}
+                    if (!canSwitch) {
+                        pendingAutoRouteUrl = resolvedPageUrl;
+                        if (urgent) {
+                            Toast.makeText(this, "已切到移动网络，空闲后自动重连", Toast.LENGTH_SHORT).show();
+                        }
+                        return;
+                    }
+                    if (!AutoRouteManager.shared().shouldSwitchWebView(targetUrl, resolvedPageUrl, urgent)) {
+                        pendingAutoRouteUrl = resolvedPageUrl;
+                        return;
+                    }
+                    String toastText = AutoRoutePolicy.isHomeLanUrl(resolvedPageUrl)
+                            ? "已自动切回家庭 WiFi"
+                            : "已自动切换至户外线路";
+                    applyRouteSwitch(resolvedPageUrl, routePath, toastText);
+                }));
+    }
+
+    private void applyRouteSwitch(String resolvedPageUrl, String routePath, String toastText) {
+        if (webView == null || isDestroyed()) return;
+        pendingAutoRouteUrl = null;
+        String nextUrl = AutoRoutePolicy.rewriteUrlForOrigin(resolvedPageUrl, routePath);
+        targetUrl = ConnectionEndpoint.normalizePageUrl(nextUrl);
+        retryCount = 0;
+        pageLoaded = false;
+        startPushService(targetUrl);
+        sharedAssetCache.freezeForPageLoad();
+        webView.loadUrl(targetUrl);
+        if (toastText != null && !toastText.isEmpty()) {
+            Toast.makeText(this, toastText, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static String extractRoutePathFromShellUrl(String url) {
+        if (url == null) return "";
+        try {
+            java.net.URI uri = new java.net.URI(url);
+            String path = uri.getRawPath();
+            if ("/chat".equals(path)) {
+                String query = uri.getRawQuery();
+                if (query != null) {
+                    for (String part : query.split("&")) {
+                        int eq = part.indexOf('=');
+                        if (eq > 0 && "page".equals(part.substring(0, eq))) {
+                            return java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8");
+                        }
+                    }
+                }
+                return "/chat" + (query != null && !query.isEmpty() ? "?" + query : "");
+            }
+            return (path == null || path.isEmpty()) ? "/" : path;
+        } catch (Exception ignored) {
+            return "";
+        }
     }
 
     @Override
@@ -1233,6 +1410,7 @@ public class WebViewActivity extends AppCompatActivity
 
     @Override
     protected void onDestroy() {
+        if (activeInstance.get() == this) activeInstance.clear();
         if (webCardBridge != null) webCardBridge.destroy();
         launchLogin.dismiss();
         if (localAsrBridge != null) localAsrBridge.shutdown();

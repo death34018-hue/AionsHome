@@ -22,7 +22,7 @@ from database import get_db
 from ai_providers import stream_ai, CLI_STATUS_PREFIX
 from book import parse_epub, delete_book_files, build_annotate_text, BOOKS_DIR, _compute_segments, split_long_paragraphs
 from context_builder import fetch_merged_timeline, render_merged_timeline
-from chatroom import stream_connor_cli, check_connor_online, _read_connor_persona, load_chatroom_config
+from chatroom import stream_connor_cli, check_connor_online, _read_connor_persona, load_chatroom_config, resolve_aion_model_with_pool
 import reading_tts
 
 router = APIRouter()
@@ -891,8 +891,9 @@ async def _get_chat_context_merged(limit: int = 15) -> list:
 async def _run_aion_annotation(messages: list, model_key: str) -> tuple[str, str]:
     """执行 Aion 批注，返回 (full_text, error_msg)"""
     try:
+        resolved_key, _ = resolve_aion_model_with_pool(model_key, allow_random=True)
         full_text = ""
-        async for chunk in stream_ai(messages, model_key, meta={}):
+        async for chunk in stream_ai(messages, resolved_key, meta={}):
             full_text += chunk
         return full_text, ""
     except Exception as e:
@@ -900,10 +901,12 @@ async def _run_aion_annotation(messages: list, model_key: str) -> tuple[str, str
 
 
 async def _run_connor_annotation(messages: list) -> tuple[str, str]:
-    """执行 Connor 批注，根据 connor_model 配置选择模型，返回 (full_text, error_msg)"""
+    """执行 Connor 批注，根据 connor_model 配置或随机池选择模型，返回 (full_text, error_msg)"""
     try:
+        from routes.chatroom import _resolve_connor_chat_model
+
         cfg = load_chatroom_config()
-        _connor_key = (cfg.get("connor_model") or "Codex").strip() or "Codex"
+        _connor_key, _ = _resolve_connor_chat_model(cfg.get("connor_model"), allow_random=True)
         full_text = ""
         if _connor_key == "Codex":
             async for chunk in stream_connor_cli(messages=messages):

@@ -19,6 +19,13 @@ from health_context import (
     get_heart_events,
     update_heart_config,
 )
+from sleep_store import (
+    delete_sleep_daily,
+    list_sleep_daily,
+    sleep_date_for_timestamp,
+    sync_sleep_daily_from_miband,
+    upsert_manual_sleep,
+)
 from ws import manager
 
 router = APIRouter(prefix="/api/health", tags=["health"])
@@ -125,6 +132,19 @@ class PeriodEntry(BaseModel):
     end_date: str = ""
     flow: str = ""
     symptoms: str = ""
+    note: str = ""
+
+
+class SleepEntry(BaseModel):
+    sleep_date: str
+    main_start_at: Optional[float] = None
+    main_end_at: Optional[float] = None
+    total_min: int
+    deep_min: int = 0
+    light_min: int = 0
+    rem_min: int = 0
+    wake_min: int = 0
+    nap_min: int = 0
     note: str = ""
 
 
@@ -338,6 +358,7 @@ async def get_health_summary():
             "FROM health_period_entries ORDER BY start_date DESC LIMIT 24"
         )
         periods = [dict(r) for r in await cur.fetchall()]
+        sleeps = await list_sleep_daily(db, limit=90)
         mi_band = await build_mi_band_summary(db)
     return {
         "ring": ring,
@@ -346,6 +367,7 @@ async def get_health_summary():
         "heartEvents": heart_events,
         "weights": weights,
         "periods": periods,
+        "sleeps": sleeps,
         "miBand": mi_band,
     }
 
@@ -543,6 +565,12 @@ async def save_mi_band_activity_batch(body: MiBandActivityBatch):
     now = time.time()
     device_name = body.device_name.strip() or "Xiaomi Smart Band 7"
     heart_events_created = []
+    updated_sleeps = []
+    touched_sleep_dates = {
+        sleep_date_for_timestamp(float(sample.measured_at) + 60)
+        for sample in body.samples
+        if sample.sleep_stage in {"light", "deep", "rem"}
+    }
     async with get_db() as db:
         for sample in body.samples:
             stage = sample.sleep_stage if sample.sleep_stage in {"light", "deep", "rem"} else ""
@@ -591,6 +619,10 @@ async def save_mi_band_activity_batch(body: MiBandActivityBatch):
                 )
                 if entry and entry.get("is_new"):
                     heart_events_created.extend(await analyze_heart_rate_entry(db, entry))
+        if touched_sleep_dates:
+            updated_sleeps = await sync_sleep_daily_from_miband(
+                db, target_dates=touched_sleep_dates, now=now
+            )
         await db.execute(
             "DELETE FROM health_miband_activity WHERE measured_at < ?",
             (now - 45 * 86400,),
@@ -618,6 +650,8 @@ async def save_mi_band_activity_batch(body: MiBandActivityBatch):
         heart_events = await get_heart_events(db, 20)
     await manager.broadcast({"type": "health_mi_band_updated", "data": summary})
     await manager.broadcast({"type": "health_ring_heart_rates_updated", "items": summary["recentHeartRates"]})
+    if updated_sleeps:
+        await manager.broadcast({"type": "health_sleep_updated", "items": updated_sleeps})
     if heart_events_created:
         await manager.broadcast({"type": "health_heart_events_updated", "items": heart_events})
     return {"accepted": len(body.samples), "miBand": summary}
@@ -761,4 +795,64 @@ async def delete_period(entry_id: str):
         await db.execute("DELETE FROM health_period_entries WHERE id=?", (entry_id,))
         await db.commit()
     await manager.broadcast({"type": "health_period_deleted", "data": {"id": entry_id}})
+    return {"ok": True}
+
+
+@router.get("/sleeps")
+async def list_sleeps(
+    start: str = Query("", max_length=10),
+    end: str = Query("", max_length=10),
+    limit: int = Query(1000, ge=1, le=2000),
+):
+    clean_start = start if isinstance(start, str) and start and _valid_date(start) else ""
+    clean_end = end if isinstance(end, str) and end and _valid_date(end) else ""
+    clean_limit = limit if isinstance(limit, int) else 1000
+    async with get_db() as db:
+        rows = await list_sleep_daily(db, start=clean_start, end=clean_end, limit=clean_limit)
+    return {"items": rows}
+
+
+@router.post("/sleeps")
+async def upsert_sleep(body: SleepEntry):
+    if not _valid_date(body.sleep_date):
+        return {"error": "日期格式不正确"}
+    if body.total_min < 1 or body.total_min > 1440:
+        return {"error": "睡眠总时长需在 1–1440 分钟之间"}
+    if any(v < 0 for v in (body.deep_min, body.light_min, body.rem_min, body.wake_min, body.nap_min)):
+        return {"error": "睡眠分期或小睡时长不能为负数"}
+    if body.deep_min + body.light_min + body.rem_min > body.total_min:
+        return {"error": "深浅睡与 REM 之和不能超过总时长"}
+    if body.nap_min > body.total_min:
+        return {"error": "小睡时长不能超过总时长"}
+    if (body.main_start_at is None) != (body.main_end_at is None):
+        return {"error": "入睡和醒来时间需要成对填写"}
+    if body.main_start_at is not None and body.main_end_at is not None and body.main_end_at <= body.main_start_at:
+        return {"error": "醒来时间需要晚于入睡时间"}
+    async with get_db() as db:
+        row = await upsert_manual_sleep(
+            db,
+            sleep_date=body.sleep_date,
+            main_start_at=body.main_start_at,
+            main_end_at=body.main_end_at,
+            total_min=body.total_min,
+            deep_min=body.deep_min,
+            light_min=body.light_min,
+            rem_min=body.rem_min,
+            wake_min=body.wake_min,
+            nap_min=body.nap_min,
+            note=body.note,
+        )
+        await db.commit()
+    await manager.broadcast({"type": "health_sleep_updated", "data": row})
+    return row
+
+
+@router.delete("/sleeps/{sleep_date}")
+async def delete_sleep(sleep_date: str):
+    if not _valid_date(sleep_date):
+        return {"error": "日期格式不正确"}
+    async with get_db() as db:
+        await delete_sleep_daily(db, sleep_date)
+        await db.commit()
+    await manager.broadcast({"type": "health_sleep_deleted", "data": {"sleep_date": sleep_date}})
     return {"ok": True}

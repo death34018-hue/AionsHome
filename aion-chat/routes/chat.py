@@ -3281,9 +3281,15 @@ async def perform_private_memory_search(
     reply_atts = await with_band_vibration_attachment(msg_id, [])
     att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else "[]"
     async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "assistant", full_text, now, att_json),
+        await _insert_private_assistant_message(
+            db,
+            msg_id=msg_id,
+            conv_id=conv_id,
+            content=full_text,
+            created_at=now,
+            attachments_json=att_json,
+            reasoning_content="",
+            model_key=model_key,
         )
         await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
         await db.commit()
@@ -3292,6 +3298,7 @@ async def perform_private_memory_search(
         "data": {
             "id": msg_id, "conv_id": conv_id, "role": "assistant",
             "content": full_text, "created_at": now, "attachments": reply_atts,
+            "model_key": model_key or "",
         },
     })
     if tts_streamer:
@@ -3427,14 +3434,20 @@ async def perform_web_search_check(conv_id: str, model_key: str, searches: list[
     reply_atts = await with_band_vibration_attachment(msg_id, [])
     att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else "[]"
     async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "assistant", full_text, now, att_json),
+        await _insert_private_assistant_message(
+            db,
+            msg_id=msg_id,
+            conv_id=conv_id,
+            content=full_text,
+            created_at=now,
+            attachments_json=att_json,
+            reasoning_content="",
+            model_key=model_key,
         )
         await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
         await db.commit()
 
-    ai_msg = {"id": msg_id, "conv_id": conv_id, "role": "assistant", "content": full_text, "created_at": now, "attachments": reply_atts}
+    ai_msg = {"id": msg_id, "conv_id": conv_id, "role": "assistant", "content": full_text, "created_at": now, "attachments": reply_atts, "model_key": model_key or ""}
     await manager.broadcast({"type": "msg_created", "data": ai_msg})
     if web_tts:
         try:
@@ -3614,15 +3627,21 @@ async def perform_poi_check(conv_id: str, model_key: str, categories: list[str])
     reply_atts = await with_band_vibration_attachment(msg_id, [])
     att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else "[]"
     async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "assistant", full_text, now, att_json)
+        await _insert_private_assistant_message(
+            db,
+            msg_id=msg_id,
+            conv_id=conv_id,
+            content=full_text,
+            created_at=now,
+            attachments_json=att_json,
+            reasoning_content="",
+            model_key=model_key,
         )
         await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
         await db.commit()
 
     ai_msg = {"id": msg_id, "conv_id": conv_id, "role": "assistant",
-              "content": full_text, "created_at": now, "attachments": reply_atts}
+              "content": full_text, "created_at": now, "attachments": reply_atts, "model_key": model_key or ""}
     await manager.broadcast({"type": "msg_created", "data": ai_msg})
     if poi_tts:
         try:
@@ -3752,15 +3771,21 @@ async def perform_activity_check(conv_id: str, model_key: str, n: int = 6):
     reply_atts = await with_band_vibration_attachment(msg_id, [])
     att_json = json.dumps(reply_atts, ensure_ascii=False) if reply_atts else "[]"
     async with get_db() as db:
-        await db.execute(
-            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
-            (msg_id, conv_id, "assistant", full_text, now, att_json)
+        await _insert_private_assistant_message(
+            db,
+            msg_id=msg_id,
+            conv_id=conv_id,
+            content=full_text,
+            created_at=now,
+            attachments_json=att_json,
+            reasoning_content="",
+            model_key=model_key,
         )
         await db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
         await db.commit()
 
     ai_msg = {"id": msg_id, "conv_id": conv_id, "role": "assistant",
-              "content": full_text, "created_at": now, "attachments": reply_atts}
+              "content": full_text, "created_at": now, "attachments": reply_atts, "model_key": model_key or ""}
     await manager.broadcast({"type": "msg_created", "data": ai_msg})
     if ac_tts:
         try:

@@ -132,10 +132,12 @@ button, input, textarea, select { font-family: inherit; }
 .msg-feedback-footer button { border:none; border-radius:6px; padding:6px 10px; font-size:12px; cursor:pointer; }
 .msg-feedback-cancel { background:var(--surface2); color:var(--text2); }
 .msg-feedback-submit { background:var(--accent); color:#fff; }
-.msg-menu { display:none; position:absolute; top:18px; background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:4px 0; z-index:16; box-shadow:0 4px 16px rgba(0,0,0,0.15), inset 0 1px 0 rgba(255,255,255,0.12); white-space:nowrap; backdrop-filter:blur(22px) saturate(1.35); -webkit-backdrop-filter:blur(22px) saturate(1.35); }
+.msg-menu { display:none; position:absolute; top:18px; background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:4px 0; z-index:100; box-shadow:0 4px 16px rgba(0,0,0,0.15), inset 0 1px 0 rgba(255,255,255,0.12); white-space:nowrap; backdrop-filter:blur(22px) saturate(1.35); -webkit-backdrop-filter:blur(22px) saturate(1.35); }
 .msg-row.user .msg-menu { right:0; }
 .msg-row.assistant .msg-menu { left:0; }
 .msg-menu.show { display:block; }
+.msg-row.menu-open,
+.msg-row:has(.msg-menu.show) { position:relative; z-index:120; }
 .msg-menu button { display:block; width:100%; text-align:left; background:none; border:none; color:var(--text); padding:7px 16px; font-size:13px; cursor:pointer; }
 .msg-menu button:hover { background:var(--surface2); }
 .msg-star-badge { font-size:12px; margin-left:2px; line-height:1; flex-shrink:0; }
@@ -477,6 +479,13 @@ body[data-theme="light"] .monitor-camera-snapshot summary { background:transpare
 .preview-area.has-files { display:flex; margin-bottom:4px; }
 .preview-item { position:relative; border-radius:8px; overflow:hidden; border:1px solid var(--border); max-width:80px; max-height:80px; }
 .preview-item img, .preview-item video { width:80px; height:80px; object-fit:cover; display:block; }
+.preview-item.is-failed { border-color:#ff5a5f; box-shadow:0 0 0 1px rgba(255,90,95,0.45); }
+.preview-overlay { position:absolute; inset:0; pointer-events:none; }
+.preview-status { position:absolute; left:0; right:0; bottom:3px; padding:2px 4px; background:rgba(0,0,0,0.68); color:#fff; font-size:11px; text-align:center; line-height:1.25; }
+.preview-progress { position:absolute; left:0; right:0; bottom:0; height:3px; background:rgba(255,255,255,0.22); }
+.preview-progress-bar { height:100%; background:#4ade80; transition:width 0.15s ease; }
+.preview-done-badge { position:absolute; left:4px; bottom:4px; width:16px; height:16px; border-radius:50%; background:rgba(34,197,94,0.92); color:#fff; font-size:11px; font-weight:700; display:flex; align-items:center; justify-content:center; line-height:1; }
+.preview-retry-btn { pointer-events:auto; position:absolute; left:0; right:0; bottom:0; border:none; padding:4px 2px; background:rgba(220,38,38,0.9); color:#fff; font-size:11px; font-weight:600; cursor:pointer; text-align:center; }
 .preview-remove { position:absolute; top:2px; right:2px; background:rgba(0,0,0,0.7); color:#fff; border:none; border-radius:50%; width:20px; height:20px; font-size:12px; cursor:pointer; display:flex; align-items:center; justify-content:center; line-height:1; }
 .msg-media { margin-top:6px; }
 .msg-row:not(.user) .msg-media { align-self:flex-start; }

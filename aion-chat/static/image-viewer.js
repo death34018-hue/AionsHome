@@ -104,7 +104,14 @@
       if (event.target === img && event.pointerType !== 'touch' && matchMedia('(any-pointer: fine)').matches) return;
       event.preventDefault(); cancelHold(); suppressClick = Date.now()+700; options.onLongPress();
     });
-    listen(img, 'load', reset);
+    listen(img, 'load', () => {
+      if (img.dataset.upgradingSrc) {
+        delete img.dataset.upgradingSrc;
+        paint();
+      } else {
+        reset();
+      }
+    });
     listen(window, 'resize', paint);
     reset();
     return { reset, destroy() { cancelHold(); abort.abort(); pointers.clear(); } };
@@ -115,16 +122,18 @@
   function open(sources, index = 0, options = {}) {
     const urls = (Array.isArray(sources) ? sources : [sources]).filter(Boolean);
     if (!urls.length) return;
+    const placeholders = Array.isArray(options.placeholders) ? options.placeholders : [];
     close();
     let current = clamp(index, 0, urls.length-1);
     const previousFocus = document.activeElement, overflow = document.body.style.overflow;
     const overlay = document.createElement('div');
     overlay.className = 'aion-image-viewer';
     overlay.setAttribute('role','dialog'); overlay.setAttribute('aria-modal','true'); overlay.setAttribute('aria-label','图片预览');
-    overlay.innerHTML = `<div class="aion-image-stage"><img alt="原图"><p class="aion-viewer-error" hidden>图片加载失败，可重新打开或保存原图后查看。</p></div><div class="aion-viewer-controls"><div class="aion-viewer-top"><span aria-live="polite"></span><button type="button" aria-label="关闭大图">✕</button></div><button type="button" class="aion-viewer-prev" aria-label="上一张">‹</button><button type="button" class="aion-viewer-next" aria-label="下一张">›</button><div class="aion-viewer-bottom"><button type="button" data-reset aria-label="重置缩放">重置缩放</button><button type="button" data-save>保存图片</button><p class="aion-viewer-hint">双指缩放 · 放大后拖动 · 左右滑动切图</p></div></div>`;
+    overlay.innerHTML = `<div class="aion-image-stage"><img alt="原图"><span class="aion-viewer-loading" hidden>正在加载原图…</span><p class="aion-viewer-error" hidden>图片加载失败，可重新打开或保存原图后查看。</p></div><div class="aion-viewer-controls"><div class="aion-viewer-top"><span aria-live="polite"></span><button type="button" aria-label="关闭大图">✕</button></div><button type="button" class="aion-viewer-prev" aria-label="上一张">‹</button><button type="button" class="aion-viewer-next" aria-label="下一张">›</button><div class="aion-viewer-bottom"><button type="button" data-reset aria-label="重置缩放">重置缩放</button><button type="button" data-save>保存图片</button><p class="aion-viewer-hint">双指缩放 · 放大后拖动 · 左右滑动切图</p></div></div>`;
     const img = overlay.querySelector('img'), stage = overlay.querySelector('.aion-image-stage');
     const prev = overlay.querySelector('.aion-viewer-prev'), next = overlay.querySelector('.aion-viewer-next');
     const count = overlay.querySelector('[aria-live]'), error = overlay.querySelector('.aion-viewer-error');
+    const loadingBadge = overlay.querySelector('.aion-viewer-loading');
     const closeButton = overlay.querySelector('[aria-label="关闭大图"]');
     if (options.hint) overlay.querySelector('.aion-viewer-hint').textContent = options.hint;
     const gestures = bind(stage,img,{
@@ -132,13 +141,98 @@
       onTap: () => overlay.classList.toggle('controls-hidden'),
       onLongPress: options.onLongPress ? () => options.onLongPress(urls[current]) : undefined,
     });
+    let loadToken = 0;
+    let bgLoader = null;
+    function cancelBgLoader() {
+      if (bgLoader) {
+        bgLoader.onload = null;
+        bgLoader.onerror = null;
+        bgLoader.src = '';
+        bgLoader = null;
+      }
+    }
     function show() {
-      gestures.reset(); error.hidden = true; img.style.visibility = ''; img.src = urls[current];
+      const token = ++loadToken;
+      cancelBgLoader();
+      delete img.dataset.upgradingSrc;
+      gestures.reset();
+      error.hidden = true;
+      loadingBadge.hidden = true;
+      loadingBadge.textContent = '正在加载原图…';
+      img.style.visibility = '';
+      const targetUrl = urls[current];
+      const localUrl = window.ChatImageUpload?.getLocalUrl?.(targetUrl) || '';
+      const placeholder = placeholders[current] || '';
+
+      if (localUrl) {
+        img.onload = () => {
+          if (token !== loadToken) return;
+          loadingBadge.hidden = true;
+        };
+        img.onerror = () => {
+          if (token !== loadToken) return;
+          img.onerror = () => {
+            if (token !== loadToken) return;
+            loadingBadge.hidden = true;
+            error.hidden = false;
+            img.style.visibility = 'hidden';
+          };
+          loadingBadge.hidden = false;
+          img.src = targetUrl;
+        };
+        img.src = localUrl;
+      } else if (placeholder && placeholder !== targetUrl) {
+        img.onload = null;
+        img.onerror = () => {
+          if (token !== loadToken) return;
+          img.onerror = () => {
+            if (token !== loadToken) return;
+            loadingBadge.hidden = true;
+            error.hidden = false;
+            img.style.visibility = 'hidden';
+          };
+          img.src = targetUrl;
+        };
+        img.src = placeholder;
+        loadingBadge.hidden = false;
+        const preloader = new Image();
+        bgLoader = preloader;
+        preloader.onload = () => {
+          if (token !== loadToken) return;
+          bgLoader = null;
+          loadingBadge.hidden = true;
+          img.dataset.upgradingSrc = '1';
+          img.onerror = () => {
+            if (token !== loadToken) return;
+            delete img.dataset.upgradingSrc;
+          };
+          img.src = targetUrl;
+        };
+        preloader.onerror = () => {
+          if (token !== loadToken) return;
+          bgLoader = null;
+          loadingBadge.textContent = '原图加载失败，当前为缩略图';
+          setTimeout(() => { if (token === loadToken) loadingBadge.hidden = true; }, 2200);
+        };
+        preloader.src = targetUrl;
+      } else {
+        loadingBadge.hidden = false;
+        img.onload = () => {
+          if (token !== loadToken) return;
+          loadingBadge.hidden = true;
+        };
+        img.onerror = () => {
+          if (token !== loadToken) return;
+          loadingBadge.hidden = true;
+          error.hidden = false;
+          img.style.visibility = 'hidden';
+        };
+        img.src = targetUrl;
+      }
       count.textContent = `${current+1} / ${urls.length}`;
       prev.hidden = next.hidden = urls.length<2; prev.disabled = current===0; next.disabled = current===urls.length-1;
     }
     function step(direction) { const i = current+direction; if(i>=0 && i<urls.length) { current=i; show(); } }
-    img.onerror = () => { error.hidden = false; img.style.visibility = 'hidden'; };
     closeButton.onclick = close;
     prev.onclick = () => step(-1); next.onclick = () => step(1);
     overlay.querySelector('[data-reset]').onclick = gestures.reset;
@@ -164,6 +258,7 @@
       }
     }
     active = () => {
+      loadToken++; cancelBgLoader();
       gestures.destroy(); document.removeEventListener('keydown',keydown); overlay.remove();
       document.body.style.overflow = overflow; active=null;
       if(previousFocus?.isConnected) previousFocus.focus({preventScroll:true});
@@ -198,7 +293,9 @@
   function openFromElement(img) {
     const group = img.closest('[data-image-gallery],.moment-images,.timeline-images,.detail-images,.msg-attachments');
     const images = group ? [...group.querySelectorAll('img')] : [img];
-    open(images.map(image => image.dataset.originalSrc || image.src), images.indexOf(img));
+    open(images.map(image => image.dataset.originalSrc || image.src), images.indexOf(img), {
+      placeholders: images.map(image => image.currentSrc || image.src),
+    });
   }
   window.AionImageViewer = { open, close, bind, openFromElement, saveOriginal };
 })();

@@ -929,6 +929,17 @@ a.private-whisper-note:focus-visible {
 .msg-menu-dropdown.show {
   display: block;
 }
+.message-row.menu-open,
+.message-row:has(.msg-menu-dropdown.show),
+.system-event-msg.menu-open,
+.system-event-msg:has(.msg-menu-dropdown.show) {
+  position: relative;
+  z-index: 120;
+}
+.system-event-msg.menu-open .msg-menu-wrap,
+.system-event-msg .msg-menu-wrap:has(.msg-menu-dropdown.show) {
+  z-index: 120;
+}
 .msg-menu-dropdown button {
   display: block;
   width: 100%;
@@ -1145,6 +1156,13 @@ body[data-theme="light"] .plus-menu-item {
   border: 1px solid var(--border);
 }
 .preview-item img, .preview-item video { width: 100%; height: 100%; object-fit: cover; }
+.preview-item.is-failed { border-color: #ff5a5f; box-shadow: 0 0 0 1px rgba(255,90,95,0.45); }
+.preview-overlay { position: absolute; inset: 0; pointer-events: none; }
+.preview-status { position: absolute; left: 0; right: 0; bottom: 3px; padding: 2px 4px; background: rgba(0,0,0,0.68); color: #fff; font-size: 11px; text-align: center; line-height: 1.25; }
+.preview-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(255,255,255,0.22); }
+.preview-progress-bar { height: 100%; background: #4ade80; transition: width 0.15s ease; }
+.preview-done-badge { position: absolute; left: 4px; bottom: 4px; width: 16px; height: 16px; border-radius: 50%; background: rgba(34,197,94,0.92); color: #fff; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; line-height: 1; }
+.preview-retry-btn { pointer-events: auto; position: absolute; left: 0; right: 0; bottom: 0; border: none; padding: 4px 2px; background: rgba(220,38,38,0.9); color: #fff; font-size: 11px; font-weight: 600; cursor: pointer; text-align: center; }
 .preview-remove {
   position: absolute; top: 2px; right: 2px;
   background: rgba(0,0,0,0.5); color: #fff;

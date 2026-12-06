@@ -14,12 +14,13 @@ from pathlib import Path
 import httpx
 
 from album import MAX_IMAGE_BYTES, save_generated_image
+from config import validate_flowai_model
 from codex_app_server import _close_process, _request, _write_json
 from codex_image_gen import _prepare_reference_paths
 
 
 FLARE = 'gpt_image2_5_flare'
-REFERENCE_LIMITS = {FLARE: 16, 'seedream_5_0_flash': 10, 'grok_imagine_image_2_0': 5}
+REFERENCE_LIMITS = {FLARE: 16, 'seedream_5_5': 10}
 
 
 @asynccontextmanager
@@ -119,12 +120,16 @@ async def _download_image(client, url):
     return bytes(data)
 
 
+def _check_reference_limit(refs, limit):
+    if limit is not None and len(refs) > limit:
+        raise ValueError(f'当前 Flow AI 模型最多支持 {limit} 张参考图')
+
+
 async def generate_flowai_image(prompt, is_selfie, source_identity, *, model, references=None,
                                 flow_job_id=None, on_flow_job=None):
     from image_anchors import format_reference_label
-    limit = REFERENCE_LIMITS.get(model)
-    if limit is None and not (flow_job_id and model == 'jimeng_imgref_v4.5'):
-        raise ValueError('请选择支持的 Flow AI 生图模型')
+    if not flow_job_id:
+        model = validate_flowai_model(model)
     refs = list(references or [])
     reference_bytes = None
     has_character_ref = any(r.get('kind') != 'user_ref' for r in refs)
@@ -133,14 +138,21 @@ async def generate_flowai_image(prompt, is_selfie, source_identity, *, model, re
         path = _selfie_reference_path(source_identity)
         reference_bytes = path.read_bytes()
         refs.insert(0, {'name': '自拍主角', 'path': path})
-    if not flow_job_id and len(refs) > limit:
-        raise ValueError(f'当前 Flow AI 模型最多支持 {limit} 张参考图')
+    if not flow_job_id and model in REFERENCE_LIMITS:
+        _check_reference_limit(refs, REFERENCE_LIMITS[model])
     labels = [label for i, r in enumerate(refs, 1) if (label := format_reference_label(i, r))]
     aspect = re.search(r'(?<!\d)(21:9|16:9|3:2|4:3|1:1|3:4|2:3|9:16)(?!\d)', prompt.replace('：', ':'))
     try:
         async with asyncio.timeout(600), _flow_session() as call, httpx.AsyncClient(timeout=60) as client:
             if not flow_job_id:
-                request = {'model': model, 'prompt': '\n'.join([*labels, prompt]), 'resolution': '1K'}
+                request = {'model': model, 'prompt': '\n'.join([*labels, prompt])}
+                if model in REFERENCE_LIMITS:
+                    request['resolution'] = '1K'
+                else:
+                    details = await call('get_node_kind_details', {'kind': 'image', 'model': model})
+                    if details.get('model') != model:
+                        raise ValueError(f'Flow AI 未找到生图模型 {model}，请核对模型 ID')
+                    _check_reference_limit(refs, details.get('reference_image_limit'))
                 if aspect:
                     request['aspect'] = aspect.group()
                 if refs:

@@ -25,6 +25,19 @@
       const valid = () => epoch === generation && gameId === game?.id && !recording && !document.hidden;
       queue = queue.then(async () => {
         if (!valid()) return;
+        if (message.sender === 'seeky') {
+          if (!manual && localStorage.getItem('tablegames_sound') === 'false') return;
+          if (!window.SeekySound) return;
+          window.TableAtmosphere?.sound.quiet(true);
+          activeAudio = () => window.SeekySound.stop();
+          try {
+            await window.SeekySound.playRandom({volume: 0.55});
+          } finally {
+            activeAudio = null;
+            window.TableAtmosphere?.sound.quiet(false);
+          }
+          return;
+        }
         const voice = chatConfig[message.sender === 'connor' ? 'tts_connor_voice' : 'tts_aion_voice'];
         if (!voice) { error('请在群聊语音设置中选好这位伴侣的音色，之后可点消息旁的播放。'); return; }
         const controller = new AbortController(); fetchingSpeech = controller;
@@ -78,12 +91,14 @@
           const text = document.createElement('p'); text.textContent = message.text;
           const heading = document.createElement('div'); heading.className = 'message-heading';
           const avatar = document.createElement('img'); avatar.className = 'message-avatar'; avatar.alt = '';
-          avatar.src = {user:'/public/UserIcon.png', aion:'/public/gropicon1.png', connor:'/public/codexicon.png'}[message.sender];
+          avatar.src = {user:'/public/UserIcon.png', aion:'/public/gropicon1.png', connor:'/public/codexicon.png', seeky:'/public/funIcon_0022_Seeky.png'}[message.sender] || '/public/funIcon_0022_Seeky.png';
           heading.append(avatar, author, meta);
           row.append(heading, text);
           if (message.sender !== 'user') {
+            const isSeeky = message.sender === 'seeky';
             const play = document.createElement('button'); play.type = 'button'; play.className = 'message-play';
-            play.textContent = '▷ 播放'; play.setAttribute('aria-label', `播放 ${names[message.sender] || message.sender} 的这条消息`);
+            play.textContent = isSeeky ? '🫧 冒泡' : '▷ 播放';
+            play.setAttribute('aria-label', `${isSeeky ? '播放冒泡声 · ' : '播放 '}${names[message.sender] || message.sender} 的这条消息`);
             play.onclick = () => speak(message, true); heading.append(play);
             if (!changing && !seen.has(message.id)) {
               if ($('roomChat').hidden) $('tableChatToggle').classList.add('unread');

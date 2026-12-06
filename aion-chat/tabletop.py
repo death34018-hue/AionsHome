@@ -6,15 +6,16 @@ from collections import Counter
 from itertools import combinations
 
 KINDS = {'liars-dice': '吹牛骰子', 'texas-holdem': '德州扑克'}
+ALLOWED_PLAYERS = {'user', 'aion', 'connor', 'seeky'}
 POKER_ROUND_LIMIT = 3
 RANKS = ['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A']
 HAND_NAMES = ['高牌', '一对', '两对', '三条', '顺子', '同花', '葫芦', '四条', '同花顺']
 
 
 def new_game(kind, players, wild=True, *, stacks=None, blind=10, dice_stake=1):
-    if kind not in KINDS or len(players) not in (2, 3) or players[0] != 'user':
-        raise ValueError('请选择两人或三人牌桌')
-    if len(set(players)) != len(players) or not set(players) <= {'user', 'aion', 'connor'}:
+    if kind not in KINDS or len(players) not in (2, 3, 4) or players[0] != 'user':
+        raise ValueError('请选择两人、三人或四人牌桌')
+    if len(set(players)) != len(players) or not set(players) <= ALLOWED_PLAYERS:
         raise ValueError('玩家选择不正确')
     state = dict(id=uuid.uuid4().hex, kind=kind, players=players, revision=0,
                  history=[], messages=[], round=0, phase='playing', turn='user', updated_at=time.time())
