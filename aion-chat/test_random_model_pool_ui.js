@@ -111,7 +111,7 @@ test('chatroom sender line places model badge right after speaker button for AI 
   );
   assert.match(
     aiHtml,
-    /<button class="tts-replay-btn"[^>]*>🔊<\/button><span class="msg-model-badge"[^>]*>AGY ACP · Gemini 4 Argon \(Low\)<\/span>/
+    /<button class="tts-replay-btn"[^>]*>🔊<\/button><span class="msg-model-badge"[^>]*>ACP · 4Argon\(Low\)<\/span>/
   );
 
   const userHtml = context.crMsgSenderLineHtml(
@@ -152,6 +152,18 @@ test('private chat message header places model badge right after speaker button 
   assert.match(
     aiHtml,
     /<button class="tts-replay-btn"[^>]*>🔊<\/button><span class="msg-model-badge"[^>]*>官4-Argon<\/span>/
+  );
+
+  const acpLegacyHtml = context.renderPrivateMessageHTML({
+    id: 'p1b',
+    role: 'assistant',
+    content: 'hi',
+    created_at: 100,
+    model_key: 'ACP · Gemini 4 Neon (Low)',
+  });
+  assert.match(
+    acpLegacyHtml,
+    /<button class="tts-replay-btn"[^>]*>🔊<\/button><span class="msg-model-badge"[^>]*>ACP · 4Neon\(Low\)<\/span>/
   );
 
   const userHtml = context.renderPrivateMessageHTML({

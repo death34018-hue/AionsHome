@@ -32,6 +32,7 @@ class Database:
         with self.connection() as conn:
             conn.executescript(schema)
         generation_job_columns = {
+            "host_id": "TEXT NOT NULL DEFAULT 'connor' CHECK(host_id IN ('connor', 'aion'))",
             "quota_window_id": "TEXT REFERENCES quota_windows(id) ON DELETE SET NULL",
             "response_message_id": "TEXT REFERENCES messages(id) ON DELETE SET NULL",
             "confirmed_at": "TEXT",
@@ -55,6 +56,7 @@ class Database:
             "safety_locked_until": "TEXT",
         }
         message_columns = {
+            "host_id": "TEXT CHECK(host_id IN ('connor', 'aion'))",
             "source": (
                 "TEXT NOT NULL DEFAULT 'web' "
                 "CHECK(source IN ('web', 'mcp'))"

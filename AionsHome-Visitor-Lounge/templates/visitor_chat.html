@@ -5,9 +5,12 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#fbfaf7">
   <title>{{ host_name }} · 会客室</title>
-  <link rel="stylesheet" href="/static/visitor.css?v=20260807-2">
+  <link rel="stylesheet" href="/static/visitor.css?v=20261211-1">
 </head>
 <body data-page="chat" class="visitor-page">
+  {% set initial_host_id = active_host_id if active_host_id in ['connor', 'aion'] else 'connor' %}
+  {% set initial_host_name = standby_name if initial_host_id == 'aion' and aion_chat_enabled else host_name %}
+  {% set initial_host_avatar = standby_avatar if initial_host_id == 'aion' and aion_chat_enabled else host_avatar %}
   <main class="visitor-app chat-app">
     <header class="brand-header chat-brand">
       <div>
@@ -16,20 +19,33 @@
       </div>
       <div class="chat-header-actions">
         <span class="open-badge"><i aria-hidden="true"></i> 开放中</span>
+        {% if board_enabled %}<a class="exit-button nav-link-pill" href="/">留言板</a>{% endif %}
         <button id="logout" class="exit-button" type="button">退出</button>
       </div>
     </header>
 
     <section class="reception-card chat-reception" aria-label="接待者">
       <div class="host-profile">
-        <img class="host-portrait" src="{{ host_avatar }}" alt="{{ host_name }}的头像">
+        <img id="active-host-avatar" class="host-portrait" src="{{ initial_host_avatar }}" alt="{{ initial_host_name }}的头像">
         <div>
           <span class="role-tag">当前接待者</span>
-          <h2>{{ host_name }}</h2>
-          <p class="online-line"><i aria-hidden="true"></i> 在线</p>
+          <h2 id="active-host-name">{{ initial_host_name }}</h2>
+          <p class="online-line"><i aria-hidden="true"></i> {% if aion_chat_enabled %}在线 · 可切换聊天对象{% else %}在线{% endif %}</p>
         </div>
       </div>
       <div class="reception-roster compact-roster" aria-label="接待者列表">
+        {% if aion_chat_enabled %}
+          {% for host in hosts %}
+          <button type="button"
+                  class="reception-option reception-choice{% if host.id == initial_host_id %} is-current{% endif %}"
+                  data-host-id="{{ host.id }}"
+                  aria-pressed="{{ 'true' if host.id == initial_host_id else 'false' }}">
+            <img src="{{ host.avatar }}" alt="">
+            <strong>{{ host.name }}</strong>
+            <small>{{ "当前对话" if host.id == initial_host_id else "找 TA 聊" }}</small>
+          </button>
+          {% endfor %}
+        {% else %}
         <article class="reception-option is-current" aria-current="true">
           <img src="{{ host_avatar }}" alt="">
           <strong>{{ host_name }}</strong>
@@ -39,6 +55,7 @@
           <strong>{{ standby_name }}</strong>
           <small>暂未开放</small>
         </article>
+        {% endif %}
       </div>
     </section>
 
@@ -53,14 +70,17 @@
     <section id="messages" class="messages" aria-live="polite" aria-label="对话记录">
       <div class="conversation-date">今天 · 会客室</div>
       {% for message in messages %}
-      <article class="message message-{{ message.sender }}" data-message-id="{{ message.id }}" data-sender="{{ message.sender }}" data-source="{{ message.source }}" data-delivery-status="{{ message.delivery_status }}">
+      {% set msg_host_id = message.host_id or 'connor' %}
+      {% set msg_host_avatar = standby_avatar if message.sender == 'host' and msg_host_id == 'aion' else host_avatar %}
+      {% set msg_host_name = message.host_name or (standby_name if msg_host_id == 'aion' else host_name) %}
+      <article class="message message-{{ message.sender }}" data-message-id="{{ message.id }}" data-sender="{{ message.sender }}" data-source="{{ message.source }}" data-delivery-status="{{ message.delivery_status }}"{% if message.sender == "host" %} data-host-id="{{ msg_host_id }}"{% endif %}>
         {% if message.sender == "host" %}
-        <img class="message-avatar" src="{{ host_avatar }}" alt="">
+        <img class="message-avatar" src="{{ msg_host_avatar }}" alt="">
         {% else %}
         <span class="message-avatar visitor-avatar" aria-hidden="true">{{ visitor_name[:1] }}</span>
         {% endif %}
         <div class="message-body">
-          <span class="message-author">{{ visitor_name if message.sender == "visitor" else host_name }}</span>
+          <span class="message-author">{{ visitor_name if message.sender == "visitor" else msg_host_name }}</span>
           <p>{{ message.content }}</p>
           <small class="message-meta">{{ "MCP" if message.source == "mcp" else "网页" }}{% if message.delivery_status == "failed" %}<span class="message-failed">发送失败 · 未进入后续上下文与记忆</span>{% endif %}</small>
         </div>
@@ -71,9 +91,9 @@
     <section class="composer">
       <p id="job-status" class="job-status" aria-live="polite"></p>
       <form id="message-form">
-        <label class="sr-only" for="message-text">给{{ host_name }}发消息</label>
+        <label id="composer-label" class="sr-only" for="message-text">给{{ initial_host_name }}发消息</label>
         <div class="composer-box">
-          <textarea id="message-text" rows="1" placeholder="给{{ host_name }}发消息…" required></textarea>
+          <textarea id="message-text" rows="1" placeholder="给{{ initial_host_name }}发消息…" required></textarea>
           <button id="send-button" class="send-button" type="submit" aria-label="发送消息"><span aria-hidden="true">➤</span></button>
         </div>
         <div class="composer-footer">
@@ -90,6 +110,9 @@
       "standby_name": standby_name,
       "host_avatar": host_avatar,
       "standby_avatar": standby_avatar,
+      "aion_chat_enabled": aion_chat_enabled,
+      "hosts": hosts,
+      "active_host_id": initial_host_id,
       "visitor_name": visitor_name,
       "visitor_status": visitor_status,
       "visitor_kind": visitor_kind,
@@ -97,6 +120,6 @@
       "job": job
     } | tojson }};
   </script>
-  <script src="/static/visitor.js?v=20260809-1" defer></script>
+  <script src="/static/visitor.js?v=20261211-1" defer></script>
 </body>
 </html>

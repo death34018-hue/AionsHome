@@ -545,4 +545,8 @@
     form.addEventListener("input", () => { delete form.dataset.requestId; });
   initPostFont();
   init().catch(error => status(error.message));
+  api("/api/lounge-board/features", {cache: "no-store"}).then(features => {
+    const link = $("#live-chat-friends-link");
+    if (link && features && features.chat_enabled) link.hidden = false;
+  }).catch(() => {});
 })();

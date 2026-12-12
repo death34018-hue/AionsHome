@@ -248,6 +248,7 @@ class BackgroundCoordinator:
         summary_timeout_seconds: float = 120,
         stop_cleanup_timeout_seconds: float = 1,
         task_waiter: TaskWaiter = _wait_tasks,
+        on_idle_visit_ended: Callable[[dict[str, object]], Awaitable[None]] | None = None,
     ) -> None:
         if interval_seconds <= 0:
             raise ValueError("background interval must be positive")
@@ -265,6 +266,7 @@ class BackgroundCoordinator:
         self._summary_timeout_seconds = summary_timeout_seconds
         self._stop_cleanup_timeout_seconds = stop_cleanup_timeout_seconds
         self._task_waiter = task_waiter
+        self._on_idle_visit_ended = on_idle_visit_ended
         self._task: asyncio.Task[None] | None = None
         self._dispatch_tasks: set[asyncio.Task[None]] = set()
         self._pending_dispatch_tasks: set[asyncio.Task[None]] = set()
@@ -295,7 +297,9 @@ class BackgroundCoordinator:
         return self.prompt_builder.summary(context, previous_memory)
 
     def suspend_idle_visits(self, now: datetime) -> int:
-        return self.repository.suspend_idle_visits(now, idle_minutes=5)
+        closed = self.repository.suspend_idle_visits_with_reports(now, idle_minutes=5)
+        self._schedule_idle_reports(closed)
+        return len(closed)
 
     def enqueue_due_summaries(self, now: datetime) -> list[SummaryJob]:
         jobs = self.repository.due_summary_jobs(now)
@@ -358,6 +362,36 @@ class BackgroundCoordinator:
         jobs = self.enqueue_due_summaries(now)
         self._schedule_dispatches(jobs, epoch)
         return BackgroundTick(suspended=suspended, summary_jobs=tuple(jobs))
+
+    def _schedule_idle_reports(self, closed: list[dict[str, object]]) -> None:
+        if self._on_idle_visit_ended is None:
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        for item in closed:
+            hosts = item.get("participating_hosts")
+            if not hosts:
+                continue
+            task = asyncio.create_task(
+                self._run_idle_report_callback(item),
+                name=f"idle-visit-report-{item.get('visit_id', '')}",
+            )
+            self._generator_tasks.add(task)
+            task.add_done_callback(self._generator_finished)
+
+    async def _run_idle_report_callback(self, item: dict[str, object]) -> None:
+        if self._on_idle_visit_ended is None:
+            return
+        try:
+            await self._on_idle_visit_ended(item)
+        except Exception as error:
+            logger.warning(
+                "idle visit report failed; visit_id=%s error_type=%s",
+                item.get("visit_id"),
+                type(error).__name__,
+            )
 
     async def start(self) -> None:
         if self.running:

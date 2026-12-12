@@ -6,7 +6,7 @@ import sqlite3
 from uuid import uuid4
 
 from visitor_lounge.database import Database, utc_now
-from visitor_lounge.models import MessageSource, QuotaReservation, QuotaState
+from visitor_lounge.models import HostId, MessageSource, QuotaReservation, QuotaState
 from visitor_lounge.repository import VisitorNotFound, _insert_message
 
 
@@ -81,10 +81,16 @@ class QuotaService:
         now: datetime,
         *,
         source: MessageSource = "web",
+        host_id: HostId = "connor",
     ) -> QuotaReservation:
         """Persist an accepted visitor message and its reservation atomically."""
         return self._reserve(
-            visitor_id, request_id, now, message=content, message_source=source
+            visitor_id,
+            request_id,
+            now,
+            message=content,
+            message_source=source,
+            host_id=host_id,
         )
 
     def _reserve(
@@ -95,6 +101,7 @@ class QuotaService:
         *,
         message: str | None,
         message_source: MessageSource,
+        host_id: HostId = "connor",
     ) -> QuotaReservation:
         now = _utc(now)
         with self._database.transaction(immediate=True) as conn:
@@ -124,6 +131,7 @@ class QuotaService:
                     message,
                     now,
                     source=message_source,
+                    host_id=host_id,
                 )
                 message_id = persisted.id
 
@@ -138,8 +146,8 @@ class QuotaService:
                     """
                     INSERT INTO generation_jobs
                         (id, visitor_id, message_id, quota_window_id, request_id,
-                         kind, status, created_at)
-                    VALUES (?, ?, ?, ?, ?, 'chat', 'queued', ?)
+                         kind, host_id, status, created_at)
+                    VALUES (?, ?, ?, ?, ?, 'chat', ?, 'queued', ?)
                     """,
                     (
                         reservation.job_id,
@@ -147,6 +155,7 @@ class QuotaService:
                         message_id,
                         reservation.window_id,
                         reservation.request_id,
+                        host_id,
                         _timestamp(now),
                     ),
                 )

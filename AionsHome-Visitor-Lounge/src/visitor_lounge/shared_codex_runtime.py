@@ -161,30 +161,39 @@ class SharedCodexRuntime:
         ):
             raise SharedCodexRuntimeError("AionsHome Codex command is invalid")
         command = list(raw_command)
-        replacements = {
-            "model_instructions_file=": (
-                "model_instructions_file="
-                + json.dumps(str(instructions_file), ensure_ascii=False)
-            ),
-            "developer_instructions=": (
-                "developer_instructions="
-                + json.dumps(developer_instructions, ensure_ascii=False)
-            ),
-        }
-        replaced: set[str] = set()
+        instructions_value = "model_instructions_file=" + json.dumps(
+            str(instructions_file), ensure_ascii=False
+        )
+        developer_value = "developer_instructions=" + json.dumps(
+            developer_instructions, ensure_ascii=False
+        )
+        replaced_instructions = False
+        replaced_developer = False
         for index in range(len(command) - 1):
             if command[index] != "-c":
                 continue
             value = command[index + 1]
-            for prefix, replacement in replacements.items():
-                if value.startswith(prefix):
-                    command[index + 1] = replacement
-                    replaced.add(prefix)
-                    break
-        if replaced != set(replacements):
+            if value.startswith("model_instructions_file="):
+                command[index + 1] = instructions_value
+                replaced_instructions = True
+            elif value.startswith("developer_instructions="):
+                command[index + 1] = developer_value
+                replaced_developer = True
+            elif value.startswith("features.view_image="):
+                command[index + 1] = "features.view_image=false"
+            elif value.startswith("model_reasoning_effort="):
+                command[index + 1] = 'model_reasoning_effort="medium"'
+        if not replaced_instructions:
             raise SharedCodexRuntimeError(
                 "AionsHome Codex prompt override contract is incompatible"
             )
+        if not replaced_developer:
+            insert_at = (
+                len(command) - 2
+                if len(command) >= 2 and command[-2:] == ["app-server", "--stdio"]
+                else len(command)
+            )
+            command[insert_at:insert_at] = ["-c", developer_value]
         return tuple(command)
 
     def _load_runtime_data(

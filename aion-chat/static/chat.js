@@ -2689,7 +2689,13 @@ function renderPrivateMessageHTML(m) {
   const avatarSrc = isUser ? '/public/UserIcon.png' : '/public/AIIcon.png';
   const ttsBtn = !isUser ? `<button class="tts-replay-btn" onclick="replayTTS('${m.id}')" title="重听语音">🔊</button>` : '';
   const dbg = (m?.id && typeof msgDebugData !== 'undefined') ? msgDebugData?.[m.id] : null;
-  const modelLabel = isAssistant ? String(m?.model_key || dbg?.model_key || dbg?.model || '').trim() : '';
+  const formatBadge = v => (/^(?:(?:AGY\s+)?ACP|AGY) · Gemini\s+/i.test(v)
+    ? v.replace(/^(?:(?:AGY\s+)?ACP|AGY) · Gemini\s+/i, 'ACP · ')
+      .replace(/^(ACP · \d+(?:\.\d+)?)\s+([A-Za-z])/, '$1$2')
+      .replace(/\s+\(/, '(')
+    : v.replace(/^AGY ACP · /, 'ACP · '));
+  const rawModelLabel = isAssistant ? String(m?.model_key || dbg?.model_key || dbg?.model || '').trim() : '';
+  const modelLabel = rawModelLabel ? formatBadge(rawModelLabel) : '';
   const modelBadgeHtml = modelLabel ? `<span class="msg-model-badge" title="本次调用模型">${escHtml(modelLabel)}</span>` : '';
   const roleRow = `<div class="msg-role-row">${dotsLeft}<span class="msg-role-name">${escHtml(roleLabel)}</span><span class="msg-time">${time}</span>${dotsRight}${feedbackHtml}${ttsBtn}${modelBadgeHtml}${starBadge}<div class="msg-menu" id="menu_${m.id}">${actionsHtml}</div></div>`;
   const avatar = `<div class="msg-avatar-col"><img class="msg-avatar" src="${avatarSrc}" alt="" data-pat-target="${isUser ? 'user' : 'aion'}" role="button" tabindex="0" title="双击拍拍" aria-label="双击拍拍" draggable="false"></div>`;
@@ -2847,7 +2853,13 @@ function syncPrivateMsgModelBadge(msgId, explicitLabel = '') {
   if (!roleRow) return;
   const msgObj = typeof currentMessages !== 'undefined' ? currentMessages.find(item => item.id === msgId) : null;
   const dbg = typeof msgDebugData !== 'undefined' ? msgDebugData?.[msgId] : null;
-  const label = String(explicitLabel || msgObj?.model_key || dbg?.model_key || dbg?.model || '').trim();
+  const formatBadge = v => (/^(?:(?:AGY\s+)?ACP|AGY) · Gemini\s+/i.test(v)
+    ? v.replace(/^(?:(?:AGY\s+)?ACP|AGY) · Gemini\s+/i, 'ACP · ')
+      .replace(/^(ACP · \d+(?:\.\d+)?)\s+([A-Za-z])/, '$1$2')
+      .replace(/\s+\(/, '(')
+    : v.replace(/^AGY ACP · /, 'ACP · '));
+  const rawLabel = String(explicitLabel || msgObj?.model_key || dbg?.model_key || dbg?.model || '').trim();
+  const label = rawLabel ? formatBadge(rawLabel) : '';
   if (!label) return;
   const existing = roleRow.querySelector('.msg-model-badge');
   if (existing) {
@@ -6668,7 +6680,7 @@ function replaceSubPageFrame(frame) {
 function getSubPageFrame(url) {
   const path = subPagePath(url);
   if (!isPersistentSubPage(path)) {
-    transientSubPageFrame.sandbox.toggle('allow-downloads', ['/chat', '/album', '/theater'].includes(path)
+    transientSubPageFrame.sandbox.toggle('allow-downloads', ['/chat', '/album', '/theater', '/billiards'].includes(path)
       && new URL(url, location.origin).origin === location.origin);
     if (transientSubPageFrame.dataset.startupFrame === '1'
         && transientSubPageFrame.src === new URL(url, location.origin).href) {

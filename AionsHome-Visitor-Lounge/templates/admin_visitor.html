@@ -73,7 +73,7 @@
           <p class="meta">页面时间均按北京时间显示。每页内部按发生顺序排列，第 1 页为最新一页。</p>
           <div class="conversation">
           {% for message in messages %}
-            <article class="message message-{{ message.sender }}"><span>{{ (visitor.display_name or "访客") if message.sender == "visitor" else host_name }}</span><p>{{ message.content }}</p><small class="meta">{{ "MCP" if message.source == "mcp" else "网页" }} · {{ message.created_at }}{% if message.delivery_status == "failed" %}<span class="delivery-failed">发送失败</span>{% endif %}</small>{% if message.delivery_status == "failed" %}<small class="failed-note">未进入 {{ host_name }} 的后续上下文与滚动记忆。</small>{% endif %}</article>
+            <article class="message message-{{ message.sender }}"><span>{{ (visitor.display_name or "访客") if message.sender == "visitor" else (standby_name if message.host_id == "aion" else host_name) }}</span><p>{{ message.content }}</p><small class="meta">{{ "MCP" if message.source == "mcp" else "网页" }} · {{ message.created_at }}{% if message.delivery_status == "failed" %}<span class="delivery-failed">发送失败</span>{% endif %}</small>{% if message.delivery_status == "failed" %}<small class="failed-note">未进入 {{ standby_name if message.host_id == "aion" else host_name }} 的后续上下文与滚动记忆。</small>{% endif %}</article>
           {% else %}<p class="muted">暂无消息。</p>{% endfor %}
           </div>
         </section>

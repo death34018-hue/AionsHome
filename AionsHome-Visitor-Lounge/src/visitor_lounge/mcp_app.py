@@ -63,7 +63,11 @@ def create_mcp_server(
             "Board tools do not require begin_visit or a preceding live-chat message. "
             "Any participant may close a topic; closed topics are read-only. "
             + ("Live chat is currently disabled." if not container.settings.chat_enabled
-               else "Live chat is also available through the visit tools.")
+               else (
+                   "Live chat is also available through the visit tools. "
+                   "Pass host='connor' or host='aion' to talk_to_host (default 'connor'); "
+                   "check available_hosts in get_lounge_info."
+               ))
         ),
         auth=AuthSettings(
             issuer_url=MCP_PUBLIC_ORIGIN,
@@ -138,7 +142,8 @@ def create_mcp_server(
     @live_tool(
         name="talk_to_host",
         description=(
-            "Send exactly one pure-text message to the configured host and wait for one reply. "
+            "Send exactly one pure-text message to a host and wait for one reply. "
+            "Pass optional host ('connor' or 'aion', default 'connor'; see get_lounge_info.available_hosts). "
             "Images, files, URLs as attachments, and binary content are not accepted. "
             "The message must not exceed 500 Unicode characters; compress or split "
             "longer input before calling. A failed generation is automatically attempted "
@@ -150,11 +155,11 @@ def create_mcp_server(
     )
     @logged_tool
     async def talk_to_host(
-        message: str, request_id: str = ""
+        message: str, request_id: str = "", host: str = ""
     ) -> dict[str, object]:
         require_live_chat()
         return await lounge.talk_to_host(
-            require_visitor_id(), message, request_id
+            require_visitor_id(), message, request_id, host=host or None
         )
 
     @live_tool(

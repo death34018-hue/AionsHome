@@ -120,3 +120,49 @@ def test_shared_runtime_skips_dependencyless_worktree_and_uses_parent_checkout(
     )
 
     assert resolved.command[1] == str(local_script)
+
+
+def test_shared_runtime_injects_developer_instructions_and_hardens_lounge_flags(
+    tmp_path: Path,
+) -> None:
+    aionshome = tmp_path / "AionsHome"
+    script = aionshome / "Connor-Codex/node_modules/@openai/codex/bin/codex.js"
+    script.parent.mkdir(parents=True)
+    script.write_text("// fake local codex", "utf-8")
+    auth_home = aionshome / "existing-chat-home"
+    auth_home.mkdir()
+    (auth_home / "auth.json").write_text("{}", "utf-8")
+    provider = aionshome / "aion-chat/ai_providers.py"
+    provider.parent.mkdir(parents=True)
+    provider.write_text(
+        "\n".join(
+            [
+                f"_CODEX_SCRIPT = {str(script)!r}",
+                "def _build_codex_chat_command(node, script, workspace, model):",
+                "    return [node, script, '-c', 'model_reasoning_effort=\"high\"', '-c', 'model_instructions_file=\"owner.md\"', '-c', 'features.view_image=true', 'app-server', '--stdio']",
+                "def _build_codex_chat_environment():",
+                f"    return {{'PATH': 'node-path', 'NO_COLOR': '1', 'CODEX_HOME': {str(auth_home)!r}}}",
+            ]
+        ),
+        "utf-8",
+    )
+    lounge = aionshome / "AionsHome-Visitor-Lounge"
+    instructions = lounge / "config/codex_base.md"
+    instructions.parent.mkdir(parents=True)
+    instructions.write_text("visitor lounge base", "utf-8")
+
+    resolved = SharedCodexRuntime(
+        aionshome_root=aionshome,
+        python_executable=Path(sys.executable),
+    ).resolve(
+        lounge_root=lounge,
+        model="gpt-5.6-terra",
+        instructions_file=instructions,
+        developer_instructions="visitor lounge only",
+    )
+
+    assert 'model_reasoning_effort="medium"' in resolved.command
+    assert "features.view_image=false" in resolved.command
+    assert "features.view_image=true" not in resolved.command
+    assert f"developer_instructions={json.dumps('visitor lounge only')}" in resolved.command
+    assert resolved.command[-2:] == ("app-server", "--stdio")

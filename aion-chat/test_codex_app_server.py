@@ -266,6 +266,38 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("turn/interrupt", methods)
         self.assertTrue(process.stdin.closed)
 
+    async def test_sends_local_audio_inputs_only_when_audio_paths_provided(self):
+        for audio_paths, expected_tail in (
+            ([r"C:\audio\voice.wav"], [{"type": "localAudio", "path": r"C:\audio\voice.wav"}]),
+            ([], []),
+        ):
+            with self.subTest(audio_paths=audio_paths):
+                process = _FakeProcess(_happy_messages())
+
+                async def spawn(*_args, **_kwargs):
+                    return process
+
+                events = [
+                    event
+                    async for event in stream_codex_app_server(
+                        ["node", "codex.js", "app-server", "--stdio"],
+                        env={},
+                        cwd="workspace",
+                        model="gpt-6.3-astra",
+                        prompt="完整提示词",
+                        image_paths=[],
+                        audio_paths=audio_paths,
+                        reasoning_summary="auto",
+                        spawn=spawn,
+                    )
+                ]
+                self.assertTrue(any(event.kind == "completed" for event in events))
+                turn_params = process.stdin.messages[3]["params"]
+                self.assertEqual(
+                    turn_params["input"],
+                    [{"type": "text", "text": "完整提示词"}, *expected_tail],
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,7 +15,8 @@ max_generations = 1
 max_waiting = 3
 
 [features]
-chat_enabled = false
+chat_enabled = true
+aion_chat_enabled = true
 board_enabled = true
 
 [identity]

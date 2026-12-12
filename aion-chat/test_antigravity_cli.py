@@ -249,7 +249,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
         import config
 
         original = 'AGY · Gemini 4 Hydrogen (High)'
-        key = 'AGY ACP · Gemini 4 Hydrogen (High)'
+        key = 'ACP · 4Hydrogen(High)'
         catalog = {original: {'provider': 'antigravity_cli', 'model': 'gemini-4-hydrogen-high'}}
         before = dict(config.ANTIGRAVITY_MODELS)
         self.addCleanup(config.replace_antigravity_models, before)
@@ -257,6 +257,8 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(key, config.MODELS)
         self.assertNotIn(original, config.MODELS)  # Only the ACP route remains.
         self.assertEqual(config.resolve_model_key(original), key)
+        self.assertEqual(config.resolve_model_key('AGY ACP · Gemini 4 Hydrogen (High)'), key)
+        self.assertEqual(config.resolve_model_key('ACP · Gemini 4 Hydrogen (High)'), key)
         self.assertTrue(config.MODELS[key]['audio'])  # Gemini hears audio through read_file.
 
         async def events(*args, **kwargs):
@@ -310,15 +312,15 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
             'AGY · Gemini 4 Carbon (Medium)': {'provider': 'antigravity_cli', 'model': 'gemini-4-carbon-medium'},
             'AGY · Gemini 4 Carbon (High)': {'provider': 'antigravity_cli', 'model': 'gemini-4-carbon-high'},
         })
-        key = 'AGY ACP · Gemini 4 Carbon (Low)'
+        key = 'ACP · 4Carbon(Low)'
         self.assertEqual(config.MODELS.get(key), {
             'provider': 'antigravity_acp',
             'model': 'gemini-4-carbon-low',
             'vision': True,
             'audio': True,
         })
-        self.assertNotIn('AGY ACP · Gemini 4 Carbon (Medium)', config.MODELS)
-        self.assertNotIn('AGY ACP · Gemini 4 Carbon (High)', config.MODELS)
+        self.assertNotIn('ACP · 4Carbon(Medium)', config.MODELS)
+        self.assertNotIn('ACP · 4Carbon(High)', config.MODELS)
 
         initial_options = [{'id': 'model', 'currentValue': 'gemini-4-neon'},
                            {'id': 'thought_level', 'currentValue': 'high'}]
@@ -528,27 +530,27 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
         async def discover():
             calls.append(1)
             await release.wait()
-            return [{'model': 'gemini-3.8-flash-high', 'name': 'Gemini 3.8 Flash (High)'},
+            return [{'model': 'gemini-4-neon-low', 'name': 'Gemini 4 Neon (Low)'},
                     {'model': 'not-enabled-model', 'name': 'Not Enabled'}]
 
         before = dict(config.ANTIGRAVITY_MODELS)
         self.addCleanup(config.replace_antigravity_models, before)
-        config.replace_antigravity_models({'AGY · Saved': {'provider': 'antigravity_cli', 'model': 'gemini-3.8-flash-high'}})
+        config.replace_antigravity_models({'AGY · Saved': {'provider': 'antigravity_cli', 'model': 'gemini-4-neon-low'}})
         with tempfile.TemporaryDirectory() as directory, patch.object(
             config, 'ANTIGRAVITY_MODELS_PATH', Path(directory) / 'models.json'
         ), patch.object(settings.antigravity_cli, 'discover_models', discover), patch.object(
             settings.antigravity_cli, 'catalog_due', side_effect=[True, False]
         ), patch.object(settings, '_agy_catalog_refresh', None):
             rows = await asyncio.wait_for(settings.list_models(), .5)
-            self.assertIn('AGY ACP · Saved', [row['key'] for row in rows])
+            self.assertIn('ACP · Saved', [row['key'] for row in rows])
             release.set()
             await settings._agy_catalog_refresh
             rows = await settings.list_models()
-            self.assertIn('AGY ACP · Gemini 3.8 Flash (High)', [row['key'] for row in rows])
+            self.assertIn('ACP · 4Neon(Low)', [row['key'] for row in rows])
             saved = json.loads((Path(directory) / 'models.json').read_text(encoding='utf-8'))
         self.assertEqual(len(calls), 1)
         # Disabled models stay saved, so enabling one takes effect after a restart.
-        self.assertEqual(set(saved), {'AGY · Gemini 3.8 Flash (High)', 'AGY · Not Enabled'})
+        self.assertEqual(set(saved), {'AGY · Gemini 4 Neon (Low)', 'AGY · Not Enabled'})
 
     async def test_catalog_refreshes_every_six_hours_and_retries_failures_sooner(self):
         recent = agy.time.monotonic() - 600
@@ -590,7 +592,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
             with tempfile.TemporaryDirectory() as directory, patch.object(
                 config, 'ANTIGRAVITY_MODELS_PATH', Path(directory) / 'models.json'
             ), patch.object(agy, 'discover_models', AsyncMock(return_value=[
-                {'model': 'gemini-3.8-flash-high', 'name': 'Gemini 3.8 Flash (High)'},
+                {'model': 'gemini-4-neon-low', 'name': 'Gemini 4 Neon (Low)'},
                 {'model': 'claude-opus-5-5-medium', 'name': 'Claude Opus 5.5 (Medium)'},
                 {'model': 'gemini-3.1-pro-high', 'name': 'Gemini 3.1 Pro (High)'}
             ])), patch.object(settings, '_agy_catalog_refresh', None), patch.object(
@@ -600,21 +602,23 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
                 await settings._agy_catalog_refresh
                 rows = await settings.list_models()
                 self.assertEqual(len(config._read_antigravity_models()), 2)
-            route = next(row for row in rows if row['key'] == 'AGY ACP · Gemini 3.8 Flash (High)')
+            route = next(row for row in rows if row['key'] == 'ACP · 4Neon(Low)')
             self.assertEqual(route['provider'], 'antigravity_acp')
             self.assertEqual([row['key'] for row in rows if row['provider'].startswith('antigravity')],
-                             ['AGY ACP · Gemini 3.8 Flash (High)', 'AGY ACP · Claude Opus 5.5 (Medium)'])
+                             ['ACP · 4Neon(Low)', 'ACP · Claude Opus 5.5 (Medium)'])
             key = route['key']
             self.assertEqual(config.resolve_model_key(key), key)
-            # Saved choices of the removed AGY CLI routes now use ACP.
-            self.assertEqual(config.resolve_model_key('AGY · Gemini 3.8 Flash (High)'), key)
+            # Saved choices of the removed AGY CLI / unshortened ACP routes now map to ACP · 4Neon(Low).
+            self.assertEqual(config.resolve_model_key('AGY · Gemini 4 Neon (Low)'), key)
+            self.assertEqual(config.resolve_model_key('ACP · Gemini 4 Neon (Low)'), key)
+            self.assertEqual(config.resolve_model_key('AGY ACP · Gemini 4 Neon (Low)'), key)
             config.refresh_custom_models()
-            self.assertEqual(config.MODELS[key]['model'], 'gemini-3.8-flash-high')
+            self.assertEqual(config.MODELS[key]['model'], 'gemini-4-neon-low')
             self.assertFalse(config.is_model_deprecated(key))
-            self.assertNotIn('AGY ACP · Gemini 3.1 Pro (High)', config.MODELS)
+            self.assertNotIn('ACP · 3.1Pro(High)', config.MODELS)
             self.assertTrue(config.MODELS[key]['vision'])
             self.assertTrue(all(value['vision'] for value in config.ANTIGRAVITY_MODELS.values()))
-            catalog_key = 'AGY · Gemini 3.8 Flash (High)'
+            catalog_key = 'AGY · Gemini 4 Neon (Low)'
             self.assertTrue(config.ANTIGRAVITY_MODELS[catalog_key]['audio'])
             self.assertFalse(config.ANTIGRAVITY_MODELS['AGY · Claude Opus 5.5 (Medium)']['audio'])
             with tempfile.TemporaryDirectory() as directory, patch.object(
@@ -840,14 +844,14 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
         before = dict(config.ANTIGRAVITY_MODELS)
         self.addCleanup(config.replace_antigravity_models, before)
         config.replace_antigravity_models({
-            'AGY · Gemini 3.8 Flash (High)': {'provider': 'antigravity_cli', 'model': 'gemini-3.8-flash-high'},
+            'AGY · Gemini 4 Neon (Low)': {'provider': 'antigravity_cli', 'model': 'gemini-4-neon-low'},
             'AGY · Claude Opus 5.5 (Medium)': {'provider': 'antigravity_cli', 'model': 'claude-opus-5-5-medium'},
         })
         with tempfile.TemporaryDirectory() as directory:
             audio = Path(directory) / 'voice.webm'
             audio.write_bytes(b'webm-audio')
-            for key, expected in [('AGY ACP · Gemini 3.8 Flash (High)', (str(audio.resolve()),)),
-                                  ('AGY ACP · Claude Opus 5.5 (Medium)', ())]:
+            for key, expected in [('ACP · 4Neon(Low)', (str(audio.resolve()),)),
+                                  ('ACP · Claude Opus 5.5 (Medium)', ())]:
                 history = [{'role': 'user', 'content': '', 'attachments': [
                     {'type': 'voice', 'url': '/uploads/voice.webm', 'transcript': '浏览器录音'}]}]
                 _process_voice_attachments_in_history(history)

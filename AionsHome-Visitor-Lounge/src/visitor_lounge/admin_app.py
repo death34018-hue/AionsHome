@@ -562,7 +562,7 @@ class AdminService:
                 dict(row)
                 for row in conn.execute(
                     """
-                    SELECT id, sender, content, created_at, source, delivery_status
+                    SELECT id, sender, content, created_at, source, delivery_status, host_id
                     FROM messages WHERE visitor_id = ?
                     ORDER BY rowid DESC LIMIT ? OFFSET ?
                     """,
@@ -1195,6 +1195,7 @@ def create_admin_app(container: Container) -> FastAPI:
             context={
                 **detail,
                 "host_name": container.settings.host_display_name,
+                "standby_name": container.settings.standby_display_name,
             },
         )
         service.mark_summary_notifications_delivered(visitor_id, notification_ids)

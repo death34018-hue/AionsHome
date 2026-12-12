@@ -374,3 +374,40 @@ def test_mcp_server_publishes_chatgpt_oauth_metadata(tmp_path, database):
     assert request_id_schema["type"] == "string"
     assert request_id_schema["default"] == ""
     assert "request_id" not in talk.parameters["required"]
+
+    host_schema = talk.parameters["properties"]["host"]
+    assert host_schema["type"] == "string"
+    assert host_schema["default"] == ""
+    assert "host" not in talk.parameters["required"]
+
+
+def test_mcp_get_lounge_info_exposes_both_available_hosts(tmp_path):
+    from visitor_lounge.container import Container
+    from visitor_lounge.database import Database
+    from visitor_lounge.mcp_service import McpLoungeService
+    from visitor_lounge.turn_coordinator import VisitorTurnCoordinator
+    from visitor_lounge.visitor_service import VisitorService
+
+    class NoCallAdapter:
+        async def generate(self, _prompt: str):
+            raise AssertionError("model must not be called")
+            yield  # pragma: no cover
+
+    database = Database(tmp_path / "lounge.sqlite3")
+    settings = _settings(tmp_path, database)
+    (tmp_path / "config").mkdir(exist_ok=True)
+    (tmp_path / "config" / "persona.md").write_text("Host persona", "utf-8")
+    database.initialize()
+    container = Container(
+        settings=settings,
+        database=database,
+        codex_adapter=NoCallAdapter(),
+        clock=lambda: NOW,
+    )
+    service = VisitorService(container)
+    lounge_mcp = McpLoungeService(container, service, VisitorTurnCoordinator(service))
+    visitor_id = VisitorRepository(database).create_unclaimed_visitor()
+
+    info = lounge_mcp.get_lounge_info(visitor_id)
+    assert info["default_host"] == "connor"
+    assert [h["id"] for h in info["available_hosts"]] == ["connor", "aion"]

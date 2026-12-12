@@ -57,6 +57,10 @@
     $('endDialog').querySelector('.dialog-close').hidden=ended;
     $('endKicker').textContent=completed?(single?'MATCH COMPLETE · 单局结束':'MATCH COMPLETE · 比赛结束'):'THE FINAL POCKET';
     $('endLobbyBtn').className=ended?'primary':'quiet';
+    const openGameTranscript=()=>{if(game?.id)location.href=`/billiards?transcript=${encodeURIComponent(game.id)}&from=game`;};
+    $('endTranscriptBtn').hidden=!(game.messages&&game.messages.length>0);
+    $('endTranscriptBtn').onclick=openGameTranscript;
+    $('chatTranscriptBtn').onclick=openGameTranscript;
     if(game.state.result){
       $('endTitle').textContent=completed?(game.players[match.winner]==='user'?'这一轮，你是冠军！':'本场冠军揭晓'):`${label(game.state.result.winner)}赢了这局`;
       if(completed){
@@ -294,7 +298,13 @@
             const full=await request(`/api/billiards/${saved.id}`);detail.replaceChildren();
             for(const report of full.result_reports||[])detail.append(element('div','history-rack',`第${report.rack}局 · ${labels[full.players[report.winner]]}获胜 · ${report.shots}杆 · ${report.reason}`));
             if(!(full.result_reports||[]).length)detail.append(element('p','','这场没有已结算的单局战报。'));
-            detail.append(element('h3','','桌边聊天'));
+            const chatHead=element('div','history-chat-head');
+            chatHead.append(element('h3','','桌边聊天'));
+            const openTranscript=element('button','history-open-transcript',full.messages.length?`独立看整局对话 · ${full.messages.length}条 ↗`:'独立长页视图 ↗');
+            openTranscript.type='button';
+            openTranscript.onclick=()=>{location.href=`/billiards?transcript=${encodeURIComponent(saved.id)}&from=history`;};
+            chatHead.append(openTranscript);
+            detail.append(chatHead);
             const chat=element('div','history-chat');
             for(const message of full.messages){const line=element('p');line.append(element('strong','',labels[message.sender]||message.sender),element('small','',`第${message.rack}局`),element('span','',`\n${message.text}`));chat.append(line);}
             if(!full.messages.length)chat.textContent='没有桌边聊天记录。';detail.append(chat);entry.dataset.loaded='yes';
@@ -426,7 +436,23 @@
     }catch(e){error(e.message);updateChallenge();}
   };
   request('/api/chatroom/config').then(config=>chatConfig=config).catch(()=>{});
-  const id=new URLSearchParams(location.search).get('game');
-  (id?loadGame(id):lobby()).catch(e=>error(e.message));
+  const params=new URLSearchParams(location.search);
+  const transcriptId=params.get('transcript');
+  if(transcriptId){
+    Billiards.Transcript.mount(transcriptId,{from:params.get('from')||''});
+    return;
+  }
+  const id=params.get('game');
+  if(id){
+    loadGame(id).catch(e=>error(e.message));
+  }else{
+    lobby().then(()=>{
+      if(params.get('history')==='1'){
+        $('historyDialog').showModal();
+        loadHistory(true);
+        history.replaceState(null,'','/billiards');
+      }
+    }).catch(e=>error(e.message));
+  }
   setInterval(poll,1000);
 })();

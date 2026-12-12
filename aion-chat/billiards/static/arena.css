@@ -76,6 +76,11 @@
 .history-entry[open] summary:after{content:"收起 −"}
 .history-detail{border-top:1px solid #62735144;padding-top:12px;margin-top:10px;color:#c2cdb6;font-size:12px;line-height:1.7}
 .history-rack{padding:6px 0}.history-detail h3{font-size:13px;margin:12px 0 6px;color:#daca9c}
+.history-chat-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:12px 0 8px}
+.history-chat-head h3{margin:0}
+.history-open-transcript{min-height:36px;padding:6px 12px;border:1px solid #c5a866;border-radius:999px;background:linear-gradient(135deg,#e2ca8e29,#bb9b5514);color:#f0d99e;font-size:12px;font-weight:500}
+.history-open-transcript:hover{background:linear-gradient(135deg,#e2ca8e3d,#bb9b5524)}
+#endTranscriptBtn{display:block;width:100%;margin:10px 0 0;min-height:44px;border-color:#b79c60;color:#ebd295}
 .history-chat{max-height:230px;overflow:auto;overscroll-behavior:contain;padding-right:5px}
 .history-chat p{font-size:12px!important;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0!important}
 .history-chat strong{color:#dec78f}.history-chat small{color:#8fa487;margin-left:8px}

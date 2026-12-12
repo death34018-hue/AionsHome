@@ -9,7 +9,7 @@ from pathlib import Path
 
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,7 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from visitor_lounge.background import BackgroundCoordinator
 from visitor_lounge.board import BoardRepository
 from visitor_lounge.board_api import visitor_board_router
-from visitor_lounge.container import Container
+from visitor_lounge.container import Container, publish_idle_visit_report
+from visitor_lounge.hosts import InvalidHost, configured_hosts
 from visitor_lounge.mcp_app import create_mcp_server
 from visitor_lounge.oauth_routes import register_oauth_routes
 from visitor_lounge.prompts import PromptBudgetExceeded, VisitorInputTooLong
@@ -121,6 +122,17 @@ def _visitor_ui_context(settings: Settings) -> dict[str, object]:
         "host_avatar": "/static/avatars/host.jpg",
         "standby_avatar": "/static/avatars/standby.png",
         "board_enabled": settings.board_enabled,
+        "chat_enabled": settings.chat_enabled,
+        "aion_chat_enabled": settings.aion_chat_enabled,
+        "hosts": [
+            {
+                "id": host.id,
+                "name": host.display_name,
+                "avatar": host.avatar,
+                "available": True,
+            }
+            for host in configured_hosts(settings)
+        ],
     }
 
 
@@ -166,6 +178,7 @@ class SendMessage(BaseModel):
     model_config = ConfigDict(extra="ignore")
     request_id: str = Field(min_length=1, max_length=128)
     text: str
+    host_id: str | None = None
 
 
 def create_visitor_app(container: Container) -> FastAPI:
@@ -179,6 +192,9 @@ def create_visitor_app(container: Container) -> FastAPI:
         prompt_builder=service.prompt_builder,
         scheduler=service.scheduler,
         clock=container.clock,
+        on_idle_visit_ended=lambda item: publish_idle_visit_report(
+            service.home_context, item
+        ),
     )
     container.visitor_service = service
     container.background = background
@@ -277,8 +293,52 @@ def create_visitor_app(container: Container) -> FastAPI:
             )
         if not container.settings.chat_enabled:
             raise HTTPException(status_code=403, detail="会客室暂未开放")
-        return templates.TemplateResponse(request=request, name="visitor_chat.html",
-                                          context=service.state(session.visitor_id))
+        return templates.TemplateResponse(
+            request=request,
+            name="visitor_chat.html",
+            context={**_visitor_ui_context(container.settings), **service.state(session.visitor_id)},
+        )
+
+    def _resolve_claimed_session(visitor_session: str | None):
+        session = sessions.resolve(visitor_session) if visitor_session else None
+        if session is None:
+            return None, None
+        visitor = repository.visitor(session.visitor_id)
+        if visitor.display_name is None:
+            return None, None
+        return session, visitor
+
+    @app.get("/chat")
+    async def visitor_chat_page(
+        request: Request,
+        visitor_session: str | None = Cookie(default=None, alias=COOKIE_NAME),
+    ):
+        session, _ = _resolve_claimed_session(visitor_session)
+        if session is None:
+            return RedirectResponse("/", status_code=303)
+        if not container.settings.chat_enabled:
+            raise HTTPException(status_code=403, detail="即时聊天暂未开放")
+        return templates.TemplateResponse(
+            request=request,
+            name="visitor_chat.html",
+            context={**_visitor_ui_context(container.settings), **service.state(session.visitor_id)},
+        )
+
+    @app.get("/board")
+    async def visitor_board_page(
+        request: Request,
+        visitor_session: str | None = Cookie(default=None, alias=COOKIE_NAME),
+    ):
+        session, visitor = _resolve_claimed_session(visitor_session)
+        if session is None or visitor is None:
+            return RedirectResponse("/", status_code=303)
+        if not container.settings.board_enabled:
+            raise HTTPException(status_code=403, detail="留言板暂未开放")
+        return templates.TemplateResponse(
+            request=request,
+            name="visitor_board.html",
+            context={**_visitor_ui_context(container.settings), "visitor_name": visitor.display_name},
+        )
 
     @app.post("/api/login")
     async def login(body: LoginBody, request: Request):
@@ -351,7 +411,10 @@ def create_visitor_app(container: Container) -> FastAPI:
                 request_id=body.request_id,
                 text=body.text,
                 source="web",
+                host_id=body.host_id,
             )
+        except InvalidHost:
+            raise HTTPException(status_code=422, detail="接待者不可用") from None
         except VisitorInputTooLong:
             raise HTTPException(
                 status_code=422,

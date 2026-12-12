@@ -23,6 +23,7 @@ class TurnSender(Protocol):
         request_id: str,
         text: str,
         source: MessageSource = "web",
+        host_id: str | None = None,
     ) -> SubmittedTurn: ...
 
     async def wait_for_job(
@@ -41,6 +42,7 @@ class TurnSubmission:
     text: str
     source: MessageSource
     result: asyncio.Future[SubmittedTurn]
+    host_id: str | None = None
 
 
 class VisitorTurnCoordinator:
@@ -67,6 +69,7 @@ class VisitorTurnCoordinator:
         text: str,
         *,
         source: MessageSource,
+        host_id: str | None = None,
     ) -> SubmittedTurn:
         async with self._lock:
             if self._shutting_down:
@@ -85,6 +88,7 @@ class VisitorTurnCoordinator:
                     request_id=request_id,
                     text=text,
                     source=source,
+                    host_id=host_id,
                     result=asyncio.get_running_loop().create_future(),
                 )
                 lane.append(submission)
@@ -134,6 +138,7 @@ class VisitorTurnCoordinator:
                     submission.request_id,
                     submission.text,
                     source=submission.source,
+                    host_id=submission.host_id,
                 )
                 if not submission.result.done():
                     submission.result.set_result(ticket)

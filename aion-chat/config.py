@@ -334,7 +334,7 @@ BUILTIN_MODELS = {
     "Ver·Neon(L)": {"provider": "vertex", "model": "gemini-4-neon", "vision": True, "audio": True, "thinking_level": "low"},
     "Codex-5.6-Sol":      {"provider": "codex_cli",  "model": "gpt-5.6-sol", "vision": True, "transport_mode": "safe_live"},
     "Codex-6.1-Sol":   {"provider": "codex_cli",  "model": "gpt-6.1-sol", "vision": True, "transport_mode": "safe_live"},
-    # "Codex-6.2-Astra": {"provider": "codex_cli",  "model": "gpt-6.2-astra", "vision": True, "transport_mode": "safe_live"},
+    "Codex-6.3-Astra": {"provider": "codex_cli",  "model": "gpt-6.3-astra", "vision": True, "audio": True, "transport_mode": "safe_live"},
     "Codex-6.2-Sol":   {"provider": "codex_cli",  "model": "gpt-6.2-sol", "vision": True, "transport_mode": "safe_live"},
 }
 
@@ -433,9 +433,25 @@ def normalize_custom_model_routes(value) -> list[dict]:
     return routes
 
 
+_ANTIGRAVITY_KEY_PREFIXES = ("AGY ACP · ", "AGY · ", "ACP · ")
+
+
+def format_antigravity_acp_key(key: str) -> str:
+    cleaned = _clean_text(key)
+    for prefix in _ANTIGRAVITY_KEY_PREFIXES:
+        if cleaned.startswith(prefix):
+            body = cleaned[len(prefix):].strip()
+            if re.match(r"^Gemini\s+", body, flags=re.IGNORECASE):
+                body = re.sub(r"^Gemini\s+", "", body, count=1, flags=re.IGNORECASE)
+                body = re.sub(r"^(\d+(?:\.\d+)?)\s+([A-Za-z])", r"\1\2", body)
+                body = re.sub(r"\s+\(", "(", body)
+            return f"ACP · {body}"
+    return cleaned
+
+
 def _antigravity_routes() -> dict:
     return {
-        key.replace("AGY · ", "ACP · ", 1): {**cfg, "provider": "antigravity_acp"}
+        format_antigravity_acp_key(key): {**cfg, "provider": "antigravity_acp"}
         for key, cfg in ANTIGRAVITY_MODELS.items()
         if cfg["model"] in ANTIGRAVITY_ACP_ENABLED_MODELS
     }
@@ -514,8 +530,8 @@ def iter_visible_models():
 
 def resolve_model_key(model_key: str | None) -> str:
     key = _clean_text(model_key)
-    if key.startswith("AGY · "):  # Saved choices of the removed AGY CLI routes use ACP.
-        key = key.replace("AGY · ", "AGY ACP · ", 1)
+    if key and key not in MODELS and key.startswith(_ANTIGRAVITY_KEY_PREFIXES):
+        key = format_antigravity_acp_key(key)
     candidates = [key, _clean_text(DEFAULT_MODEL)]
     for key in candidates:
         if key in MODELS and not is_model_deprecated(key):

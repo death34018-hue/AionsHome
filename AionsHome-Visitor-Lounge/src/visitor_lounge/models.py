@@ -8,6 +8,7 @@ from typing import Literal, Mapping
 VisitorKind = Literal["human", "external_ai"]
 MessageSource = Literal["web", "mcp"]
 DeliveryStatus = Literal["accepted", "failed"]
+HostId = Literal["connor", "aion"]
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,7 @@ class GenerationRequest:
     prompt: str
     kind: Literal["chat", "summary"] = "chat"
     source: MessageSource = "web"
+    host_id: HostId = "connor"
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,7 @@ class Message:
     created_at: datetime
     source: MessageSource = "web"
     delivery_status: DeliveryStatus = "accepted"
+    host_id: HostId | None = None
 
 
 @dataclass(frozen=True)
@@ -99,6 +102,7 @@ class GenerationJobRecord:
     output_tokens: int
     created_at: datetime
     finished_at: datetime | None
+    host_id: HostId = "connor"
 
 
 @dataclass(frozen=True)

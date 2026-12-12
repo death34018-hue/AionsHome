@@ -253,7 +253,7 @@ async def stream_with_kitchen(messages, generate, *, actor, scope, parent_id, qu
             context = await read_context(actor=actor, status=status, state=state, query=query)
             if context:
                 active += [{'role':'assistant','content':''.join(round_text)},
-                           {'role':'system','content':context+'\n上面assistant是本条回复已经发出的内容与指令。只接着补充查询结果，不重复开场、观点、提醒或已经发出的功能指令。按用户原意决定是否附菜单，不再请求查询。'}]
+                           {'role':'user','content':context+'\n上面assistant是本条回复已经发出的内容与指令。只接着补充查询结果，不重复开场、观点、提醒或已经发出的功能指令。按用户原意决定是否附菜单，不再请求查询。'}]
                 separate_continuation = visible_chars > 0
                 continue
         if not menu_request and (state['cards'] or state['payloads'] or state['protocol_error']):
@@ -268,7 +268,7 @@ async def stream_with_kitchen(messages, generate, *, actor, scope, parent_id, qu
             state['payloads'] = [p for p in state['payloads'] if state['queried'] and has_fresh_dish(p)]
             state['protocol_error'] = False
             if not state['payloads'] and not visible_chars and round_index == 0 and state['epoch'] is not None:
-                active += [{'role':'system','content':'用户这句话没有索要菜单。接着当前话题，用普通聊天文字回应。'}]
+                active += [{'role':'user','content':'用户这句话没有索要菜单。接着当前话题，用普通聊天文字回应。'}]
                 continue
             if not state['payloads'] and not visible_chars and round_index and kitchen.enabled():
                 yield '记得啦。'
@@ -285,13 +285,13 @@ async def stream_with_kitchen(messages, generate, *, actor, scope, parent_id, qu
             if not complete:
                 state['protocol_error'] = True
                 if round_index < 2 and kitchen.enabled():
-                    active += [{'role':'assistant','content':''.join(round_text)}, {'role':'system','content':
+                    active += [{'role':'assistant','content':''.join(round_text)}, {'role':'user','content':
                                '请补上自己的完整新卡，options含两顿不同的饭，不指定午晚餐，不重发旧卡或重复正文。需要核对库存时，可主动用[KITCHEN:查看]，等查询回执再继续。'}]
                     continue
         foreign = await reject_foreign_proposals(state,actor) if state['epoch'] is not None else False
         if foreign and not state['payloads'] and not state['cards'] and round_index < 2 and kitchen.enabled():
             active += [{'role':'assistant','content':''.join(round_text)},
-                       {'role':'system','content':'刚才引用的是另一位尚未被用户确认的提案，不能当作你的。请补上你自己独立的KITCHEN_MENU与留言，不重复前面的正文。需要核对库存时，可主动用[KITCHEN:查看]，等查询回执再继续。'}]
+                       {'role':'user','content':'刚才引用的是另一位尚未被用户确认的提案，不能当作你的。请补上你自己独立的KITCHEN_MENU与留言，不重复前面的正文。需要核对库存时，可主动用[KITCHEN:查看]，等查询回执再继续。'}]
             continue
         break
     if not visible_chars and (state['payloads'] or state['cards']) and kitchen.enabled():

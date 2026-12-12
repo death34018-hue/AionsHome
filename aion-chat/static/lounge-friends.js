@@ -144,8 +144,31 @@
     }
   }
 
-  function actorName(actorId) {
-    return state.actors.find(actor => actor.id === actorId)?.display_name || 'AI';
+  function actorName(actorId, actorsOverride = null) {
+    const list = Array.isArray(actorsOverride) ? actorsOverride : state.actors;
+    return list.find(actor => actor.id === actorId)?.display_name || (actorId === 'aion' ? 'Aion' : actorId === 'connor' ? 'Connor' : 'AI');
+  }
+
+  function visitHostsLabel(visit, fallbackActorId, actorsOverride = null) {
+    const hostIds = Array.isArray(visit?.host_ids) && visit.host_ids.length
+      ? visit.host_ids
+      : [fallbackActorId];
+    const names = [...new Set(hostIds)].map(id => actorName(id, actorsOverride));
+    return names.length > 1 ? `${names.join(' · ')} 共同接待` : `${names[0]}接待`;
+  }
+
+  function visitMessageSenderLabel(message, visit, fallbackActorId, actorsOverride = null) {
+    if (message?.direction === 'inbound') {
+      const partner = visitPartnerName(visit);
+      const isJoint = Array.isArray(visit?.host_ids) && visit.host_ids.length > 1;
+      if (isJoint && message?.target_host_id) {
+        return `${partner} → ${actorName(message.target_host_id, actorsOverride)}`;
+      }
+      return partner;
+    }
+    if (message?.speaker_id === 'system') return '会客室';
+    if (message?.speaker_id) return actorName(message.speaker_id, actorsOverride);
+    return actorName(fallbackActorId, actorsOverride);
   }
 
   function friendName(friendId) {
@@ -537,9 +560,12 @@
           textElement(documentRef, 'span', `visit-direction ${visit.direction === 'inbound' ? 'inbound' : 'outbound'}`, visit.direction === 'inbound' ? '被拜访' : '拜访'),
           textElement(documentRef, 'strong', '', visitPartnerName(visit)),
         );
+        const summaryTopic = visit.direction === 'inbound' && Array.isArray(visit.host_ids) && visit.host_ids.length > 1
+          ? `${visitHostsLabel(visit, actorId)} · ${visit.topic || '来家里做客'}`
+          : (visit.topic || (visit.direction === 'inbound' ? '来家里做客' : '未填写主题'));
         main.append(
           title,
-          textElement(documentRef, 'span', 'visit-summary-topic', visit.topic || (visit.direction === 'inbound' ? '来家里做客' : '未填写主题')),
+          textElement(documentRef, 'span', 'visit-summary-topic', summaryTopic),
         );
         const meta = documentRef.createElement('span');
         meta.className = 'visit-summary-meta';
@@ -662,7 +688,7 @@
     thread.setAttribute('aria-label', `${visitTitle(visit)}的聊天记录`);
     const messages = Array.isArray(visit?.messages) ? visit.messages : [];
     if (visit?.direction === 'inbound') {
-      thread.appendChild(textElement(documentRef, 'p', 'visit-meta', `${actorName(actorId)}接待 · 来访记录仅供查看`));
+      thread.appendChild(textElement(documentRef, 'p', 'visit-meta', `${visitHostsLabel(visit, actorId)} · 来访记录仅供查看`));
     }
     if (visit?.status === 'interrupted' || visit?.status === 'rejected') {
       thread.appendChild(textElement(
@@ -681,7 +707,7 @@
       const bubble = documentRef.createElement('div');
       bubble.className = `visit-message ${direction}`;
       bubble.append(
-        textElement(documentRef, 'span', 'visit-message-sender', direction === 'inbound' ? visitPartnerName(visit) : actorName(actorId)),
+        textElement(documentRef, 'span', 'visit-message-sender', visitMessageSenderLabel(message, visit, actorId)),
         textElement(documentRef, 'p', 'visit-message-text', message.content || ''),
         textElement(documentRef, 'time', 'visit-message-time', messageTimeText(message.created_at)),
       );
@@ -747,6 +773,8 @@
     saveFriend,
     visitStatusText,
     visitTitle,
+    visitHostsLabel,
+    visitMessageSenderLabel,
     visitReasonText,
     withVisitingActor,
   };

@@ -411,6 +411,49 @@ class CodexCliMinimalModeAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[User]\n你好", captured["prompt"])
 
 
+    async def test_stream_ai_forwards_audio_only_for_audio_enabled_codex_models(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            voice_file = Path(tmpdir) / "voice.wav"
+            voice_file.write_bytes(b"RIFF-unit")
+            calls = []
+
+            async def fake_stream(*_args, **kwargs):
+                calls.append(kwargs)
+                yield CodexAppServerEvent("text_delta", text="听到了")
+                yield CodexAppServerEvent("completed")
+
+            history = [{
+                "role": "user",
+                "content": "听一下",
+                "attachments": [{"type": "voice", "url": "/uploads/voice.wav"}],
+            }]
+            with (
+                patch.object(ai_providers, "_CODEX_SCRIPT", "codex.js"),
+                patch.object(ai_providers, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)),
+                patch.object(ai_providers, "stream_codex_app_server", fake_stream),
+                patch.object(ai_providers, "_build_codex_chat_environment", return_value={}),
+                patch.object(ai_providers, "_resolve_attachment_path", return_value=voice_file),
+                patch.object(ai_providers, "record_cli_prompt", AsyncMock()),
+            ):
+                _ = [
+                    chunk
+                    async for chunk in ai_providers.stream_ai(
+                        history, "Codex-6.3-Astra", include_device_context=False
+                    )
+                ]
+                _ = [
+                    chunk
+                    async for chunk in ai_providers.stream_ai(
+                        history, "Codex-6.2-Sol", include_device_context=False
+                    )
+                ]
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["audio_paths"], [str(voice_file.resolve())])
+        self.assertNotIn("@", calls[0]["prompt"])
+        self.assertEqual(calls[1]["audio_paths"], [])
+
+
 class CodexRuntimeConfigTests(unittest.TestCase):
     def test_reasoning_summary_is_configurable_with_safe_auto_fallback(self):
         self.assertEqual(ai_providers._codex_reasoning_summary({}), "auto")

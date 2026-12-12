@@ -1102,6 +1102,59 @@ class KitchenChatTests(KitchenFixture):
         self.assertEqual(messages[0]['content'], tools)
         self.assertEqual(''.join(result),'故事继续。')
 
+    async def test_kitchen_continuations_end_with_user_turn_for_gemini_and_relays(self):
+        import ai_providers
+        import kitchen_chat as chat
+
+        # 1. [KITCHEN:查看] receipt continuation
+        lookup_calls = []
+        async def generate_lookup(messages):
+            lookup_calls.append(list(messages))
+            if len(lookup_calls) == 1:
+                yield '先看看冰箱。[KITCHEN:查看]'
+            else:
+                yield '库存看好啦。' + self.menu_protocol()
+        with patch.object(chat, 'actor_name', return_value='AI'), patch.object(self.k, 'notify', AsyncMock()):
+            await self.collect(generate_lookup, '今天吃啥？')
+        self.assertEqual(len(lookup_calls), 2)
+        self.assertEqual([m['role'] for m in lookup_calls[1][-2:]], ['assistant', 'user'])
+        self.assertIn('[小厨房本次查询]', lookup_calls[1][-1]['content'])
+        self.assertEqual(ai_providers.build_gemini_contents(lookup_calls[1])[-1]['role'], 'user')
+
+        # 2. Incomplete menu repair continuation
+        repair_calls = []
+        async def generate_repair(messages):
+            repair_calls.append(list(messages))
+            yield '[KITCHEN_MENU]{"options":[]}[/KITCHEN_MENU]' if len(repair_calls) == 1 else self.menu_protocol()
+        with patch.object(chat, 'read_context', AsyncMock(side_effect=AssertionError('unexpected lookup'))):
+            await self.collect(generate_repair, '重新出两份菜单')
+        self.assertEqual(len(repair_calls), 2)
+        self.assertEqual([m['role'] for m in repair_calls[1][-2:]], ['assistant', 'user'])
+        self.assertEqual(ai_providers.build_gemini_contents(repair_calls[1])[-1]['role'], 'user')
+
+        # 3. Foreign proposal rejection continuation
+        payload = json.loads(self.menu_protocol().split('[KITCHEN_MENU]')[1].split('[/KITCHEN_MENU]')[0])
+        foreign = await self.k.save_menu(payload, actor='aion', epoch=(await self.k.state())['epoch'])
+        foreign_calls = []
+        async def generate_foreign(messages):
+            foreign_calls.append(list(messages))
+            yield '[KITCHEN_CARD:' + foreign['id'] + ']' if len(foreign_calls) == 1 else self.menu_protocol()
+        with patch.object(self.k, 'notify', AsyncMock()):
+            await self.collect(generate_foreign, '今天吃啥？', actor='connor')
+        self.assertEqual(len(foreign_calls), 2)
+        self.assertEqual([m['role'] for m in foreign_calls[1][-2:]], ['assistant', 'user'])
+        self.assertEqual(ai_providers.build_gemini_contents(foreign_calls[1])[-1]['role'], 'user')
+
+        # 4. Non-menu fallback continuation
+        plain_calls = []
+        async def generate_plain(messages):
+            plain_calls.append(list(messages))
+            yield '[KITCHEN_CARD:' + foreign['id'] + ']' if len(plain_calls) == 1 else '收到啦。'
+        await self.collect(generate_plain, '我刚到家')
+        self.assertEqual(len(plain_calls), 2)
+        self.assertEqual(plain_calls[1][-1]['role'], 'user')
+        self.assertEqual(ai_providers.build_gemini_contents(plain_calls[1])[-1]['role'], 'user')
+
     async def test_favorite_categories_and_dishes_lifecycle_and_isolation(self):
         from fastapi import HTTPException
         from routes import kitchen as kitchen_routes

@@ -124,7 +124,8 @@ CREATE TABLE IF NOT EXISTS messages (
     source TEXT NOT NULL DEFAULT 'web'
         CHECK(source IN ('web', 'mcp')),
     delivery_status TEXT NOT NULL DEFAULT 'accepted'
-        CHECK(delivery_status IN ('accepted', 'failed'))
+        CHECK(delivery_status IN ('accepted', 'failed')),
+    host_id TEXT CHECK(host_id IN ('connor', 'aion'))
 );
 
 CREATE TABLE IF NOT EXISTS board_threads (
@@ -277,6 +278,7 @@ CREATE TABLE IF NOT EXISTS generation_jobs (
     quota_window_id TEXT REFERENCES quota_windows(id) ON DELETE SET NULL,
     request_id TEXT NOT NULL UNIQUE,
     kind TEXT NOT NULL CHECK(kind IN ('chat', 'summary')),
+    host_id TEXT NOT NULL DEFAULT 'connor' CHECK(host_id IN ('connor', 'aion')),
     status TEXT NOT NULL CHECK(status IN (
         'queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted'
     )),

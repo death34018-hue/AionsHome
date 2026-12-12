@@ -171,10 +171,25 @@ def test_login_claim_cookie_and_generic_denial(lounge):
         connection.execute(
             "UPDATE visitors SET status = 'paused' WHERE id = ?", (paused_id,)
         )
+    paused_login = client.post("/api/login", json={"key": paused_key, "device_id": "x"})
+    assert paused_login.status_code == 200
+    paused_send = client.post(
+        "/api/messages",
+        headers={"Cookie": f"visitor_session={paused_login.cookies['visitor_session']}"},
+        json={"request_id": "paused-send", "text": "你好"},
+    )
+    assert paused_send.status_code == 403
+
+    revoked_id, revoked_key, _ = _identity(lounge, name="吊销访客")
+    with lounge["database"].transaction(immediate=True) as connection:
+        connection.execute(
+            "UPDATE visitor_keys SET revoked_at = ? WHERE visitor_id = ?",
+            (NOW.isoformat(), revoked_id),
+        )
     unknown = client.post("/api/login", json={"key": "unknown", "device_id": "x"})
-    paused = client.post("/api/login", json={"key": paused_key, "device_id": "x"})
-    assert unknown.status_code == paused.status_code == 401
-    assert unknown.json() == paused.json()
+    revoked = client.post("/api/login", json={"key": revoked_key, "device_id": "x"})
+    assert unknown.status_code == revoked.status_code == 401
+    assert unknown.json() == revoked.json()
     assert key not in logged_in.text + denied.text + claimed.text
 
 
@@ -188,9 +203,9 @@ def test_first_claim_and_return_after_suspension_add_one_no_cost_welcome(lounge)
     assert claimed.status_code == 200
     first_state = client.get("/api/state").json()
     assert [m["content"] for m in first_state["messages"]] == [
-        "欢迎，朋友甲。这里是小鬣狗家的会客室，我是 Connor，由我来接待你。有什么想和我聊聊的吗？"
+        "欢迎，朋友甲。这里是会客室，我是林间接待人，由我来接待你。有什么想和我聊聊的吗？"
     ]
-    assert first_state["quota"]["remaining"] == 10
+    assert first_state["quota"]["remaining"] == 15
 
     lounge["repository"].set_status(visitor_id, "suspended")
     with lounge["database"].transaction(immediate=True) as connection:
@@ -205,7 +220,7 @@ def test_first_claim_and_return_after_suspension_add_one_no_cost_welcome(lounge)
     assert [m["content"] for m in returned["messages"]][-1] == (
         "再次见到你很开心，朋友甲。今天想和我聊些什么？"
     )
-    assert returned["quota"]["remaining"] == 10
+    assert returned["quota"]["remaining"] == 15
 
 
 def test_idle_suspended_visitor_login_resumes_without_resetting_history_or_quota(
@@ -241,15 +256,16 @@ def test_idle_suspended_visitor_login_resumes_without_resetting_history_or_quota
     assert logged_in.status_code == 200
     assert lounge["repository"].visitor(visitor_id).status == "active"
     assert state.status_code == 200
-    assert state.json()["quota"]["remaining"] == 9
+    assert state.json()["quota"]["remaining"] == 14
     assert [item["content"] for item in state.json()["messages"]] == [
-        "先前保留的消息"
+        "先前保留的消息",
+        "再次见到你很开心，回来访客。今天想和我聊些什么？",
     ]
 
 
 def test_chat_state_is_configured_scoped_and_limited_to_ten_messages(lounge):
     visitor_id, _, cookie = _identity(lounge, name="配置访客")
-    for number in range(12):
+    for number in range(32):
         lounge["messages"].append(
             visitor_id,
             "visitor" if number % 2 == 0 else "host",
@@ -266,9 +282,9 @@ def test_chat_state_is_configured_scoped_and_limited_to_ten_messages(lounge):
     assert state["host_name"] == "林间接待人"
     assert state["visitor_name"] == "配置访客"
     assert [message["content"] for message in state["messages"]] == [
-        f"message-{number}" for number in range(2, 12)
+        f"message-{number}" for number in range(2, 32)
     ]
-    assert state["quota"]["remaining"] == 10
+    assert state["quota"]["remaining"] == 15
 
     page = lounge["client"].get(
         "/", headers={"Cookie": f"visitor_session={cookie}"}
@@ -290,23 +306,20 @@ def test_chat_prompt_injects_only_the_three_most_recent_coarse_summaries(lounge)
         visitor_id, "visitor", "摘要来源", created_at=NOW
     )
     with lounge["database"].transaction(immediate=True) as connection:
-        connection.executemany(
+        connection.execute(
             """
             INSERT INTO summaries
                 (id, visitor_id, first_message_id, last_message_id, text, created_at)
             VALUES (?, ?, ?, ?, ?, ?)
             """,
-            [
-                (
-                    f"summary-{number}",
-                    visitor_id,
-                    source.id,
-                    source.id,
-                    f"coarse-summary-{number}",
-                    NOW.replace(microsecond=number).isoformat(),
-                )
-                for number in range(4)
-            ],
+            (
+                "summary-latest",
+                visitor_id,
+                source.id,
+                source.id,
+                "rolling-visitor-summary",
+                NOW.isoformat(),
+            ),
         )
 
     sent = lounge["client"].post(
@@ -323,8 +336,7 @@ def test_chat_prompt_injects_only_the_three_most_recent_coarse_summaries(lounge)
         streamed.read()
 
     prompt = lounge["adapter"].prompts[-1]
-    assert "coarse-summary-0" not in prompt
-    assert all(f"coarse-summary-{number}" in prompt for number in range(1, 4))
+    assert "rolling-visitor-summary" in prompt
 
 
 def test_next_chat_prompt_uses_live_global_persona(lounge):
@@ -699,3 +711,108 @@ def test_browser_counts_code_points_and_does_not_html_truncate(lounge, project_r
 
     assert "maxlength" not in textarea
     assert result.returncode == 0, result.stderr
+
+
+def test_dual_host_routing_and_shared_timeline_attribution(tmp_path, database):
+    class AionAdapter:
+        def __init__(self) -> None:
+            self.prompts: list[str] = []
+
+        async def generate(self, prompt: str) -> AsyncIterator[GenerationChunk]:
+            self.prompts.append(prompt)
+            yield GenerationChunk(kind="text", text="我是 Aion，收到啦。")
+            yield GenerationChunk(
+                kind="usage", usage={"input_tokens": 15, "output_tokens": 6}
+            )
+            yield GenerationChunk(kind="completed", action="continue")
+
+    root = tmp_path / "AionsHome-Visitor-Lounge"
+    (root / "config").mkdir(parents=True)
+    (root / "config" / "persona.md").write_text("温和接待访客。", encoding="utf-8")
+    settings = Settings(
+        root=root,
+        database_path=database.path,
+        visitor_host="127.0.0.1",
+        visitor_port=8001,
+        admin_host="127.0.0.1",
+        admin_port=8002,
+        max_generations=1,
+        max_generations_hard_limit=2,
+        max_waiting=3,
+        queue_timeout_seconds=120,
+        generation_timeout_seconds=120,
+        key_pepper=b"key-pepper",
+        master_key=Fernet.generate_key(),
+        session_secret=b"session-secret",
+        codex_workdir=root / ".runtime" / "codex-workdir",
+        host_display_name="Connor",
+        standby_display_name="Aion",
+        aion_chat_enabled=True,
+    )
+    database.initialize()
+    repository = VisitorRepository(database)
+    keys = KeyService(repository, settings)
+    sessions = SessionService(repository, settings)
+    connor_adapter = RecordingAdapter()
+    aion_adapter = AionAdapter()
+    container = Container(
+        settings=settings,
+        database=database,
+        codex_adapter=connor_adapter,
+        aion_adapter=aion_adapter,
+        clock=lambda: NOW,
+        resource_sampler=lambda: type(
+            "Sample", (), {"cpu_percent": 0.0, "available_memory_bytes": 3 * 1024**3}
+        )(),
+    )
+    app = create_visitor_app(container)
+    with TestClient(app) as client:
+        visitor_id = repository.create_unclaimed_visitor()
+        repository.claim_name(visitor_id, "双接待访客", "1")
+        cookie = sessions.issue(visitor_id, "device-1")
+        headers = {"Cookie": f"visitor_session={cookie}"}
+
+        invalid = client.post(
+            "/api/messages",
+            headers=headers,
+            json={"request_id": "bad-host", "text": "你好", "host_id": "nobody"},
+        )
+        assert invalid.status_code == 422
+
+        sent_aion = client.post(
+            "/api/messages",
+            headers=headers,
+            json={"request_id": "req-aion", "text": "找 Aion 聊", "host_id": "aion"},
+        )
+        assert sent_aion.status_code == 202
+        with client.stream(
+            "GET",
+            f"/api/jobs/{sent_aion.json()['job_id']}/events",
+            headers=headers,
+        ) as streamed:
+            streamed.read()
+
+        sent_connor = client.post(
+            "/api/messages",
+            headers=headers,
+            json={"request_id": "req-connor", "text": "找 Connor 聊", "host_id": "connor"},
+        )
+        assert sent_connor.status_code == 202
+        with client.stream(
+            "GET",
+            f"/api/jobs/{sent_connor.json()['job_id']}/events",
+            headers=headers,
+        ) as streamed:
+            streamed.read()
+
+        state = client.get("/api/state", headers=headers).json()
+        assert len(aion_adapter.prompts) == 1
+        assert len(connor_adapter.prompts) == 1
+        assert "[对Aion说] 找 Aion 聊" in connor_adapter.prompts[0]
+        assert "[Aion] 我是 Aion，收到啦。" in connor_adapter.prompts[0]
+        assert state["active_host_id"] == "connor"
+        host_messages = [m for m in state["messages"] if m["sender"] == "host"]
+        assert [(m["host_id"], m["host_name"], m["content"]) for m in host_messages] == [
+            ("aion", "Aion", "我是 Aion，收到啦。"),
+            ("connor", "Connor", "欢迎。"),
+        ]

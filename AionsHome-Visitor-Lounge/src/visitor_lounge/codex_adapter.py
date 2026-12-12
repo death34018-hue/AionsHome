@@ -353,6 +353,7 @@ class CodexAdapter:
                     "approvalPolicy": "never",
                     "sandbox": "read-only",
                     "ephemeral": True,
+                    "developerInstructions": LOUNGE_DEVELOPER_INSTRUCTIONS,
                 },
                 inbound_budget,
                 deadline=request_deadline,

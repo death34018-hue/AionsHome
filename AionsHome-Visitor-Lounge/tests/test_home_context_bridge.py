@@ -282,3 +282,68 @@ def test_talk_to_host_treats_blank_request_id_as_omitted():
     )
 
     assert result == {"status": "visitor_paused"}
+
+
+def test_bridge_supports_actor_id_and_streams_host_reply(tmp_path):
+    import json
+    import pytest
+
+    token_path = tmp_path / "bridge.key"
+    token_path.write_text("bridge-secret", encoding="utf-8")
+    seen_payloads = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_payloads.append((request.url.path, body))
+        if request.url.path.endswith("/host-context"):
+            return httpx.Response(200, json={"trusted_home_context_blocks": []})
+        if request.url.path.endswith("/host-reply"):
+            if body.get("prompt") == "trigger-error":
+                return httpx.Response(
+                    200,
+                    content=b'{"kind":"error","detail":"upstream failed"}\n',
+                )
+            lines = (
+                '{"kind":"text","text":"你好，我是 Aion。"}\n'
+                '{"kind":"text","text":"<<LOUNGE_ACTION:continue>>"}\n'
+                '{"kind":"usage","usage":{"input_tokens":12,"output_tokens":7}}\n'
+                '{"kind":"done"}\n'
+            ).encode("utf-8")
+            return httpx.Response(200, content=lines)
+        return httpx.Response(200, json={"ok": True})
+
+    bridge = HomeContextBridge(token_path, transport=httpx.MockTransport(handler))
+
+    async def scenario():
+        await bridge.fetch("hello", [], actor_id="aion")
+        await bridge.publish_reception_report(
+            "来访朋友",
+            [{"direction": "inbound", "content": "你好"}],
+            turn_count=1,
+            actor_id="aion",
+        )
+        chunks = [
+            chunk
+            async for chunk in bridge.stream_host_reply(
+                actor_id="aion",
+                prompt="prompt-for-aion",
+            )
+        ]
+        assert [c.text for c in chunks if c.kind == "text"] == ["你好，我是 Aion。"]
+        assert [dict(c.usage) for c in chunks if c.kind == "usage"] == [
+            {"input_tokens": 12, "output_tokens": 7}
+        ]
+        assert chunks[-1].kind == "completed"
+        assert chunks[-1].action == "continue"
+
+        with pytest.raises(RuntimeError, match="upstream failed"):
+            async for _ in bridge.stream_host_reply(
+                actor_id="aion",
+                prompt="trigger-error",
+            ):
+                pass
+
+    asyncio.run(scenario())
+    assert seen_payloads[0][1]["actor_id"] == "aion"
+    assert seen_payloads[1][1]["actor_id"] == "aion"
+    assert seen_payloads[2][1]["actor_id"] == "aion"

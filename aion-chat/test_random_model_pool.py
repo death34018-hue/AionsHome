@@ -567,6 +567,25 @@ class PlanARandomPoolAndBadgeTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(seen, ["Pool-A1", "Pool-C1", "Pool-A1", "Pool-C1", "Pool-A1", "Pool-C1"])
 
+    def test_migrates_legacy_agy_acp_keys_in_pool_and_config(self):
+        models = {"ACP · 4Neon(Low)": {"provider": "antigravity_acp", "model": "gemini-4-neon-low", "vision": True}}
+        valid = chatroom.filter_valid_random_models(
+            "aion",
+            ["AGY · Gemini 4 Neon (Low)", "AGY ACP · Gemini 4 Neon (Low)", "ACP · Gemini 4 Neon (Low)"],
+            available_models=models,
+        )
+        self.assertEqual(valid, ["ACP · 4Neon(Low)"])
+
+        with patch.dict(chatroom.MODELS, models, clear=True):
+            normalized = chatroom._normalize_chatroom_config({
+                "aion_model": "ACP · Gemini 4 Neon (Low)",
+                "connor_model": "AGY ACP · Gemini 4 Neon (Low)",
+                "aion_random_models": ["AGY · Gemini 4 Neon (Low)", "ACP · Gemini 4 Neon (Low)"],
+            })
+        self.assertEqual(normalized["aion_model"], "ACP · 4Neon(Low)")
+        self.assertEqual(normalized["connor_model"], "ACP · 4Neon(Low)")
+        self.assertEqual(normalized["aion_random_models"], ["ACP · 4Neon(Low)"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from html import escape
 import unicodedata
 
@@ -108,10 +108,12 @@ class PromptBuilder:
         *,
         persona_text: str,
         host_display_name: str,
+        host_names: Mapping[str, str] | None = None,
         token_counter: Callable[[str], int] = count_tokens,
     ) -> None:
         self.persona_text = persona_text
         self.host_display_name = host_display_name
+        self.host_names = dict(host_names) if host_names is not None else {}
         self._token_counter = token_counter
 
     def count_tokens(self, text: str) -> int:
@@ -168,7 +170,7 @@ class PromptBuilder:
             for item in summaries[-MAX_SUMMARIES:]
         )
         visitor_context.extend(
-            self._wrap(self._message_tag(item), item.content)
+            self._wrap(self._message_tag(item), self._format_history_message(item))
             for item in recent_history
         )
         visitor_identity = [
@@ -241,7 +243,7 @@ class PromptBuilder:
                 self._wrap("untrusted-existing-memory", previous_memory.text)
             )
         optional = [
-            self._wrap(self._message_tag(item), item.content)
+            self._wrap(self._message_tag(item), self._format_history_message(item))
             for item in messages
         ]
         return self._trim_oldest_context(
@@ -344,6 +346,18 @@ class PromptBuilder:
             for character in bounded
         ]
         return " ".join("".join(sanitized).split())
+
+    def _format_history_message(self, message: Message) -> str:
+        if len(self.host_names) <= 1 or not message.host_id:
+            return message.content
+        speaker = self.host_names.get(message.host_id)
+        if not speaker:
+            return message.content
+        if message.sender == "host":
+            return f"[{speaker}] {message.content}"
+        if message.sender == "visitor":
+            return f"[对{speaker}说] {message.content}"
+        return message.content
 
     @staticmethod
     def _message_tag(message: Message) -> str:

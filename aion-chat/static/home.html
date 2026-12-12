@@ -630,8 +630,8 @@ const APPS = [
   { id: 'album', name: '相册', icon: '/public/funIcon_0033_相册.png', url: '/album' },
   { id: 'image-studio', name: '画图室', icon: '/public/image-studio-icon.svg?v=20261203', url: '/image-studio' },
   { id: 'taobao', name: '逛淘宝', icon: '/public/funIcon_0034_逛淘宝.png', url: '/taobao' },
-  { id: 'lounge-friends', name: '好友串门', icon: '/public/funIcon_0030_好友串门.png', url: '/lounge-friends',
-    board: { name: '会客室', icon: '/public/funIcon_0036_留言板.png', url: '/lounge-board' } },
+  { id: 'lounge-friends', name: '好友串门', icon: '/public/funIcon_0030_好友串门.png', url: '/lounge-friends' },
+  { id: 'lounge-board', name: '留言板', icon: '/public/funIcon_0036_留言板.png', url: '/lounge-board' },
   { id: 'xhs-lite', name: '小红书',   icon: '/public/funIcon_0024_小红书.png',  url: '/xhs-lite' },
   { id: 'wishes',   name: '许愿池',   icon: '/public/funIcon_0023_许愿池.png',  url: '/wishes' },
   { id: 'doodle-board', name: '涂鸦板', icon: '/public/doodle-board-icon.svg?v=20261129', url: '/doodle-board' },
@@ -1390,13 +1390,6 @@ gridStyle.setProperty('--home-row-height', `${PAGE_ROW_HEIGHT}px`);
 gridStyle.setProperty('--home-row-gap', `${PAGE_ROW_GAP}px`);
 loadLayout();
 renderApps();
-fetch('/api/lounge-board/features').then(response => response.json()).then(features => {
-  if (!features.board_enabled || features.chat_enabled) return;
-  const entry = APPS.find(app => app.id === 'lounge-friends');
-  if (!entry) return;
-  Object.assign(entry, entry.board);
-  renderApps();
-}).catch(() => {});
 syncLayoutFromServer();
 updateClock();
 setInterval(updateClock, 15000);

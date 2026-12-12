@@ -7,7 +7,7 @@ const test = require('node:test');
 const ROOT = __dirname;
 const SCRIPT_PATH = path.join(ROOT, 'static', 'lounge-friends.js');
 const HTML_PATH = path.join(ROOT, 'static', 'lounge-friends.html');
-const COMMON_PATH = path.join(ROOT, 'static', 'common.js');
+const HOME_PATH = path.join(ROOT, 'static', 'home.html');
 const STYLE_PATH = path.join(ROOT, 'static', 'lounge-friends.css');
 
 test('history initially selects the companion and preserves an explicit actor choice', () => {
@@ -129,7 +129,7 @@ test('immediate visit request allows the full coordinator lifecycle', async () =
 
 test('visitor key is entered through a password control and common navigation links the page', () => {
   const html = fs.readFileSync(HTML_PATH, 'utf8');
-  const common = fs.readFileSync(COMMON_PATH, 'utf8');
+  const common = fs.readFileSync(HOME_PATH, 'utf8');
 
   assert.match(
     html,
@@ -262,4 +262,37 @@ test('same actor is busy only while its immediate visit request is pending', asy
   release('done');
   assert.equal(await operation, 'done');
   assert.equal(visitingActorIds.has('actor-primary'), false);
+});
+
+
+test('joint reception labels real speaker and visitor target per message', () => {
+  const ui = require(SCRIPT_PATH);
+  const actors = [
+    { id: 'aion', display_name: 'Aion' },
+    { id: 'connor', display_name: 'Connor' },
+  ];
+  const jointVisit = {
+    direction: 'inbound',
+    partner_name: '官方网页的Aion',
+    host_ids: ['aion', 'connor'],
+  };
+
+  assert.equal(ui.visitHostsLabel(jointVisit, 'connor', actors), 'Aion · Connor 共同接待');
+  assert.equal(ui.visitHostsLabel({ direction: 'inbound', host_ids: ['connor'] }, 'connor', actors), 'Connor接待');
+  assert.equal(
+    ui.visitMessageSenderLabel({ direction: 'outbound', speaker_id: 'system' }, jointVisit, 'connor', actors),
+    '会客室',
+  );
+  assert.equal(
+    ui.visitMessageSenderLabel({ direction: 'outbound', speaker_id: 'aion' }, jointVisit, 'connor', actors),
+    'Aion',
+  );
+  assert.equal(
+    ui.visitMessageSenderLabel({ direction: 'outbound', speaker_id: 'connor' }, jointVisit, 'aion', actors),
+    'Connor',
+  );
+  assert.equal(
+    ui.visitMessageSenderLabel({ direction: 'inbound', target_host_id: 'aion' }, jointVisit, 'connor', actors),
+    '官方网页的Aion → Aion',
+  );
 });

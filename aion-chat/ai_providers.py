@@ -1733,11 +1733,13 @@ def _apply_codex_usage_meta(meta: dict | None, usage: dict | None) -> None:
 
 @logged_ai_call("codex_cli")
 async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
-                         temperature: float | None = None, max_tokens: int | None = None):
+                         temperature: float | None = None, max_tokens: int | None = None,
+                         *, include_audio: bool = False):
     """通过请求级 Codex App Server 会话增量返回正文与可读推理摘要。"""
     image_paths = _collect_cli_image_paths(messages)
+    audio_paths = _collect_cli_media_paths(messages, "audio/") if include_audio else ()
     developer_instructions, remaining_messages = _split_codex_chat_messages(messages)
-    prompt = _build_cli_prompt(remaining_messages, include_image_refs=False)
+    prompt = _build_cli_prompt(remaining_messages, include_image_refs=False, include_audio_refs=False)
 
     node = shutil.which("node") or "node"
     if not _CODEX_SCRIPT:
@@ -1763,7 +1765,7 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                 prompt,
                 instructions_file=_CODEX_COMPANION_INSTRUCTIONS_FILE,
                 developer=developer_instructions,
-                images=image_paths,
+                images=(*image_paths, *audio_paths),
             )
             async for event in own_stream(stream_codex_app_server(
                 cmd,
@@ -1772,6 +1774,7 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
                 model=model,
                 prompt=prompt,
                 image_paths=list(image_paths),
+                audio_paths=list(audio_paths),
                 reasoning_summary=_codex_reasoning_summary(),
                 developer_instructions=developer_instructions,
             )):
@@ -2139,7 +2142,10 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
             async for chunk in call_antigravity_acp(normalized, cfg["model"], meta):
                 yield chunk
         elif cfg["provider"] == "codex_cli":
-            async for chunk in call_codex_cli(normalized, cfg["model"], meta, temperature, max_tokens):
+            async for chunk in call_codex_cli(
+                normalized, cfg["model"], meta, temperature, max_tokens,
+                include_audio=bool(cfg.get("audio", False)),
+            ):
                 yield chunk
         else:
             yield f"[閿欒] 鏈煡 provider: {cfg.get('provider')}"

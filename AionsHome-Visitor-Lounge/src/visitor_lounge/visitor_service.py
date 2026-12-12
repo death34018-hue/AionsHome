@@ -11,6 +11,11 @@ from uuid import uuid4
 from visitor_lounge.content_safety import detect_credential_category
 from visitor_lounge.container import Container
 from visitor_lounge.home_context_bridge import HomeContextBridge
+from visitor_lounge.hosts import (
+    configured_hosts,
+    host_profile,
+    normalize_host_id,
+)
 from visitor_lounge.models import (
     GenerationRequest,
     GenerationJobRecord,
@@ -74,11 +79,13 @@ class QueueTicketSnapshot:
 
 
 class _PromptGenerationAdapter:
-    def __init__(self, adapter: object) -> None:
-        self._adapter = adapter
+    def __init__(self, container: Container) -> None:
+        self._container = container
 
     def generate(self, request: GenerationRequest):
-        return self._adapter.generate(request.prompt)  # type: ignore[attr-defined,no-any-return]
+        if request.host_id == "aion" and self._container.aion_adapter is not None:
+            return self._container.aion_adapter.generate(request.prompt)  # type: ignore[attr-defined,no-any-return]
+        return self._container.codex_adapter.generate(request.prompt)  # type: ignore[attr-defined,no-any-return]
 
 
 class VisitorService:
@@ -104,6 +111,10 @@ class VisitorService:
         self.prompt_builder = PromptBuilder(
             persona_text=persona_text,
             host_display_name=container.settings.host_display_name,
+            host_names={
+                host.id: host.display_name
+                for host in configured_hosts(container.settings)
+            },
         )
         self.home_context = HomeContextBridge(
             container.settings.root.parent
@@ -117,7 +128,7 @@ class VisitorService:
         self.scheduler = GenerationScheduler(
             database=container.database,
             quota=self.quota,
-            adapter=_PromptGenerationAdapter(container.codex_adapter),
+            adapter=_PromptGenerationAdapter(container),
             settings=container.settings,
             resource_gate=resource_gate,
             clock=container.clock,
@@ -136,6 +147,7 @@ class VisitorService:
         request_id: str,
         text: str,
         source: MessageSource = "web",
+        host_id: str | None = None,
     ) -> QueueTicket | QueueTicketSnapshot:
         try:
             existing_job = self.repository.job(request_id)
@@ -149,6 +161,7 @@ class VisitorService:
                 position=self.scheduler.queue_position(existing_job.id),
             )
 
+        resolved_host = normalize_host_id(host_id, self.container.settings)
         reception = self.reception.get()
         if not reception.lounge_enabled:
             raise LoungeClosed()
@@ -178,6 +191,7 @@ class VisitorService:
             validated,
             self.container.clock(),
             source=source,
+            host_id=resolved_host,
         )
         job = self.repository.job(request_id)
         history = [
@@ -197,10 +211,18 @@ class VisitorService:
                     }
                     for item in history[-6:]
                 ],
+                actor_id=resolved_host,
             )
+            hosts_map = {
+                host.id: host.display_name
+                for host in configured_hosts(self.container.settings)
+            }
             prompt_builder = PromptBuilder(
                 persona_text=reception.persona_text,
-                host_display_name=self.container.settings.host_display_name,
+                host_display_name=host_profile(
+                    resolved_host, self.container.settings
+                ).display_name,
+                host_names=hosts_map,
             )
             prompt = prompt_builder.chat(
                 visitor.display_name,
@@ -217,6 +239,7 @@ class VisitorService:
                 message_id=job.message_id or "",
                 prompt=prompt,
                 source=source,
+                host_id=resolved_host,
             )
             return await self.scheduler.submit(request)
         except BaseException:
@@ -320,12 +343,35 @@ class VisitorService:
                 "queue_position": self.scheduler.queue_position(job.id),
                 "visible_text": job.visible_text,
                 "action": job.action,
+                "host_id": job.host_id,
             }
+        hosts = [
+            {
+                "id": host.id,
+                "name": host.display_name,
+                "avatar": host.avatar,
+                "available": True,
+            }
+            for host in configured_hosts(self.container.settings)
+        ]
+        active_host_id = "connor"
+        if job is not None and job.host_id in {"connor", "aion"}:
+            active_host_id = job.host_id
+        else:
+            for item in reversed(recent):
+                if item.sender == "host" and item.host_id in {"connor", "aion"}:
+                    active_host_id = item.host_id
+                    break
+        if active_host_id == "aion" and not self.container.settings.aion_chat_enabled:
+            active_host_id = "connor"
         return {
             "host_name": self.container.settings.host_display_name,
             "standby_name": self.container.settings.standby_display_name,
             "host_avatar": "/static/avatars/host.jpg",
             "standby_avatar": "/static/avatars/standby.png",
+            "aion_chat_enabled": self.container.settings.aion_chat_enabled,
+            "hosts": hosts,
+            "active_host_id": active_host_id,
             "visitor_name": visitor.display_name,
             "visitor_status": visitor.status,
             "visitor_kind": visitor.visitor_kind,
@@ -343,6 +389,17 @@ class VisitorService:
                     "created_at": message.created_at.isoformat(),
                     "source": message.source,
                     "delivery_status": message.delivery_status,
+                    "host_id": (
+                        message.host_id
+                        or ("connor" if message.sender == "host" else None)
+                    ),
+                    "host_name": (
+                        host_profile(
+                            message.host_id, self.container.settings
+                        ).display_name
+                        if message.sender == "host"
+                        else None
+                    ),
                 }
                 for message in recent
             ],

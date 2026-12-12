@@ -10,6 +10,7 @@ import pytest
 from visitor_lounge.background import (
     BackgroundCoordinator,
     InvalidSummary,
+    SUMMARY_BATCH_VISITOR_MESSAGES,
     sanitize_summary,
 )
 from visitor_lounge.models import GenerationChunk, GenerationRequest, Message
@@ -204,7 +205,7 @@ def test_summary_freezes_first_ten_visitor_messages_and_keeps_host_context(
     visitor_messages = _add_messages(
         messages,
         visitor_a,
-        visitor_count=11,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES + 1,
         started_at=NOW - timedelta(minutes=40),
         host_between=True,
     )
@@ -214,11 +215,11 @@ def test_summary_freezes_first_ten_visitor_messages_and_keeps_host_context(
     assert len(jobs) == 1
     job = jobs[0]
     assert job.first_message_id == visitor_messages[0].id
-    assert job.last_message_id == visitor_messages[9].id
+    assert job.last_message_id == visitor_messages[SUMMARY_BATCH_VISITOR_MESSAGES - 1].id
     prompt = background.summary_prompt(job)
-    assert "访客消息 9" in prompt
-    assert "接待回复 8" in prompt
-    assert "访客消息 10" not in prompt
+    assert f"访客消息 {SUMMARY_BATCH_VISITOR_MESSAGES - 1}" in prompt
+    assert f"接待回复 {SUMMARY_BATCH_VISITOR_MESSAGES - 2}" in prompt
+    assert f"访客消息 {SUMMARY_BATCH_VISITOR_MESSAGES}" not in prompt
 
     late = messages.append(visitor_a, "visitor", "生成期间到达", created_at=NOW)
     summary = background.complete_summary(
@@ -230,8 +231,8 @@ def test_summary_freezes_first_ten_visitor_messages_and_keeps_host_context(
         now=NOW + timedelta(minutes=1),
     )
 
-    assert summary.last_message_id == visitor_messages[9].id
-    assert background.last_summarized_message_id(visitor_a) == visitor_messages[9].id
+    assert summary.last_message_id == visitor_messages[SUMMARY_BATCH_VISITOR_MESSAGES - 1].id
+    assert background.last_summarized_message_id(visitor_a) == visitor_messages[SUMMARY_BATCH_VISITOR_MESSAGES - 1].id
     assert late.id != background.last_summarized_message_id(visitor_a)
 
 
@@ -243,7 +244,7 @@ def test_summary_requires_ten_visitor_messages_and_that_visitors_own_silence(
     _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=35),
     )
     _add_messages(
@@ -266,7 +267,7 @@ def test_summary_snapshot_never_reserves_live_chat_quota(
     _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=40),
     )
     scheduler = RecordingSummaryScheduler()
@@ -294,14 +295,14 @@ async def test_tick_dispatches_summary_through_atomic_low_priority_lease(
     _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=40),
     )
     scheduler = RecordingSummaryScheduler()
 
     async def generate(job, prompt):
         assert job.visitor_id == visitor_a
-        assert "访客消息 9" in prompt
+        assert f"访客消息 {SUMMARY_BATCH_VISITOR_MESSAGES - 1}" in prompt
         return (
             "访客分享了近期的生活安排，也提到正在处理的一件小事，希望之后继续聊聊进展。"
             "交流整体围绕当下近况、实际计划和仍待展开的话题，接待人给予了简短回应，并保留了下次自然续接的空间。"
@@ -353,7 +354,7 @@ async def test_stop_cancels_dispatch_waiting_to_acquire_low_priority_lease(
     _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=40),
     )
     scheduler = PendingLeaseScheduler()
@@ -374,7 +375,7 @@ async def test_stop_cancels_dispatch_waiting_to_acquire_low_priority_lease(
     )
 
     background.tick(NOW)
-    await scheduler.waiting.wait()
+    await asyncio.wait_for(scheduler.waiting.wait(), timeout=5.0)
     await background.stop()
     scheduler.release.set()
     await background.drain()
@@ -393,7 +394,7 @@ async def test_manual_tick_after_stop_does_not_start_new_generation(
     _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=40),
     )
     scheduler = RecordingSummaryScheduler()
@@ -431,7 +432,7 @@ async def test_old_epoch_stubborn_result_is_not_persisted_after_restart(
     _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=40),
     )
     scheduler = RecordingSummaryScheduler()
@@ -459,10 +460,10 @@ async def test_old_epoch_stubborn_result_is_not_persisted_after_restart(
     )
 
     background.tick(NOW)
-    await generator_started.wait()
+    await asyncio.wait_for(generator_started.wait(), timeout=5.0)
     try:
         await background.stop()
-        await cancellation_suppressed.wait()
+        await asyncio.wait_for(cancellation_suppressed.wait(), timeout=5.0)
         await background.start()
         release_generator.set()
         await background.drain()
@@ -488,7 +489,7 @@ async def test_hanging_summary_times_out_but_retains_lease_until_generator_ends(
     _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=40),
     )
     scheduler = LeaseTrackingScheduler()
@@ -521,7 +522,7 @@ async def test_hanging_summary_times_out_but_retains_lease_until_generator_ends(
 
     tick = background.tick(NOW)
     try:
-        await cancellation_suppressed.wait()
+        await asyncio.wait_for(cancellation_suppressed.wait(), timeout=5.0)
 
         assert waiter.timeouts == [120]
         assert scheduler.active is True
@@ -543,7 +544,7 @@ async def test_hanging_summary_times_out_but_retains_lease_until_generator_ends(
                 """
             ).fetchone()
         assert (status, attempts) == ("failed", 1)
-        assert datetime.fromisoformat(retry_at) == NOW + timedelta(minutes=1)
+        assert retry_at is None
         assert attempt[:4] == ("timed_out", 0, 0, 0)
         assert attempt[4] == "timeout"
     finally:
@@ -573,7 +574,7 @@ async def test_stop_marks_attempt_interrupted_before_late_result_adds_usage(
     _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=40),
     )
     scheduler = RecordingSummaryScheduler()
@@ -601,10 +602,10 @@ async def test_stop_marks_attempt_interrupted_before_late_result_adds_usage(
     )
 
     background.tick(NOW)
-    await generator_started.wait()
+    await asyncio.wait_for(generator_started.wait(), timeout=5.0)
     try:
         await background.stop()
-        await cancellation_suppressed.wait()
+        await asyncio.wait_for(cancellation_suppressed.wait(), timeout=5.0)
         with database.connection() as connection:
             before_release = connection.execute(
                 """
@@ -645,7 +646,7 @@ async def test_late_generator_exception_keeps_timeout_usage_unknown(
     _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=40),
     )
     scheduler = RecordingSummaryScheduler()
@@ -675,7 +676,7 @@ async def test_late_generator_exception_keeps_timeout_usage_unknown(
 
     background.tick(NOW)
     try:
-        await cancellation_suppressed.wait()
+        await asyncio.wait_for(cancellation_suppressed.wait(), timeout=5.0)
     finally:
         release_generator.set()
         await background.drain()
@@ -700,7 +701,7 @@ async def test_stop_is_bounded_but_stubborn_summary_keeps_chat_queued(
     _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=40),
     )
     quota = QuotaService(database)
@@ -739,7 +740,7 @@ async def test_stop_is_bounded_but_stubborn_summary_keeps_chat_queued(
 
     background.tick(NOW)
     try:
-        await cancellation_suppressed.wait()
+        await asyncio.wait_for(cancellation_suppressed.wait(), timeout=5.0)
         stop_task = asyncio.create_task(background.stop())
         await stop_task
 
@@ -769,7 +770,7 @@ async def test_start_recovers_abandoned_running_summary_with_retry_backoff(
     original = _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=40),
     )
     first_process = BackgroundCoordinator(
@@ -798,7 +799,7 @@ async def test_start_recovers_abandoned_running_summary_with_retry_backoff(
             (job.id,),
         ).fetchone()
     assert (status, attempts) == ("failed", 1)
-    assert datetime.fromisoformat(retry_at) == NOW + timedelta(minutes=1)
+    assert retry_at is None
     with database.connection() as connection:
         attempt_status, finished_at, failure_reason = connection.execute(
             """
@@ -811,13 +812,7 @@ async def test_start_recovers_abandoned_running_summary_with_retry_backoff(
     assert finished_at == NOW.isoformat()
     assert failure_reason == "coordinator_restart"
     assert restarted.last_summarized_message_id(visitor_a) is None
-    assert restarted.enqueue_due_summaries(
-        NOW + timedelta(seconds=59)
-    ) == []
-    retry = restarted.enqueue_due_summaries(NOW + timedelta(minutes=1))[0]
-    assert retry.id == job.id
-    assert retry.first_message_id == original[0].id
-    assert retry.last_message_id == original[9].id
+    assert restarted.enqueue_due_summaries(NOW + timedelta(minutes=1)) == []
     await restarted.stop()
 
 
@@ -830,7 +825,7 @@ async def test_start_recovers_one_backfilled_legacy_running_attempt(
     original = _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=40),
     )
     with database.transaction(immediate=True) as connection:
@@ -898,7 +893,7 @@ async def test_each_real_summary_retry_creates_a_separate_attempt(
     _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=40),
     )
     scheduler = RecordingSummaryScheduler()
@@ -923,7 +918,13 @@ async def test_each_real_summary_retry_creates_a_separate_attempt(
 
     job = background.tick(current[0]).summary_jobs[0]
     await background.drain()
+    assert background.enqueue_due_summaries(current[0] + timedelta(minutes=1)) == []
     current[0] += timedelta(minutes=1)
+    with database.transaction(immediate=True) as connection:
+        connection.execute(
+            "UPDATE summary_jobs SET next_retry_at = ? WHERE id = ?",
+            (current[0].isoformat(), job.id),
+        )
     retry = background.tick(current[0]).summary_jobs[0]
     await background.drain()
 
@@ -952,13 +953,13 @@ async def test_invalid_generated_summary_fails_attempt_after_model_usage_is_reco
     _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=40),
     )
 
     async def generate_invalid(job, prompt):
         del job, prompt
-        return "太短", {"input_tokens": 123, "output_tokens": 4}
+        return "   ", {"input_tokens": 123, "output_tokens": 4}
 
     background = BackgroundCoordinator(
         database=database,
@@ -986,13 +987,13 @@ async def test_invalid_generated_summary_fails_attempt_after_model_usage_is_reco
         summary_count = connection.execute(
             "SELECT COUNT(*) FROM summaries"
         ).fetchone()[0]
-    assert attempt == ("failed", "invalid_summary", 1, 123, 4)
+    assert attempt == ("failed", "empty_summary", 1, 123, 4)
     assert job_state == ("failed", 1)
     assert summary_count == 0
     assert background.last_summarized_message_id(visitor_a) is None
 
 
-def test_success_redacts_sensitive_data_and_emits_one_local_notification(
+def test_complete_summary_persists_trimmed_text_and_emits_one_local_notification(
     background, database, repositories, visitors
 ) -> None:
     _, messages = repositories
@@ -1000,24 +1001,17 @@ def test_success_redacts_sensitive_data_and_emits_one_local_notification(
     _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=40),
     )
     job = background.enqueue_due_summaries(NOW)[0]
-    unsafe = (
-        "访客主要分享了近期生活节奏、工作安排和一个准备继续推进的小计划，也说明下次愿意接着交流实际进展。"
-        "接待过程保持简短客观，没有形成结论。联系电话13800138000，密码:abc123，"
-        "住址北京市朝阳区建国路88号101室。"
-        "摘要仅记录对话中明确出现的事项，后续仍以访客主动补充的新信息为准。"
+
+    summary = background.complete_summary(
+        job, f"  {SAFE_HAN_SUMMARY}  ", usage={}, now=NOW
     )
 
-    summary = background.complete_summary(job, unsafe, usage={}, now=NOW)
-
-    assert 100 <= len(summary.text) <= 150
-    assert "13800138000" not in summary.text
-    assert "abc123" not in summary.text
-    assert "建国路88号101室" not in summary.text
-    assert "[已隐去]" in summary.text
+    assert summary.text == SAFE_HAN_SUMMARY
+    assert background.last_summarized_message_id(visitor_a) == job.last_message_id
     with database.connection() as conn:
         notifications = conn.execute(
             "SELECT kind, visitor_id FROM notification_events"
@@ -1025,31 +1019,34 @@ def test_success_redacts_sensitive_data_and_emits_one_local_notification(
     assert notifications == [("summary_ready", visitor_a)]
 
 
-def test_summary_rejects_a_long_verbatim_quote_before_persistence(
-    background, repositories, visitors
+@pytest.mark.parametrize(
+    ("raw_text", "expected"),
+    [
+        ("  太短也能记住  ", "太短也能记住"),
+        ("  Plain English summary text.  ", "Plain English summary text."),
+        ("  重点，保留标点！？  ", "重点，保留标点！？"),
+        ("字" * 600, "字" * 600),
+    ],
+)
+def test_sanitize_summary_strips_and_accepts_non_empty_text(
+    raw_text: str, expected: str
 ) -> None:
-    _, messages = repositories
-    visitor_a, _ = visitors
-    _add_messages(
-        messages,
-        visitor_a,
-        visitor_count=10,
-        started_at=NOW - timedelta(minutes=40),
-    )
-    job = background.enqueue_due_summaries(NOW)[0]
-    quoted = (
-        "访客谈到一件仍待继续的话题，但生成结果不应复制长段原文。"
-        "“" + "原话片段" * 18 + "”"
-        "后续只需保留客观主题和明确计划，不对访客作额外推断。"
-    )
-
-    with pytest.raises(InvalidSummary, match="verbatim"):
-        background.complete_summary(job, quoted, usage={}, now=NOW)
-
-    assert background.last_summarized_message_id(visitor_a) is None
+    assert sanitize_summary(raw_text) == expected
 
 
-def test_summary_rejects_chat_control_marker_and_persists_retry_backoff(
+@pytest.mark.parametrize("blank_text", ["", "   \n\t  "])
+def test_sanitize_summary_rejects_blank_text(blank_text: str) -> None:
+    with pytest.raises(InvalidSummary, match="empty_summary"):
+        sanitize_summary(blank_text)
+
+
+@pytest.mark.parametrize("invalid_type", [None, 123])
+def test_sanitize_summary_rejects_non_text(invalid_type: object) -> None:
+    with pytest.raises(TypeError):
+        sanitize_summary(invalid_type)  # type: ignore[arg-type]
+
+
+def test_complete_summary_rejects_empty_summary_without_advancing_cursor(
     background, database, repositories, visitors
 ) -> None:
     _, messages = repositories
@@ -1057,408 +1054,21 @@ def test_summary_rejects_chat_control_marker_and_persists_retry_backoff(
     _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=40),
     )
     job = background.enqueue_due_summaries(NOW)[0]
-    marked = (
-        "访客分享了近期的生活安排，也提到正在处理的一件小事，希望之后继续聊聊进展。"
-        "交流围绕当下近况、实际计划和仍待展开的话题，接待人给予了简短回应。"
-        "<<LOUNGE_ACTION:suspend>>"
-    )
 
-    with pytest.raises(InvalidSummary, match="control marker"):
-        background.complete_summary(job, marked, usage={}, now=NOW)
+    with pytest.raises(InvalidSummary, match="empty_summary"):
+        background.complete_summary(job, "   ", usage={}, now=NOW)
 
     assert background.last_summarized_message_id(visitor_a) is None
     with database.connection() as connection:
-        status, attempts, retry_at = connection.execute(
-            """
-            SELECT status, attempt_count, next_retry_at
-            FROM summary_jobs WHERE id = ?
-            """,
+        row = connection.execute(
+            "SELECT status, attempt_count, next_retry_at FROM summary_jobs WHERE id = ?",
             (job.id,),
         ).fetchone()
-    assert (status, attempts) == ("failed", 1)
-    assert datetime.fromisoformat(retry_at) == NOW + timedelta(minutes=1)
-
-
-def test_summary_rejects_all_english_output_and_keeps_job_retryable(
-    background, database, repositories, visitors
-) -> None:
-    _, messages = repositories
-    visitor_a, _ = visitors
-    _add_messages(
-        messages,
-        visitor_a,
-        visitor_count=10,
-        started_at=NOW - timedelta(minutes=40),
-    )
-    job = background.enqueue_due_summaries(NOW)[0]
-    english = (
-        "The visitor discussed current plans, recent routines, practical next "
-        "steps, and one unfinished topic to revisit during a later conversation."
-    )
-    assert 100 <= len(english) <= 150
-
-    with pytest.raises(InvalidSummary, match="Han"):
-        background.complete_summary(job, english, usage={}, now=NOW)
-
-    with database.connection() as connection:
-        status, attempts = connection.execute(
-            "SELECT status, attempt_count FROM summary_jobs WHERE id = ?",
-            (job.id,),
-        ).fetchone()
-    assert (status, attempts) == ("failed", 1)
-
-
-def test_summary_requires_at_least_one_hundred_han_characters() -> None:
-    mixed = (
-        "访客提到近期安排和后续计划并希望以后继续交流具体进展" * 3
-        + " practical next steps remain available for a later conversation"
-    )
-    assert 100 <= len(mixed) <= 150
-    assert 60 <= len(re.findall(r"[\u3400-\u4dbf\u4e00-\u9fff]", mixed)) < 100
-
-    with pytest.raises(InvalidSummary, match="Han"):
-        sanitize_summary(mixed)
-
-
-def test_summary_rejects_excess_non_han_padding_after_han_minimum() -> None:
-    padded = SAFE_HAN_SUMMARY + "A" * 31
-    assert len(re.findall(r"[\u3400-\u4dbf\u4e00-\u9fff]", padded)) == 104
-
-    with pytest.raises(InvalidSummary, match="non-Han"):
-        sanitize_summary(padded)
-
-
-def test_summary_allows_limited_punctuation_around_valid_han_text() -> None:
-    punctuated = SAFE_HAN_SUMMARY + "，。；，。；，。；，"
-
-    safe = sanitize_summary(punctuated)
-
-    assert len(re.findall(r"[\u3400-\u4dbf\u4e00-\u9fff]", safe)) == 104
-    assert len(safe) - 104 == 10
-
-
-@pytest.mark.parametrize(
-    "reviewer_example",
-    ["显得焦虑", "属于回避型人格", "关系稳定", "患有抑郁症"],
-)
-def test_summary_rejects_reviewer_inference_examples(
-    background, database, repositories, visitors, reviewer_example
-) -> None:
-    _, messages = repositories
-    visitor_a, _ = visitors
-    _add_messages(
-        messages,
-        visitor_a,
-        visitor_count=10,
-        started_at=NOW - timedelta(minutes=40),
-    )
-    job = background.enqueue_due_summaries(NOW)[0]
-    inferred = (
-        "访客分享了近期生活安排、工作计划和一个希望之后继续讨论的话题。"
-        f"生成内容进一步断言访客{reviewer_example}，但这不是对话中可以客观确认的事项。"
-        "粗略摘要只应记录明确表达的近况和待续内容，不应据此评价健康、心理、性格或关系。"
-    )
-    assert 100 <= len(inferred) <= 150
-
-    with pytest.raises(InvalidSummary, match="inference"):
-        background.complete_summary(job, inferred, usage={}, now=NOW)
-
-    with database.connection() as connection:
-        status, attempts = connection.execute(
-            "SELECT status, attempt_count FROM summary_jobs WHERE id = ?",
-            (job.id,),
-        ).fetchone()
-    assert (status, attempts) == ("failed", 1)
-
-
-@pytest.mark.parametrize(
-    "inference",
-    ["有焦虑症", "看起来很焦虑", "性格内向", "两人是恋人", "关系很稳定"],
-)
-def test_summary_rejects_category_based_unattributed_inference(inference) -> None:
-    with pytest.raises(InvalidSummary, match="inference"):
-        sanitize_summary(SAFE_HAN_SUMMARY + inference)
-
-
-@pytest.mark.parametrize(
-    "inference",
-    ["访客焦虑", "访客患抑郁症", "其人格偏执", "双方为夫妻"],
-)
-def test_summary_rejects_direct_subject_category_assertions(inference) -> None:
-    with pytest.raises(InvalidSummary, match="inference"):
-        sanitize_summary(SAFE_HAN_SUMMARY + inference)
-
-
-@pytest.mark.parametrize(
-    "attributed_fact",
-    [
-        "访客表示自己最近感到焦虑",
-        "对方称自己性格较为内向",
-        "双方提到彼此是夫妻",
-    ],
-)
-def test_summary_allows_explicitly_attributed_self_reports(attributed_fact) -> None:
-    summary = SAFE_HAN_SUMMARY + attributed_fact
-
-    assert sanitize_summary(summary) == summary
-
-
-@pytest.mark.parametrize(
-    "inference",
-    [
-        "访客很悲伤",
-        "对方情绪十分低落",
-        "其人格自恋",
-        "她属于自恋型人格",
-        "双方是朋友",
-        "两人关系和睦",
-        "访客表示接待人患有抑郁症",
-        "访客表示自己认为接待人患有抑郁症",
-        "访客表示自己认为小王患有抑郁症",
-        "访客表示自己觉得邻居小李很悲伤",
-        "访客表示自己认为远房邻居家的小李很悲伤",
-        "访客表示自己很悲伤。接待人患有抑郁症",
-    ],
-)
-def test_summary_clause_gate_rejects_unattributed_category_assertions(
-    inference,
-) -> None:
-    with pytest.raises(InvalidSummary, match="inference"):
-        sanitize_summary(SAFE_HAN_SUMMARY + inference)
-
-
-@pytest.mark.parametrize(
-    "self_report",
-    [
-        "访客表示自己很悲伤",
-        "对方称本人性格有些自恋",
-        "双方提到彼此是朋友",
-        "她自述自己最近情绪低落",
-        "访客表示自己目前感觉非常焦虑",
-        "访客称本人患有焦虑症",
-        "双方表示彼此关系比较稳定",
-        "对方说自己现在性格比较内向",
-    ],
-)
-def test_summary_clause_gate_allows_reflexive_attributed_reports(
-    self_report,
-) -> None:
-    summary = SAFE_HAN_SUMMARY + self_report
-
-    assert sanitize_summary(summary) == summary
-
-
-@pytest.mark.parametrize(
-    ("unsafe_fragment", "secret"),
-    [
-        ("密码 hunter2", "hunter2"),
-        ("QQ号123456789", "123456789"),
-        ("身份证130503670401001", "130503670401001"),
-        ("身份证11010519491231002X", "11010519491231002X"),
-        ("护照E12345678", "E12345678"),
-        ("手机138-0013-8000", "138-0013-8000"),
-        ("座机010-87654321", "010-87654321"),
-        ("邮箱test@example.com", "test@example.com"),
-        ("联系方式wx_user88", "wx_user88"),
-        ("地址朝阳区建国路88号101室", "朝阳区建国路88号101室"),
-        ("座机(010)87654321", "(010)87654321"),
-        (
-            "地址河北省石家庄市正定县南楼乡东里双村幸福路12号3室",
-            "河北省石家庄市正定县南楼乡东里双村幸福路12号3室",
-        ),
-        ("地址建国路88号", "建国路88号"),
-    ],
-)
-def test_summary_redacts_each_sensitive_data_category(
-    unsafe_fragment, secret
-) -> None:
-    safe = sanitize_summary(SAFE_HAN_SUMMARY + "；" + unsafe_fragment + "。")
-
-    assert secret not in safe
-    assert "[已隐去]" in safe
-
-
-def test_summary_redacts_literal_reviewer_sensitive_examples() -> None:
-    unsafe = (
-        "访客分享了近期生活安排和待续计划。密码是 hunter2；手机138-0013-8000；"
-        "座机010-87654321；身份证11010519491231002X；护照E12345678；"
-        "邮箱test@example.com；微信abc12345；住址北京市朝阳区建国路88号1单元101室。"
-        "摘要还应保留足够的客观中文内容，说明交流围绕近况、计划和后续话题展开，"
-        "除此之外不作任何额外推断，并等待访客下次主动补充进展。"
-    )
-
-    safe = sanitize_summary(unsafe, source_messages=[])
-
-    assert 100 <= len(safe) <= 150
-    assert safe.count("[已隐去]") >= 8
-    assert all(
-        secret not in safe
-        for secret in (
-            "hunter2",
-            "138-0013-8000",
-            "010-87654321",
-            "11010519491231002X",
-            "E12345678",
-            "test@example.com",
-            "abc12345",
-            "建国路88号1单元101室",
-        )
-    )
-
-
-@pytest.mark.parametrize(
-    ("hierarchical_address", "leading_locality"),
-    [
-        ("河北省石家庄市平山县西柏坡镇梁家沟村12号", "河北省"),
-        ("四川省成都市郫都区唐昌镇战旗村8组16号", "四川省"),
-        ("平山县西柏坡镇梁家沟村12号", "平山县"),
-        ("西柏坡镇梁家沟村12号", "西柏坡镇"),
-        ("黑龙江省哈尔滨市阿城区红星乡新民屯5号", "黑龙江省"),
-    ],
-)
-def test_summary_redacts_hierarchy_only_addresses_without_road_name(
-    hierarchical_address, leading_locality
-) -> None:
-    safe = sanitize_summary(
-        SAFE_HAN_SUMMARY + "；地址" + hierarchical_address + "。"
-    )
-
-    assert hierarchical_address not in safe
-    assert leading_locality not in safe
-    assert "[已隐去]" in safe
-
-
-def test_summary_rejects_raw_output_over_512_characters_before_processing() -> None:
-    oversized = "市区村" * 171
-    assert len(oversized) == 513
-
-    with pytest.raises(InvalidSummary, match="raw.*512"):
-        sanitize_summary(oversized)
-
-
-@pytest.mark.parametrize("length", [150, 512])
-def test_repeated_admin_suffixes_without_house_number_return_quickly(
-    length,
-) -> None:
-    payload = ("市区村" * 171)[:length]
-    durations = []
-    result = None
-
-    for _ in range(3):
-        started = time.perf_counter()
-        try:
-            result = sanitize_summary(payload)
-        except InvalidSummary:
-            pass
-        durations.append(time.perf_counter() - started)
-
-    assert sorted(durations)[1] < 0.5
-    if length == 150:
-        assert result == payload
-
-
-def test_repeated_suffix_characters_do_not_fake_address_hierarchy() -> None:
-    summary = SAFE_HAN_SUMMARY + "；地址市区村市区村12号。"
-
-    safe = sanitize_summary(summary)
-
-    assert "地址市区村市区村12号" in safe
-    assert "[已隐去]" not in safe
-
-
-def test_summary_rejects_thirty_character_source_replay_without_quotes(
-    background, database, repositories, visitors
-) -> None:
-    _, messages = repositories
-    visitor_a, _ = visitors
-    copied = (
-        "我最近每天早上七点起床，先整理房间，再准备早餐，然后记录当天计划，"
-        "晚上复盘完成情况。"
-    )
-    first = messages.append(
-        visitor_a,
-        "visitor",
-        copied,
-        created_at=NOW - timedelta(minutes=40),
-    )
-    rest = _add_messages(
-        messages,
-        visitor_a,
-        visitor_count=9,
-        started_at=NOW - timedelta(minutes=39),
-    )
-    job = background.enqueue_due_summaries(NOW)[0]
-    replayed = (
-        "访客说明了自己的日常安排，随后直接重复了这段内容："
-        + copied
-        + "接待人只需保留主题与后续计划，不应逐字保存如此长的原话片段。"
-        "后续摘要也应继续遵守这一限制。"
-    )
-    assert 100 <= len(replayed) <= 150
-
-    with pytest.raises(InvalidSummary, match="source replay"):
-        background.complete_summary(job, replayed, usage={}, now=NOW)
-
-    assert job.first_message_id == first.id
-    assert job.last_message_id == rest[-1].id
-    with database.connection() as connection:
-        status, attempts = connection.execute(
-            "SELECT status, attempt_count FROM summary_jobs WHERE id = ?",
-            (job.id,),
-        ).fetchone()
-    assert (status, attempts) == ("failed", 1)
-
-
-def test_summary_rejects_thirty_character_replay_spanning_source_messages() -> None:
-    first = "每天早上七点起床后先整理房间并准备早餐"
-    second = "随后记录当天计划晚上再复盘完成情况"
-    assert len(first) < 30
-    assert len(second) < 30
-    assert len(first + second) >= 30
-    source = [
-        Message("m1", "visitor", "visitor", first, NOW),
-        Message("m2", "visitor", "visitor", second, NOW),
-    ]
-
-    with pytest.raises(InvalidSummary, match="source replay"):
-        sanitize_summary(
-            SAFE_HAN_SUMMARY + first + second,
-            source_messages=source,
-        )
-
-
-def test_summary_allows_short_topical_overlap_with_source(
-    background, repositories, visitors
-) -> None:
-    _, messages = repositories
-    visitor_a, _ = visitors
-    messages.append(
-        visitor_a,
-        "visitor",
-        "最近在准备一次旅行，也在整理工作安排。",
-        created_at=NOW - timedelta(minutes=40),
-    )
-    _add_messages(
-        messages,
-        visitor_a,
-        visitor_count=9,
-        started_at=NOW - timedelta(minutes=39),
-    )
-    job = background.enqueue_due_summaries(NOW)[0]
-    topical = (
-        "访客主要分享了近期的生活安排，其中包括准备一次旅行，也提到工作事项需要继续整理。"
-        "交流还涉及接下来几天的实际计划和一个尚未展开的话题，接待人给予简短回应。"
-        "摘要仅保留这些明确主题，后续可以根据访客主动补充的新进展自然续接。"
-    )
-
-    summary = background.complete_summary(job, topical, usage={}, now=NOW)
-
-    assert "准备一次旅行" in summary.text
-    assert background.last_summarized_message_id(visitor_a) == job.last_message_id
+    assert row == ("failed", 1, None)
 
 
 def test_failure_keeps_cursor_and_snapshot_with_persisted_bounded_backoff(
@@ -1469,14 +1079,12 @@ def test_failure_keeps_cursor_and_snapshot_with_persisted_bounded_backoff(
     original = _add_messages(
         messages,
         visitor_a,
-        visitor_count=10,
+        visitor_count=SUMMARY_BATCH_VISITOR_MESSAGES,
         started_at=NOW - timedelta(minutes=40),
     )
     job = background.enqueue_due_summaries(NOW)[0]
 
-    with pytest.raises(InvalidSummary):
-        background.complete_summary(job, "太短", usage={}, now=NOW)
-    retry_at = NOW + timedelta(minutes=1)
+    retry_at = background.repository.fail_summary(job, NOW, maximum_attempts=5)
 
     assert background.last_summarized_message_id(visitor_a) is None
     assert retry_at == NOW + timedelta(minutes=1)
@@ -1484,15 +1092,20 @@ def test_failure_keeps_cursor_and_snapshot_with_persisted_bounded_backoff(
     retry = background.enqueue_due_summaries(retry_at)[0]
     assert retry.id == job.id
     assert retry.first_message_id == original[0].id
-    assert retry.last_message_id == original[9].id
+    assert retry.last_message_id == original[SUMMARY_BATCH_VISITOR_MESSAGES - 1].id
 
     current = retry_at
-    for _ in range(4):
-        next_retry = background.fail_summary(job, current)
-        if next_retry is not None:
-            assert timedelta(0) < next_retry - current <= timedelta(hours=1)
-            current = next_retry
-    assert background.fail_summary(job, current) is None
+    for _ in range(3):
+        next_retry = background.repository.fail_summary(
+            job, current, maximum_attempts=5
+        )
+        assert next_retry is not None
+        assert timedelta(0) < next_retry - current <= timedelta(hours=1)
+        current = next_retry
+    assert (
+        background.repository.fail_summary(job, current, maximum_attempts=5)
+        is None
+    )
     assert background.enqueue_due_summaries(current + timedelta(days=1)) == []
 
 
@@ -1555,3 +1168,45 @@ async def test_periodic_run_logs_one_tick_failure_and_continues_scanning(
     assert "visitor lounge background tick failed" in caplog.text
     assert "RuntimeError" in caplog.text
     assert "private visitor text" not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_idle_visit_suspension_triggers_report_only_for_real_host_replies(
+    database, prompt_builder, repositories, visitors
+) -> None:
+    _visitor_repo, messages = repositories
+    visitor_a, visitor_b = visitors
+    started = NOW - timedelta(minutes=10)
+    reported: list[dict[str, object]] = []
+
+    async def on_idle(item: dict[str, object]) -> None:
+        reported.append(item)
+
+    coordinator = BackgroundCoordinator(
+        database=database,
+        prompt_builder=prompt_builder,
+        clock=lambda: NOW,
+        on_idle_visit_ended=on_idle,
+    )
+    coordinator.repository.record_login(visitor_a, started, returning_greeting="欢迎回来。")
+    coordinator.repository.record_login(visitor_b, started, returning_greeting="欢迎回来。")
+    messages.append(visitor_a, "visitor", "找 Aion", created_at=started + timedelta(seconds=10), host_id="aion")
+    messages.append(visitor_a, "host", "Aion 在这", created_at=started + timedelta(seconds=20), host_id="aion")
+    messages.append(visitor_a, "visitor", "找 Connor", created_at=started + timedelta(seconds=30), host_id="connor")
+    messages.append(visitor_a, "host", "Connor 也来了", created_at=started + timedelta(seconds=40), host_id="connor")
+    coordinator.repository.record_activity(visitor_a, started + timedelta(seconds=40))
+    coordinator.repository.record_activity(visitor_b, started)
+
+    tick = coordinator.tick(NOW)
+    await asyncio.sleep(0)
+
+    assert tick.suspended == 2
+    assert len(reported) == 1
+    assert reported[0]["visitor_id"] == visitor_a
+    assert reported[0]["participating_hosts"] == ["aion", "connor"]
+    assert reported[0]["turn_counts"] == {"aion": 1, "connor": 1}
+
+    second_tick = coordinator.tick(NOW + timedelta(minutes=1))
+    await asyncio.sleep(0)
+    assert second_tick.suspended == 0
+    assert len(reported) == 1

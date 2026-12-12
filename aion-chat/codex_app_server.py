@@ -207,6 +207,7 @@ async def stream_codex_app_server(
     reasoning_summary: str,
     developer_instructions: str | None = None,
     image_results: bool = False,
+    audio_paths: list[str] | tuple[str, ...] = (),
     spawn: Callable[..., Awaitable[object]] | None = None,
 ) -> AsyncIterator[CodexAppServerEvent]:
     """Start one ephemeral App Server turn and stream normalized events."""
@@ -273,6 +274,10 @@ async def stream_codex_app_server(
         inputs.extend(
             {"type": "localImage", "path": str(path)}
             for path in image_paths
+        )
+        inputs.extend(
+            {"type": "localAudio", "path": str(path)}
+            for path in audio_paths
         )
         turn_result = await _request(
             process,

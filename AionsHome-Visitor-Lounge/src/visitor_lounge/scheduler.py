@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 import os
 import sqlite3
 from threading import Lock
@@ -25,6 +26,7 @@ GIBIBYTE = 1024**3
 RESOURCE_STATE_HEARTBEAT = timedelta(seconds=5)
 SAFETY_LOCK_DURATION = timedelta(hours=24)
 _MCP_GENERATION_RETRY_DELAYS = (1.0, 3.0)
+logger = logging.getLogger(__name__)
 _windows_cpu_lock = Lock()
 _windows_cpu_times: tuple[int, int] | None = None
 
@@ -593,7 +595,14 @@ class GenerationScheduler:
                     break
                 except asyncio.CancelledError:
                     raise
-                except Exception:
+                except Exception as error:
+                    logger.warning(
+                        "generation attempt failed; job_id=%s attempt=%s error_type=%s detail=%s",
+                        request.job_id,
+                        attempt + 1,
+                        type(error).__name__,
+                        str(error)[:200],
+                    )
                     if attempt >= len(retry_delays):
                         raise
                     ticket.visible_text = ""
@@ -618,7 +627,8 @@ class GenerationScheduler:
                 usage_reported=usage_reported,
             )
             raise
-        except Exception:
+        except Exception as error:
+            logger.error("generation failed permanently; job_id=%s error_type=%s detail=%s", ticket.job_id, type(error).__name__, str(error)[:200])
             self._finish_after_error(
                 ticket,
                 "failed",
@@ -860,7 +870,7 @@ class GenerationScheduler:
         with self.database.transaction(immediate=True) as conn:
             row = conn.execute(
                 """
-                SELECT visible_text, response_message_id
+                SELECT visible_text, response_message_id, COALESCE(host_id, 'connor')
                 FROM generation_jobs
                 WHERE id = ? AND visitor_id = ?
                 """,
@@ -878,6 +888,7 @@ class GenerationScheduler:
                     str(row[0]),
                     now,
                     source=source,
+                    host_id=str(row[2]),
                 )
                 response_message_id = response.id
             conn.execute(

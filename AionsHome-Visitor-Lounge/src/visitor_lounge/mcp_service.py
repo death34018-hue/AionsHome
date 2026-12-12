@@ -8,6 +8,12 @@ from datetime import datetime
 from uuid import uuid4
 
 from visitor_lounge.container import Container
+from visitor_lounge.hosts import (
+    InvalidHost,
+    configured_hosts,
+    host_profile,
+    normalize_host_id,
+)
 from visitor_lounge.models import GenerationJobRecord, Message, QuotaState, VisitorRecord
 from visitor_lounge.prompts import PromptBudgetExceeded, VisitorInputTooLong
 from visitor_lounge.quota import (
@@ -117,6 +123,11 @@ class McpLoungeService:
         return {
             "status": "ok",
             "host_name": self.container.settings.host_display_name,
+            "default_host": "connor",
+            "available_hosts": [
+                {"id": host.id, "name": host.display_name}
+                for host in configured_hosts(self.container.settings)
+            ],
             "lounge_state": self._lounge_state(visitor, reception.lounge_enabled),
             "identity_claimed": visitor.display_name is not None,
             "visitor_name": visitor.display_name,
@@ -218,7 +229,25 @@ class McpLoungeService:
         visitor_id: str,
         message: str,
         request_id: str | None = None,
+        host: str | None = None,
     ) -> dict[str, object]:
+        container = getattr(self, "container", None)
+        if container is None:
+            if host is not None and str(host).strip() and str(host).strip().casefold() != "connor":
+                return {"status": "invalid_host", "message": "所选接待者不存在或暂未开放。"}
+            resolved_host = "connor"
+        else:
+            try:
+                resolved_host = normalize_host_id(host, container.settings)
+            except InvalidHost:
+                return {
+                    "status": "invalid_host",
+                    "available_hosts": [
+                        {"id": item.id, "name": item.display_name}
+                        for item in configured_hosts(container.settings)
+                    ],
+                    "message": "所选接待者不存在或暂未开放。",
+                }
         if not isinstance(message, str):
             return {"status": "invalid_message", "message": "只接受纯文本。"}
         received = len(message)
@@ -257,6 +286,7 @@ class McpLoungeService:
                 request_id,
                 message,
                 source="mcp",
+                host_id=resolved_host,
             )
             job = await self.visitor_service.wait_for_job(ticket.job_id, visitor_id)
         except VisitorNotClaimed:
@@ -305,9 +335,12 @@ class McpLoungeService:
                 **self._quota_fields(visitor_id),
             }
         current = self.visitor_service.effective_visitor(visitor_id)
+        speaker = host_profile(resolved_host, self.container.settings)
         return {
             "status": "ok",
             "request_id": request_id,
+            "host_id": speaker.id,
+            "host_name": speaker.display_name,
             "reply": job.visible_text,
             "action": job.action or "continue",
             "visit_status": current.status,
@@ -387,16 +420,29 @@ class McpLoungeService:
             }
             for message in visit_messages
         ]
-        turn_count = sum(1 for message in visit_messages if message.sender == "host")
-        asyncio.create_task(
-            self.home_context.publish_reception_report(
-                visitor.display_name,
-                payload,
-                turn_count=turn_count,
-                status=status,
-                reason=reason,
+        participating_hosts = list(
+            dict.fromkeys(
+                getattr(message, "host_id", None) or "connor"
+                for message in visit_messages
+                if message.sender == "host"
             )
-        )
+        ) or ["connor"]
+        for actor_id in participating_hosts:
+            asyncio.create_task(
+                self.home_context.publish_reception_report(
+                    visitor.display_name,
+                    payload,
+                    turn_count=sum(
+                        1
+                        for message in visit_messages
+                        if message.sender == "host"
+                        and (getattr(message, "host_id", None) or "connor") == actor_id
+                    ),
+                    status=status,
+                    reason=reason,
+                    actor_id=actor_id,
+                )
+            )
         return {
             "status": "ok",
             "visit_status": "ended",
@@ -448,8 +494,11 @@ class McpLoungeService:
             "quota_reset_at": quota.ends_at.isoformat(),
         }
 
-    @staticmethod
-    def _message_payload(message: Message) -> dict[str, object]:
+    def _message_payload(self, message: Message) -> dict[str, object]:
+        host_id = (
+            message.host_id
+            or ("connor" if message.sender == "host" else None)
+        )
         return {
             "id": message.id,
             "sender": message.sender,
@@ -457,6 +506,12 @@ class McpLoungeService:
             "created_at": message.created_at.isoformat(),
             "source": message.source,
             "delivery_status": message.delivery_status,
+            "host_id": host_id,
+            "host_name": (
+                host_profile(host_id, self.container.settings).display_name
+                if message.sender == "host"
+                else None
+            ),
         }
 
     @staticmethod
@@ -469,6 +524,7 @@ class McpLoungeService:
             "visible_text": job.visible_text,
             "created_at": job.created_at.isoformat(),
             "finished_at": McpLoungeService._timestamp(job.finished_at),
+            "host_id": job.host_id,
         }
 
     def _availability_for(self, visitor_id: str) -> dict[str, object]:

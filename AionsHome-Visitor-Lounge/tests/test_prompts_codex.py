@@ -16,6 +16,7 @@ from visitor_lounge.codex_adapter import (
     CodexAdapter,
     CodexProtocolError,
     IsolationError,
+    MAX_VISIBLE_CHARACTERS,
     UnsafeCodexEvent,
 )
 from visitor_lounge.prompts import (
@@ -1038,7 +1039,7 @@ async def test_stalled_interrupt_write_is_attempted_only_once(
         [
             {
                 "method": "item/agentMessage/delta",
-                "params": {"delta": "x" * 700},
+                "params": {"delta": "x" * MAX_VISIBLE_CHARACTERS},
             }
         ]
     )
