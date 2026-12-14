@@ -69,6 +69,7 @@ class ConnectionManager:
         self.client_ids: dict[WebSocket, str] = {}     # {ws: client_id} — 客户端唯一标识
         self._last_sender_client_id: str | None = None  # 最后发消息的客户端 ID
         self.pet_clients: dict[WebSocket, bool] = {}    # {ws: enabled} — 在线桌宠客户端
+        self.desktop_clients: dict[WebSocket, dict] = {}  # {ws: info} — 在线桌面互动客户端
         # ── 各侧用户最后活跃窗口追踪 ──
         # "private" = Aion 私聊, "chatroom:<room_id>" = 群聊/Connor 私聊
         self._aion_last_active: str = "private"        # Aion 侧：用户最后在 Aion 私聊 or 群聊
@@ -94,6 +95,7 @@ class ConnectionManager:
                 del self._tts_generation_clients[generation]
         self.client_ids.pop(ws, None)
         self.pet_clients.pop(ws, None)
+        self.desktop_clients.pop(ws, None)
         log.info("WS disconnected, total=%d", len(self.active))
 
     def register_client_id(self, ws: WebSocket, client_id: str):
@@ -124,6 +126,41 @@ class ConnectionManager:
 
     def has_active_pet(self) -> bool:
         return any(self.pet_clients.values())
+
+    def set_desktop_state(self, ws: WebSocket, state: dict | None):
+        if state:
+            info = dict(state) if isinstance(state, dict) else {}
+            info["updated_at"] = time.time()
+            self.desktop_clients[ws] = info
+        else:
+            self.desktop_clients.pop(ws, None)
+
+    def has_active_desktop(self) -> bool:
+        return any(ws in self.active for ws in self.desktop_clients)
+
+    def desktop_client_info(self) -> dict | None:
+        latest: dict | None = None
+        for ws, info in self.desktop_clients.items():
+            if ws not in self.active:
+                continue
+            if latest is None or float(info.get("updated_at") or 0) >= float(latest.get("updated_at") or 0):
+                latest = dict(info)
+        return latest
+
+    async def send_to_desktop(self, data: dict) -> int:
+        payload = json.dumps(generation_event(data), ensure_ascii=False)
+        sent = 0
+        for ws in list(self.desktop_clients.keys()):
+            if ws not in self.active:
+                self.desktop_clients.pop(ws, None)
+                continue
+            try:
+                await asyncio.wait_for(ws.send_text(payload), timeout=2.0)
+                sent += 1
+            except Exception as e:
+                log.warning("WS send_to_desktop failed: %s", e)
+                self._drop_dead_ws(ws)
+        return sent
 
     async def send_to_client(self, client_id: str, data: dict) -> bool:
         data = generation_event(data)
@@ -212,6 +249,8 @@ class ConnectionManager:
             if owner is ws:
                 del self._tts_generation_clients[generation]
         self.client_ids.pop(ws, None)
+        self.pet_clients.pop(ws, None)
+        self.desktop_clients.pop(ws, None)
 
     @staticmethod
     def _remember_bounded(mapping: dict, key: str, value, limit: int = 256):

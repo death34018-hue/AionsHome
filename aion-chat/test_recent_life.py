@@ -32,18 +32,29 @@ class RecentLifePolicyTests(unittest.TestCase):
     def test_ideas_preferences_and_states_fade_after_one_week(self):
         for sub, kind in [('ideas', 'idea'), ('preferences', 'context'), ('state', 'context')]:
             item = self.entry(subcategory=sub, kind=kind)
-            self.assertEqual(policy.lifecycle(item, 100+6*86400), 'active')
-            self.assertEqual(policy.lifecycle(item, 100+7*86400), 'retired')
+            self.assertEqual(policy.lifecycle(item, 100+4*86400), 'active')
+            self.assertEqual(policy.lifecycle(item, 100+5*86400), 'retired')
+        proj = self.entry(subcategory='projects', kind='project')
+        self.assertEqual(policy.lifecycle(proj, 100+13*86400), 'active')
+        self.assertEqual(policy.lifecycle(proj, 100+14*86400), 'retired')
 
     def test_explicit_task_is_unknown_not_forgotten_or_completed(self):
-        item = self.entry(subcategory='plans', kind='task', due_at=200)
-        self.assertEqual(policy.lifecycle(item, 100+8*86400), 'unknown')
+        due_task = self.entry(subcategory='plans', kind='task', due_at=200)
+        self.assertEqual(policy.lifecycle(due_task, 200+2*86400), 'unknown')
+        self.assertEqual(policy.lifecycle(due_task, 200+3*86400), 'retired')
+        undated_task = self.entry(subcategory='plans', kind='task')
+        self.assertEqual(policy.lifecycle(undated_task, 100+7*86400), 'unknown')
+        self.assertEqual(policy.lifecycle(undated_task, 100+10*86400), 'retired')
+        exp_proj = self.entry(subcategory='projects', kind='project', expires_at=200)
+        self.assertEqual(policy.lifecycle(exp_proj, 200+2*86400), 'unknown')
+        self.assertEqual(policy.lifecycle(exp_proj, 200+3*86400), 'retired')
 
     def test_ended_entries_leave_context_then_clean_up_without_fact_archive(self):
         item = self.entry(status='done', retired_at=100, importance=0.99)
-        doc = {'entries': {'care': item}}
+        tomb = self.entry(key='tomb', deleted=True, source_ts=200)
+        doc = {'entries': {'care': item, 'tomb': tomb}}
         self.assertEqual(policy.render_context(doc, now=200)[0], '')
-        policy.maintain(doc, now=100+8*86400)
+        self.assertTrue(policy.maintain(doc, now=200))
         self.assertEqual(doc['entries'], {})
 
     def test_picking_up_medicine_can_continue_same_matter_as_confirmed_course(self):
@@ -70,8 +81,8 @@ class RecentLifePolicyTests(unittest.TestCase):
 
     def test_entire_active_document_is_bounded_not_silently_truncated(self):
         entries = {str(i): self.entry(key=str(i), source_ts=time.time(), kind='project', subcategory='projects',
-                                     content='近期事项正在处理。'*12) for i in range(20)}
-        with self.assertRaisesRegex(ValueError, '2000'):
+                                     content='近期事项正在处理。'*12) for i in range(12)}
+        with self.assertRaisesRegex(ValueError, '800|10项'):
             profile._check_budget({'entries': entries})
 
     def test_old_identity_and_fact_categories_are_rejected(self):
@@ -80,7 +91,7 @@ class RecentLifePolicyTests(unittest.TestCase):
                 policy.category(cat)
 
     def test_no_source_reorganization_does_not_refresh_freshness(self):
-        old = self.entry(kind='context', subcategory='preferences', source_ts=time.time()-6*86400)
+        old = self.entry(kind='context', subcategory='preferences', source_ts=time.time()-4*86400)
         doc = {'entries': {'care': old}}
         original = old['source_ts']
         profile._apply_analysis(doc, {'updates': [{'ref': 'P1', 'content': '最近想吃榴莲。'}]}, {},
@@ -88,16 +99,37 @@ class RecentLifePolicyTests(unittest.TestCase):
         self.assertEqual(doc['entries']['care']['source_ts'], original)
 
     def test_rementioned_temporary_idea_needs_commitment_to_revive(self):
+        from profile_prompts import profile_material
         now = time.time()
         old = self.entry(source_ts=now-3*86400, expires_at=now-86400, status='retired')
         doc = {'entries': {'care': old}}
-        profile._apply_analysis(doc, {'updates': [{'ref':'P1', 'content':'今天又想试试水培。','sources':['U1']}]},
+        self.assertEqual(profile_material(doc, now), [])
+        policy.maintain(doc, now=now)
+        self.assertEqual(doc['entries'], {})
+        profile._apply_analysis(doc, {'updates': [{'content':'今天又想试试水培。','sources':['U1']}]},
                                 {'U1':'private:two'}, {'source_ts':now})
-        self.assertEqual(policy.lifecycle(doc['entries']['care'],now), 'retired')
-        profile._apply_analysis(doc, {'updates': [{'ref':'P1', 'kind':'task', 'subcategory':'plans',
-                                'content':'定了周六开始水培。','sources':['U1']}]},
+        self.assertEqual(doc['entries'], {})
+        profile._apply_analysis(doc, {'updates': [{'kind':'task', 'subcategory':'plans',
+                                'content':'定了周六开始水培。', 'reason': '周末有明确安排', 'sources':['U1']}]},
                                 {'U1':'private:two'}, {'source_ts':now})
         self.assertIn('定了周六', policy.render_context(doc, now=now)[0])
+
+    def test_profile_material_and_refs_exclude_dead_entries_and_align(self):
+        from profile_prompts import profile_material
+        now = time.time()
+        doc = {'entries': {
+            'dead1': self.entry(key='dead1', deleted=True, source_ts=now),
+            'dead2': self.entry(key='dead2', status='done', source_ts=now),
+            'live1': self.entry(key='live1', kind='task', subcategory='plans', topic='任务A', content='做A', source_ts=now),
+            'dead3': self.entry(key='dead3', kind='context', source_ts=now-8*86400),
+            'live2': self.entry(key='live2', kind='project', subcategory='projects', topic='项目B', content='做B', source_ts=now),
+        }}
+        mat = profile_material(doc, now)
+        refs = profile._profile_refs(doc, now)
+        self.assertEqual([m['ref'] for m in mat], ['P1', 'P2'])
+        self.assertEqual([m['topic'] for m in mat], ['任务A', '项目B'])
+        self.assertEqual(list(refs.keys()), ['P1', 'P2'])
+        self.assertEqual([refs['P1']['key'], refs['P2']['key']], ['live1', 'live2'])
 
     def test_complete_final_json_survives_repeated_streamed_draft(self):
         from profile_initialize import parse_week_result
@@ -121,11 +153,27 @@ class RecentLifePolicyTests(unittest.TestCase):
     def test_prompts_only_maintain_recent_life(self):
         from profile_prompts import sentinel_prompt, digest_prompt
         doc = {'entries': {}}
-        for text in (sentinel_prompt(doc, [], {}, '', 'Mira'), digest_prompt(doc, 'Sol', 'Mira')):
-            self.assertIn('7天', text)
+        sentinel_text = sentinel_prompt(doc, [], {}, '', 'Mira')
+        self.assertNotIn('大模型后续会二次校对', sentinel_text)
+        for text in (sentinel_text, digest_prompt(doc, 'Sol', 'Mira')):
+            self.assertIn('5天', text)
+            self.assertIn('14天', text)
             self.assertIn('下一步', text)
-            self.assertIn('长期身份', text)
+            self.assertIn('10', text)
             self.assertNotIn('profile 核心画像', text)
+
+    def test_render_context_marks_silent_days_and_pending_confirmation(self):
+        now = time.time()
+        doc = {'entries': {
+            'proj': self.entry(key='proj', kind='project', subcategory='projects',
+                               topic='短片制作', content='第一幕在做', source_ts=now-3*86400),
+            'task': self.entry(key='task', kind='task', subcategory='plans',
+                               topic='周六安排', content='去挑画材', due_at=now-3600, source_ts=now-4*86400),
+        }}
+        rendered, keys = policy.render_context(doc, 'Mira', now)
+        self.assertEqual(keys, {'proj', 'task'})
+        self.assertIn('3天未提', rendered)
+        self.assertIn('待确认', rendered)
 
     def test_fresh_idea_cannot_be_ended_by_reorganization(self):
         now = time.time()

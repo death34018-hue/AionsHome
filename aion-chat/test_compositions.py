@@ -54,9 +54,50 @@ class CompositionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({piece['actor_name'] for piece in pieces}, {'星星', '小熊'})
         piece = await self.music.get_composition(pieces[0]['id'])
         self.assertEqual(piece['bpm'], 76)
+        self.assertEqual(piece['format'], 'strudel')
         self.assertIn('setcpm', piece['code'])
         await self.music.set_favorite(piece['id'], True)
         self.assertTrue((await self.music.get_composition(piece['id']))['favorite'])
+
+    async def test_nocturne_json_score_saves_via_compose_and_manual_api(self):
+        score = {
+            'format': 'nocturne-v1',
+            'title': '月色私藏',
+            'subtitle': 'Nocturne in D♭',
+            'key': 'Db',
+            'bpm': 74,
+            'meter': '4/4',
+            'timbre': 'ensemble',
+            'sections': [
+                {'name': '序曲', 'bars': [{'c': 'Dbmaj9', 'm': [[0, 'Ab4', 2]]}, {'c': 'Bbm9'}]},
+            ],
+        }
+        block = '[COMPOSE]' + json.dumps(score, ensure_ascii=False) + '[/COMPOSE]'
+        saved = AsyncMock()
+        cleaned = await self.music.process_compositions(
+            '送你。' + block,
+            source_type='private',
+            source_id='private',
+            sender='aion',
+            source_msg_id='noc1',
+            on_saved=saved,
+        )
+        self.assertEqual(cleaned, '送你。')
+        saved.assert_awaited_once()
+        attachment = saved.call_args.args[0]['attachments'][0]
+        self.assertEqual(attachment['format'], 'nocturne-v1')
+        self.assertEqual(attachment['cycles'], 2)
+        self.assertNotIn('code', attachment)
+
+        pieces = await self.music.list_compositions()
+        self.assertEqual(pieces[0]['format'], 'nocturne-v1')
+        self.assertEqual(pieces[0]['subtitle'], 'Nocturne in D♭')
+
+        manual = await self.music.save_composition(score, actor='user')
+        self.assertEqual(manual['format'], 'nocturne-v1')
+        self.assertEqual(manual['actor'], 'user')
+        self.assertTrue(await self.music.delete_composition(manual['id']))
+        self.assertIsNone(await self.music.get_composition(manual['id']))
 
     async def test_invalid_and_incomplete_scores_are_hidden_without_saving(self):
         for block in ('[COMPOSE]{broken}[/COMPOSE]', '[COMPOSE]{"title":"未完成"',
@@ -139,6 +180,32 @@ class CompositionHttpCacheTests(unittest.TestCase):
             self.assertEqual(changed.status_code, 200)
             self.assertNotEqual(changed.headers['etag'], etag)
             self.assertTrue(changed.json()['compositions'][0]['favorite'])
+
+    def test_create_and_delete_composition_endpoints(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from routes import compositions as routes
+        app = FastAPI()
+        app.include_router(routes.router)
+        fake_piece = {'id': 'composition_abc', 'title': '测试夜曲', 'format': 'nocturne-v1', 'favorite': False}
+        with patch.object(routes, 'save_composition', AsyncMock(return_value=fake_piece)), \
+             patch.object(routes, 'delete_composition', AsyncMock(side_effect=[True, False])), \
+             TestClient(app) as client:
+            created = client.post('/api/compositions', json={'actor': 'aion', 'score': {'format': 'nocturne-v1', 'sections': [{'bars': ['C']}]}})
+            self.assertEqual(created.status_code, 201)
+            self.assertEqual(created.json()['id'], 'composition_abc')
+
+            removed = client.delete('/api/compositions/composition_abc')
+            self.assertEqual(removed.status_code, 200)
+            self.assertEqual(removed.json()['ok'], True)
+
+            missing = client.delete('/api/compositions/nope')
+            self.assertEqual(missing.status_code, 404)
+
+        with patch.object(routes, 'save_composition', AsyncMock(side_effect=ValueError('格式有误'))), \
+             TestClient(app) as client:
+            bad = client.post('/api/compositions', json={'score': {}})
+            self.assertEqual(bad.status_code, 400)
 
 
 if __name__ == '__main__':

@@ -17,13 +17,14 @@ from config import get_sentinel_config, load_worldbook
 from database import get_db
 from user_profile_policy import (CATEGORIES, SUBCATEGORIES, KINDS, STATUSES, PHASES, PROMPT_LIMIT,
                                  MAX_ENTRIES, MAX_SAVED_CHARS, estimate_tokens, subcategory, relevant_fact,
-                                 category, timestamp, normalize, lifecycle, maintain,
-                                 render_context, unfinished_task, personalize_text, remove_manual_protection)
+                                 category, timestamp, normalize, lifecycle, maintain, active_entries,
+                                 live_current_state, retires_at, render_context, unfinished_task,
+                                 personalize_text, remove_manual_protection)
 from user_profile_policy import STATE_MAX_CHARS
 
 log = logging.getLogger(__name__)
 KEY_RE = re.compile(r'^[a-zA-Z0-9_.-]{1,100}$')
-BUDGET_ERROR = '近期清单超过约2000 tokens或24项，请先合并同一事项、精简正文；未完成待办不能省略'
+BUDGET_ERROR = '近期清单超过约800 tokens或10项，请先清理已翻篇或合并旧事项'
 _worker: asyncio.Task | None = None
 _enqueue_tasks: set[asyncio.Task] = set()
 _processing = asyncio.Lock()
@@ -85,10 +86,11 @@ async def ensure_schema():
             await db.execute("UPDATE post_sentinel_jobs SET status='skipped' WHERE status IN ('pending','running','failed')")
             await db.execute("UPDATE post_sentinel_digest_jobs SET status='skipped',payload='{}',error='' WHERE status='pending'")
         unprotected = remove_manual_protection(document)
+        purged = maintain(document)
         if unprotected and not migrated:
             await db.execute('INSERT OR IGNORE INTO post_sentinel_backups VALUES (?,?,?)',
                              ('profile-manual-protection', row['payload'], time.time()))
-        if migrated or unprotected:
+        if migrated or unprotected or purged:
             await db.execute('UPDATE post_sentinel_document SET payload=?,revision=revision+1 WHERE id=1',
                              (json.dumps(document, ensure_ascii=False),))
         await db.commit()
@@ -114,7 +116,7 @@ async def snapshot(*, query=''):
         digest_pending = (await (await db.execute("SELECT count(*) FROM post_sentinel_digest_jobs WHERE status='pending'")).fetchone())[0]
         digest_error = await (await db.execute("SELECT error FROM post_sentinel_digest_jobs WHERE error!='' AND status='pending' ORDER BY created_at DESC LIMIT 1")).fetchone()
     now = time.time()
-    context, included = render_context(document, _profile_user_name(), now, query=query)
+    context, included = render_context(document, _profile_user_name(), now, query=query, include_state=False)
     within_budget = len(included) <= MAX_ENTRIES and estimate_tokens(context) <= PROMPT_LIMIT
 
     def visible_error(error):
@@ -129,14 +131,15 @@ async def snapshot(*, query=''):
     )))
     if not enabled():
         context, included = '', set()
-    entries = [{**normalize(v), 'view_status': lifecycle(v, now), 'included': v['key'] in included,
+    entries = [{**normalize(v), 'view_status': lifecycle(v, now), 'retires_at': retires_at(v),
+                'included': v['key'] in included,
                 'omission_reason': '' if v['key'] in included else '总开关已关闭' if not enabled()
                                    else '已结束或已淡出' if lifecycle(v, now) in ('done','cancelled','retired')
                                    else '未列入近期跟进'}
                for v in document['entries'].values() if not v.get('deleted')]
     return {
         'version': 5, 'revision': row['revision'], 'entries': entries,
-        'current_state': document.get('current_state'), 'enabled': enabled(),
+        'current_state': live_current_state(document, now), 'enabled': enabled(),
         'updated_at': row['updated_at'], 'last_checked_at': row['last_checked_at'],
         'last_error': last_error,
         'pending': pending, 'failed': failed, 'digest_pending': digest_pending,
@@ -164,7 +167,7 @@ def _entry(value):
 
 
 def _check_budget(document):
-    context, entries = render_context(document, _profile_user_name())
+    context, entries = render_context(document, _profile_user_name(), include_state=False)
     if len(entries) > MAX_ENTRIES or estimate_tokens(context) > PROMPT_LIMIT:
         raise ValueError(BUDGET_ERROR)
 
@@ -219,9 +222,6 @@ async def save_manual(payload: dict, revision: int):
                                  'source_ts': now if changed else old.get('source_ts', now)}
             if category != 'recent' and old.get('category') == 'recent':
                 next_entries[key].pop('retired_at', None)
-        for key, old in previous.items():
-            if key not in seen:
-                next_entries[key] = {**old, 'deleted': True, 'locked': True, 'updated_at': now}
         document['entries'] = next_entries
         state = payload.get('current_state')
         if state is None:
@@ -241,6 +241,7 @@ async def save_manual(payload: dict, revision: int):
                      'updated_at': now if changed else old.get('updated_at', now),
                      'sources': ['manual'] if changed else old.get('sources', ['manual'])}
         document['current_state'] = state
+        maintain(document, now)
         _check_budget(document)
         await db.execute('UPDATE post_sentinel_document SET payload=?,revision=revision+1,updated_at=? WHERE id=1',
                          (json.dumps(document, ensure_ascii=False), now))
@@ -333,9 +334,9 @@ async def _context_for_job(job):
     return messages, sources
 
 
-def _analysis_prompt(document, messages, sources, current_id):
+def _analysis_prompt(document, messages, sources, current_id, *, now=None):
     from profile_prompts import sentinel_prompt
-    return sentinel_prompt(document, messages, sources, current_id, _profile_user_name())
+    return sentinel_prompt(document, messages, sources, current_id, _profile_user_name(), now=now)
 
 async def _call_model(prompt):
     from memory import _call_sentinel_text
@@ -358,8 +359,8 @@ async def _call_model(prompt):
     return result
 
 
-def _profile_refs(document):
-    return {f'P{n}': e for n, e in enumerate(document['entries'].values(), 1)}
+def _profile_refs(document, now=None):
+    return {f'P{n}': e for n, e in enumerate(active_entries(document, now), 1)}
 
 
 def _normalize_analysis(parsed, sources):
@@ -413,7 +414,8 @@ def _normalize_analysis(parsed, sources):
 
 def _apply_analysis(document, parsed, sources, job):
     parsed = _normalize_analysis(parsed, sources)
-    refs = job.get('_refs') or _profile_refs(document)
+    now = time.time()
+    refs = job.get('_refs') or _profile_refs(document, now)
     user_name = _profile_user_name()
     limit = 24 if job.get('digest') else 10
     errors = [f'本轮超过{limit}项，其余请在重试时继续'] if len(parsed['updates']) > limit else []
@@ -430,7 +432,7 @@ def _apply_analysis(document, parsed, sources, job):
         confirmed = max(job.get('_source_times', {}).get(r, job['source_ts']) for r in refs)
         return ids, confirmed
 
-    now, changed = time.time(), False
+    changed = False
     ended = ('done', 'cancelled', 'retired')
 
     def check_idea_end(previous, replacement, item):
@@ -494,12 +496,13 @@ def _apply_analysis(document, parsed, sources, job):
             if baseline and old != baseline and confirmed <= old.get('source_ts', 0):
                 continue  # A delayed digest cannot replace a newer interpretation/manual correction.
             if item.get('op', 'upsert') == 'remove':
-                if unfinished_task(old):
-                    raise ValueError('未完成待办不能直接删除，请更新完成或取消状态')
+                if unfinished_task(old) and not item.get('sources'):
+                    raise ValueError('未完成待办不能在无用户依据时删除')
                 if old:
                     replacement = {**old, 'status': 'retired', 'retired_at': now, 'updated_at': now}
                     check_idea_end(old, replacement, item)
-                    document['entries'][old['key']] = replacement
+                    document['entries'].pop(old['key'], None)
+                    absorbed.add(old['key'])
                     changed = True
                 continue
             if item.get('op', 'upsert') not in ('upsert', 'add', 'update'):
@@ -535,13 +538,12 @@ def _apply_analysis(document, parsed, sources, job):
                 reason = item.get('reason')
                 if not isinstance(reason, str) or not reason.strip() or len(reason) > 120:
                     raise ValueError('新增核心画像需说明长期理解价值；具体物品等零散信息请放事实档案')
-            if kind == 'task' and status == 'retired':
-                raise ValueError('待办不能自动退役，请依据用户确认更新为完成或取消')
+            if kind == 'task' and status == 'retired' and not item.get('sources'):
+                raise ValueError('待办不能在无用户依据时自动退役')
             if unfinished_task(old):
-                if status == 'retired' or ((status in ('done', 'cancelled') or kind != 'task')
-                                          and (not item.get('sources'))):
+                if not item.get('sources') and (status in ('done', 'cancelled', 'retired') or kind != 'task'):
                     raise ValueError('未完成待办必须依据用户确认收尾，不能在压缩时退役或改为普通近况')
-                if kind != 'task' and status not in ('done', 'cancelled') and not (item.get('continues') is True and item.get('sources')):
+                if kind != 'task' and status not in ('done', 'cancelled', 'retired') and not (item.get('continues') is True and item.get('sources')):
                     raise ValueError('未完成待办不能改为普通近况')
             value = {**old, 'key': key, 'category': cat, 'topic': topic, 'content': content,
                      'kind': kind, 'status': status, 'sustained': bool(item.get('sustained', old.get('sustained', False))),
@@ -595,6 +597,14 @@ def _apply_analysis(document, parsed, sources, job):
                 value.pop('retired_at', None)
             for previous in [old, *merge_entries]:
                 check_idea_end(previous, value, item)
+            if status in ('done', 'cancelled', 'retired'):
+                for target in (old, *merge_entries):
+                    target_key = target.get('key')
+                    if target_key and target_key in document['entries']:
+                        document['entries'].pop(target_key, None)
+                        absorbed.add(target_key)
+                        changed = True
+                continue
             # Identical consolidation must not refresh either confirmation or storage time.
             if all(old.get(k) == v for k, v in value.items() if k != 'updated_at'):
                 if not any(e['key'] != key for e in merge_entries):
@@ -640,12 +650,17 @@ def _apply_analysis(document, parsed, sources, job):
             old = document.get('current_state') or {}
             if (old.get('event_at', 0) <= confirmed
                     and document.get('state_cleared_at', 0) <= confirmed):
-                next_state = {'text': text.strip(), 'phase': phase, 'locked': False,
-                                             'event_at': confirmed, 'updated_at': now,
-                                             'expires_at': confirmed + ttl*60, 'sources': ids}
-                _check_budget({**document, 'current_state': next_state})
-                document['current_state'] = next_state
-                changed = True
+                if phase == 'finished':
+                    document['current_state'] = None
+                    document['state_cleared_at'] = confirmed
+                    changed = True
+                else:
+                    next_state = {'text': text.strip(), 'phase': phase, 'locked': False,
+                                                 'event_at': confirmed, 'updated_at': now,
+                                                 'expires_at': confirmed + ttl*60, 'sources': ids}
+                    _check_budget({**document, 'current_state': next_state})
+                    document['current_state'] = next_state
+                    changed = True
         except (ValueError, TypeError) as exc:
             errors.append(f'状态：{exc}')
     document['_analysis_errors'] = errors
@@ -688,7 +703,10 @@ async def _run_pending_once():
             elif before_call['revision'] != row['revision']:
                 status = 'pending'
             else:
-                prompt = _analysis_prompt(document, messages, sources, job['source_id'])
+                call_now = time.time()
+                maintained = maintain(document, call_now)
+                job['_refs'] = _profile_refs(document, call_now)
+                prompt = _analysis_prompt(document, messages, sources, job['source_id'], now=call_now)
                 if job['error']:
                     prompt += f'\n上次未处理完整：{job["error"]}。正确部分已经保存；核对现有资料，修复问题，勿重复新增。'
                 import kitchen_sentinel
@@ -717,7 +735,7 @@ async def _run_pending_once():
                         except Exception:
                             log.warning('Kitchen analysis could not be saved',exc_info=True)
                         parsed = parsed.get('life',parsed)
-                    changed = _apply_analysis(document, parsed, sources, job)
+                    changed = _apply_analysis(document, parsed, sources, job) or maintained
                     errors = document.pop('_analysis_errors', [])
                     if errors:
                         error = '；'.join(errors)[:1000]
@@ -756,7 +774,7 @@ async def _run_pending_once():
     return True
 
 
-async def build_context(*, now=None, query=''):
+async def build_context(*, now=None, query='', include_state=True):
     if not enabled():
         return ''
     try:
@@ -764,7 +782,7 @@ async def build_context(*, now=None, query=''):
             _, document = await _read(db)
     except Exception:
         return ''  # Unavailable new tables never block existing reply paths.
-    return render_context(document, _profile_user_name(), now, query=query)[0]
+    return render_context(document, _profile_user_name(), now, query=query, include_state=include_state)[0]
 
 
 async def run_maintenance_once(*, now=None):
@@ -774,17 +792,19 @@ async def run_maintenance_once(*, now=None):
     async with get_db() as db:
         await db.execute('BEGIN IMMEDIATE')
         row, document = await _read(db)
-        if now-document.get('last_maintenance_at', 0) < 86400:
+        doc_changed = maintain(document, now)
+        daily_due = now-document.get('last_maintenance_at', 0) >= 86400
+        if not doc_changed and not daily_due:
             return False
-        maintain(document, now)
-        if now-document.get('last_consolidation_at', now) >= 7*86400:
-            document.pop('consolidation_output', None)
-        document['last_maintenance_at'] = now
+        if daily_due:
+            if now-document.get('last_consolidation_at', now) >= 7*86400:
+                document.pop('consolidation_output', None)
+            document['last_maintenance_at'] = now
+            # Raw failure diagnostics are useful briefly, not a permanent duplicate transcript.
+            await db.execute("UPDATE post_sentinel_jobs SET model_output='' WHERE source_ts<?", (now-7*86400,))
+            await db.execute("UPDATE post_sentinel_jobs SET content='' WHERE status IN ('done','skipped') AND source_ts<?", (now-7*86400,))
         await db.execute('UPDATE post_sentinel_document SET payload=?,revision=revision+1 WHERE id=1',
                          (json.dumps(document, ensure_ascii=False),))
-        # Raw failure diagnostics are useful briefly, not a permanent duplicate transcript.
-        await db.execute("UPDATE post_sentinel_jobs SET model_output='' WHERE source_ts<?", (now-7*86400,))
-        await db.execute("UPDATE post_sentinel_jobs SET content='' WHERE status IN ('done','skipped') AND source_ts<?", (now-7*86400,))
         await db.commit()
     await _notify_changed()
     return True

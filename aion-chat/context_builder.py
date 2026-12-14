@@ -38,6 +38,7 @@ from memory import (
 # ── 工具指令正则（供调用方做后处理用，集中定义） ──
 from game_invites import GAME_COMMAND_PATTERN
 from chat_ambience import AMBIENCE_COMMAND_PATTERN
+from desktop_presence import DESKTOP_PRESENCE_CMD_PATTERN
 from message_reactions import (
     NO_REPLY_CMD_PATTERN,
     REACTION_CMD_PATTERN,
@@ -85,6 +86,7 @@ _ALL_CMD_PATTERNS = [
     WECHAT_MESSAGE_PATTERN, WEB_SEARCH_CMD_PATTERN, WEB_EXTRACT_CMD_PATTERN,
     APP_COMMAND_PATTERN, MEMORY_SEARCH_CMD_PATTERN, PAT_COMMAND_PATTERN, RPS_COMMAND_PATTERN, GAME_COMMAND_PATTERN,
     AMBIENCE_COMMAND_PATTERN,
+    DESKTOP_PRESENCE_CMD_PATTERN,
     REACTION_CMD_PATTERN, NO_REPLY_CMD_PATTERN,
     KITCHEN_MENU_CMD_PATTERN, KITCHEN_CMD_PATTERN,
 ]
@@ -282,6 +284,12 @@ async def build_ability_block(
         from chat_ambience import state_text as ambience_state_text
         parts.append(ambience_state_text())
 
+    if "desktop_presence" not in excluded and is_capability_enabled("desktop_presence"):
+        from desktop_presence import desktop_presence_mgr
+        desktop_ctx = desktop_presence_mgr.recent_context_text()
+        if desktop_ctx:
+            parts.append(desktop_ctx)
+
     if "svakom" not in excluded:
         import svakom_ai
         if svakom_ai.state()["enabled"]:
@@ -344,7 +352,7 @@ async def build_ability_block(
     if "post_sentinel" not in (excluded_capabilities or set()):
         try:
             from post_sentinel import build_context as build_profile_context
-            profile_context = await build_profile_context(query=profile_query)
+            profile_context = await build_profile_context(query=profile_query, include_state=False)
             if profile_context:
                 parts.append(profile_context)
         except Exception:

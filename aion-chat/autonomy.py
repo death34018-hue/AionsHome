@@ -934,6 +934,17 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
     from chat_web_cards import PROMPT as WEB_CARD_PROMPT
     if "private_chat" in offered and is_capability_enabled("web_cards"):
         options += "\nprivate_chat 的 message " + WEB_CARD_PROMPT
+    if "private_chat" in offered or "role_chat" in offered:
+        from capabilities import build_music_ability_text
+        from desktop_presence import build_desktop_presence_wakeup_block
+
+        user_name, _, _ = _names()
+        desktop_block = build_desktop_presence_wakeup_block(user_name)
+        if desktop_block:
+            options += "\nprivate_chat / role_chat 的 message 可附带：\n" + desktop_block
+        music_text = build_music_ability_text()
+        if music_text:
+            options += "\nprivate_chat / role_chat 的 message 也可用：" + music_text
     try:
         niche_index = await recent_niche_index(actor, limit=6)
     except Exception:
@@ -1069,6 +1080,21 @@ async def _save_aion_private_message(
         content, source_type="private", source_id=conv_id,
         sender="aion", source_msg_id=msg_id,
     )
+    from desktop_presence import process_desktop_commands
+    from routes.chat import _desktop_presence_sys_msg
+    from routes.music import MUSIC_CMD_PATTERN
+    content = await process_desktop_commands(
+        content,
+        sender="aion",
+        save_system_message=lambda text: _desktop_presence_sys_msg(
+            conv_id, text, after_msg_id=msg_id
+        ),
+    )
+    music_cards = []
+    if MUSIC_CMD_PATTERN.search(content or ""):
+        from schedule import extract_background_music
+        content, music_cards, music_atts = await extract_background_music(content)
+        att_list.extend(music_atts)
     from message_reactions import strip_reaction_commands
     content = strip_reaction_commands(content or "")
     if not (content or "").strip() and not att_list:
@@ -1102,6 +1128,11 @@ async def _save_aion_private_message(
     if notice_event:
         await manager.broadcast(notice_event)
     await manager.broadcast({"type": "msg_created", "data": msg})
+    if music_cards:
+        from schedule import broadcast_background_music
+        await broadcast_background_music(
+            music_cards, ai_msg_id=msg_id, sender="aion", is_chatroom=False
+        )
     if auto_tts and manager.any_tts_enabled():
         voice = manager.get_tts_voice()
         if voice:
@@ -1263,6 +1294,26 @@ async def _save_autonomy_chatroom_message(room_id, sender, content, **kwargs):
             content, source_type="chatroom", source_id=room_id,
             sender=sender, source_msg_id=msg_id,
         )
+    from desktop_presence import DESKTOP_PRESENCE_CMD_PATTERN, process_desktop_commands
+    from routes.music import MUSIC_CMD_PATTERN
+    if DESKTOP_PRESENCE_CMD_PATTERN.search(content or ""):
+        msg_id = kwargs.setdefault("msg_id", f"cm_{time.time_ns()}_{sender[:1]}")
+        from schedule import _chatroom_sys_msg
+        content = await process_desktop_commands(
+            content,
+            sender=sender,
+            save_system_message=lambda text: _chatroom_sys_msg(
+                room_id, text, after_msg_id=msg_id
+            ),
+        )
+    else:
+        content = await process_desktop_commands(content, sender=sender)
+    music_cards = []
+    if MUSIC_CMD_PATTERN.search(content or ""):
+        from schedule import extract_background_music
+        content, music_cards, music_atts = await extract_background_music(content)
+        if music_atts:
+            kwargs["attachments"] = list(kwargs.get("attachments") or []) + music_atts
     from message_reactions import strip_reaction_commands
     content = strip_reaction_commands(content or "")
     if not (content or "").strip() and not kwargs.get("attachments"):
@@ -1271,7 +1322,16 @@ async def _save_autonomy_chatroom_message(room_id, sender, content, **kwargs):
         last_model = _get_last_actor_model(sender)
         if last_model:
             kwargs["model_key"] = last_model
-    return await _save_msg(room_id, sender, content, **kwargs)
+    saved = await _save_msg(room_id, sender, content, **kwargs)
+    if music_cards and saved:
+        from schedule import broadcast_background_music
+        await broadcast_background_music(
+            music_cards,
+            ai_msg_id=str(saved.get("id") or kwargs.get("msg_id") or ""),
+            sender=sender,
+            is_chatroom=True,
+        )
+    return saved
 
 
 async def _save_private_message(
@@ -1636,7 +1696,11 @@ async def _run_role_chat(actor: str, selected: dict | None = None) -> dict:
     notice_args = {"reading_notice": selected["reading_notice"]} if selected.get("reading_notice") else {}
     await _save_autonomy_chatroom_message(room_id, actor, message, **notice_args)
     from chat_web_cards import strip_drawings
+    from desktop_presence import DESKTOP_PRESENCE_CMD_PATTERN
+    from routes.music import MUSIC_CMD_PATTERN
     message = strip_drawings(message).strip()
+    message = DESKTOP_PRESENCE_CMD_PATTERN.sub("", message).strip()
+    message = MUSIC_CMD_PATTERN.sub("", message).strip()
     room, msgs = await _load_room_and_messages(room_id, 50)
     queue: asyncio.Queue = asyncio.Queue()
     context_limit = room.get("context_minutes", 30) if room else 30
@@ -2607,6 +2671,9 @@ async def _run_wish_pool(actor: str) -> dict:
         elif not completed:
             visible_response = f"{visible_response}\n\n这次没有找到合适的歌曲，愿望先留在池里。".strip()
         message = await _save_private_message(actor, visible_response, attachments, force_private=force_private)
+        if songs:
+            from desktop_presence import maybe_play_desktop_music
+            await maybe_play_desktop_music(songs[0], actor=actor, source="music_cmd")
         event = await append_idle_event(
             actor, "wish_pool_result",
             f"{actor_name}{'完成了' if completed else '尝试了但没有完成'}{user_name}的愿望",

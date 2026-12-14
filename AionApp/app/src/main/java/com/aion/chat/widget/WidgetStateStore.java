@@ -38,6 +38,35 @@ final class WidgetStateStore {
         return prefs.getString("banner_asset_version", "");
     }
 
+    String messageActorId() {
+        return prefs.getString("message_actor_id", "");
+    }
+
+    String messageActorName() {
+        return prefs.getString("message_actor_name", "");
+    }
+
+    String messageContent() {
+        return prefs.getString("message_content", "");
+    }
+
+    void applyMessage(String actorId, String actorName, String content) {
+        String cleanContent = content == null ? "" : content.trim();
+        if (cleanContent.isEmpty()) {
+            prefs.edit()
+                    .remove("message_actor_id")
+                    .remove("message_actor_name")
+                    .remove("message_content")
+                    .apply();
+            return;
+        }
+        prefs.edit()
+                .putString("message_actor_id", actorId == null ? "" : actorId.trim())
+                .putString("message_actor_name", actorName == null ? "" : actorName.trim())
+                .putString("message_content", cleanContent)
+                .apply();
+    }
+
     void applyBannerAsset(String path, String version) {
         if (path == null || path.isEmpty()) return;
         prefs.edit().putString("banner_asset_path", path)

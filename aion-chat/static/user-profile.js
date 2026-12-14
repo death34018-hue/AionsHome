@@ -46,9 +46,9 @@ async function profileRequest(url, options = {}) {
 function renderProfileStatus(data) {
   profileEl('enabled').checked = data.enabled;
   profileEl('status').textContent = data.enabled
-    ? `已开启${data.pending ? ` · ${data.pending} 条待整理` : ''}${data.failed ? ` · ${data.failed} 条未处理完整` : ''}${data.digest_pending ? ` · ${data.digest_pending} 批近期动态待整理` : ''}`
+    ? `已开启${data.pending ? ` · ${data.pending} 条待整理` : ''}${data.failed ? ` · ${data.failed} 条未处理完整` : ''}`
     : '已关闭';
-  profileEl('model').textContent = `即时更新：${data.model || '未配置'} · 整体维护：随记忆总结${data.last_digest_at ? ` · 最近 ${profileTime(data.last_digest_at)}` : ''}`;
+  profileEl('model').textContent = `维护模型：${data.model || '未配置'} · 后置哨兵独立维护`;
   profileEl('error').textContent = data.last_error || '';
   profileEl('error').hidden = !data.last_error;
   const init = data.initialization || {};
@@ -62,7 +62,8 @@ function renderProfileStatus(data) {
 }
 function renderProfileBudget() {
   if (!profileData) return;
-  profileEl('budget').textContent = `当前清单约 ${profileData.prompt_tokens || 0} / ${profileData.prompt_limit || 2000} tokens`
+  const activeCount = (profileData.entries || []).filter(e => !['done','cancelled','retired'].includes(e.view_status || e.status)).length;
+  profileEl('budget').textContent = `当前清单 ${activeCount} / ${profileData.max_entries || 10} 项 · 约 ${profileData.prompt_tokens || 0} / ${profileData.prompt_limit || 800} tokens`
     + (profileDirty ? ' · 保存后更新预览' : '');
   profileEl('promptPreview').textContent = profileData.enabled
     ? profileData.prompt_preview || '当前没有需要发送的资料'
@@ -79,8 +80,12 @@ function renderProfileEntries() {
     const status = entry.view_status || entry.status || 'active';
     const progress = entry.category === 'recent'
       ? `<span class="entry-progress">${profileEscape(profileData.statuses?.[status] || '')}${entry.kind === 'task' ? ' · 待办' : entry.kind === 'project' ? ' · 项目' : ''}</span>` : '';
+    const remainDays = entry.retires_at && !['done','cancelled','retired'].includes(status)
+      ? Math.ceil((entry.retires_at - Date.now()/1000) / 86400) : 0;
+    const expiryHint = remainDays > 0 ? `${remainDays}天后自动清理` : '';
     const evidence = [entry.event_at ? `发生于 ${new Date(entry.event_at*1000).toLocaleDateString('zh-CN')}` : '',
       entry.certainty === 'inferred' ? '有依据的推测' : entry.certainty === 'conflict' ? '存在冲突 · 待确认' : '',
+      expiryHint,
       entry.included ? '发送给 AI' : entry.omission_reason || ''].filter(Boolean).join(' · ');
     return `<article class="profile-entry${editingEntry === entry.key ? ' is-editing' : ''}" data-index="${index}">
       ${editingEntry === entry.key ? `<div class="entry-editor">
@@ -149,7 +154,7 @@ async function loadProfile({background = false} = {}) {
   try {
     const query = profileEl('previewQuery')?.value.trim() || '';
     const data = await profileRequest('/api/user-profile' + (query ? `?query=${encodeURIComponent(query)}` : ''));
-    if (data.version !== 5 || data.prompt_limit !== 2000) {
+    if (data.version !== 5 || !data.prompt_limit) {
       profileEl('status').textContent = '后端版本尚未更新';
       throw new Error('请重启小家后端，再刷新此页使用近期生活与待办');
     }
@@ -199,7 +204,7 @@ profileEl('entries').addEventListener('click', event => {
 });
 profileEl('addEntry').addEventListener('click', () => {
   if (!profileData) return;
-  if (draftEntries.filter(e => !['done','cancelled','retired'].includes(e.status)).length >= (profileData.max_entries || 24)) return showToast('请先合并或移除旧资料');
+  if (draftEntries.filter(e => !['done','cancelled','retired'].includes(e.status)).length >= (profileData.max_entries || 10)) return showToast('请先合并或移除旧资料');
   const id = globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}.${Math.random().toString(36).slice(2)}`;
   const entry = {key:`manual.${id}`, category:'recent', subcategory:'plans', kind:'task', status:'active', content:'', next_step:'', locked:false};
   draftEntries.push(entry);

@@ -11,47 +11,38 @@ import android.view.View;
 
 import com.aion.chat.R;
 
-import java.util.List;
-
 final class CompanionWidgetRenderer {
     private CompanionWidgetRenderer() {}
 
     static RemoteViews render(Context context) {
-        WidgetTimeTheme.Period period = WidgetTimeTheme.currentPeriod();
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_companion);
         String bannerText = WidgetBannerState.current(context, System.currentTimeMillis());
         boolean showBanner = !bannerText.isEmpty();
         views.setViewVisibility(R.id.widget_normal_container, showBanner ? View.GONE : View.VISIBLE);
         views.setViewVisibility(R.id.widget_banner_container, showBanner ? View.VISIBLE : View.GONE);
         views.setTextViewText(R.id.widget_banner_text, bannerText);
-        views.setImageViewResource(R.id.widget_background, backgroundFor(period));
+        views.setImageViewResource(R.id.widget_background, R.drawable.widget_bg_frosted);
 
         WidgetStateStore widgetState = new WidgetStateStore(context);
-        boolean impatient = period == WidgetTimeTheme.Period.MORNING
-                || period == WidgetTimeTheme.Period.AFTERNOON;
         if (showBanner) {
             setCachedImage(views, R.id.widget_banner_image,
                     widgetState.bannerAssetPath(), R.drawable.widget_banner);
         } else {
             setCachedImage(views, R.id.widget_companion_left,
-                    widgetState.assetPath("connor"), impatient
-                            ? R.drawable.widget_companion_left_impatient
-                            : R.drawable.widget_companion_left_calm);
+                    widgetState.assetPath("connor"), R.drawable.widget_companion_left_calm);
             setCachedImage(views, R.id.widget_companion_right,
-                    widgetState.assetPath("aion"), impatient
-                            ? R.drawable.widget_companion_right_impatient
-                            : R.drawable.widget_companion_right_calm);
+                    widgetState.assetPath("aion"), R.drawable.widget_companion_right_calm);
         }
-        List<PrivateMemo> memos = new PrivateMemoStore(context).latest(2);
-        WidgetMemoPresentation memoView = WidgetMemoPresentation.from(memos);
-        views.setViewVisibility(R.id.widget_empty_hint,
-                memoView.emptyHintVisible ? View.VISIBLE : View.GONE);
-        views.setViewVisibility(R.id.widget_memo_first,
-                memoView.firstVisible ? View.VISIBLE : View.GONE);
-        views.setViewVisibility(R.id.widget_memo_second,
-                memoView.secondVisible ? View.VISIBLE : View.GONE);
-        views.setTextViewText(R.id.widget_memo_first, memoView.firstText);
-        views.setTextViewText(R.id.widget_memo_second, memoView.secondText);
+        WidgetMessagePresentation messageView = WidgetMessagePresentation.from(
+                widgetState.messageActorName(), widgetState.messageContent());
+        views.setViewVisibility(R.id.widget_message_empty,
+                messageView.emptyHintVisible ? View.VISIBLE : View.GONE);
+        views.setViewVisibility(R.id.widget_message_card,
+                messageView.cardVisible ? View.VISIBLE : View.GONE);
+        views.setViewVisibility(R.id.widget_message_speaker,
+                messageView.speakerVisible ? View.VISIBLE : View.GONE);
+        views.setTextViewText(R.id.widget_message_speaker, messageView.speakerText);
+        views.setTextViewText(R.id.widget_message_content, messageView.contentText);
 
         Intent recordIntent = new Intent();
         recordIntent.setClassName(context.getPackageName(),
@@ -81,15 +72,5 @@ final class CompanionWidgetRenderer {
         Intent intent = new Intent(context, CompanionWidgetProvider.class).setAction(action);
         return PendingIntent.getBroadcast(context, requestCode, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-    }
-
-    private static int backgroundFor(WidgetTimeTheme.Period period) {
-        switch (period) {
-            case DAWN: return R.drawable.widget_bg_dawn;
-            case NOON: return R.drawable.widget_bg_noon;
-            case AFTERNOON: return R.drawable.widget_bg_afternoon;
-            case NIGHT: return R.drawable.widget_bg_night;
-            default: return R.drawable.widget_bg_morning;
-        }
     }
 }

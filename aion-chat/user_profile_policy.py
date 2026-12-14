@@ -12,10 +12,15 @@ STATUSES = {'active': '当前关注', 'stale': '久未确认', 'unknown': '结�
             'done': '已完成', 'cancelled': '已取消', 'retired': '已淡出'}
 PHASES = {'planned': '计划', 'ongoing': '进行中', 'finished': '已结束', 'unknown': '未确认'}
 STATE_MAX_CHARS = 160
-PROMPT_LIMIT = 2000
-MAX_ENTRIES = 24
-MAX_SAVED_CHARS = 1600
+PROMPT_LIMIT = 800
+MAX_ENTRIES = 10
+MAX_SAVED_CHARS = 1200
 DAY = 86400
+STATE_DAYS = 5
+STATE_MAX_DAYS = 7
+PROJECT_DAYS = 14
+TASK_ACTIVE_DAYS = 7
+GRACE_DAYS = 3
 LEGACY_CATEGORIES = {}
 SUBJECT_RE = re.compile(r'(?<!其他)(?<!其它)(?<!每个)(?<!每位)(?<!所有)(?<!多)用户'
                         r'(?!画像|体验|界面|账号|账户|权限|认证|登录|注册|管理|数据|设置|配置|消息|名称|姓名)')
@@ -130,6 +135,29 @@ def relevant_fact(entry, query):
     return any(p in text for p in phrases)
 
 
+def retires_at(entry):
+    if entry.get('deleted') or entry.get('category') != 'recent':
+        return None
+    if entry.get('status', 'active') in ('done', 'cancelled', 'retired'):
+        return None
+    confirmed = entry.get('source_ts') or entry.get('updated_at') or 0
+    expiry = entry.get('expires_at')
+    kind = entry.get('kind', 'context')
+    if kind == 'task':
+        due = entry.get('due_at')
+        if due:
+            return due + GRACE_DAYS * DAY
+        return (confirmed + (TASK_ACTIVE_DAYS + GRACE_DAYS) * DAY) if confirmed else None
+    if kind == 'project':
+        if expiry:
+            return expiry + GRACE_DAYS * DAY
+        return (confirmed + PROJECT_DAYS * DAY) if confirmed else None
+    if not confirmed and not expiry:
+        return None
+    base = confirmed or expiry
+    return min(expiry or base + STATE_DAYS * DAY, base + STATE_MAX_DAYS * DAY)
+
+
 def lifecycle(entry, now):
     status = entry.get('status', 'active')
     if entry.get('deleted') or entry.get('category') != 'recent':
@@ -139,14 +167,38 @@ def lifecycle(entry, now):
     confirmed = entry.get('source_ts', now)
     age = max(0, now - confirmed)
     expiry = entry.get('expires_at')
-    if entry.get('kind') == 'task':
+    kind = entry.get('kind', 'context')
+    if kind == 'task':
         due = entry.get('due_at')
-        return 'unknown' if (due and due < now) or age >= 7*DAY else status
-    if entry.get('kind') == 'project' and expiry:
-        return 'unknown' if now >= expiry else status
-    # Ordinary circumstances, recent tastes and unstarted ideas get one week at most.
-    cutoff = min(expiry or confirmed + 7*DAY, confirmed + 7*DAY)
+        if due:
+            if now >= due + GRACE_DAYS * DAY:
+                return 'retired'
+            return 'unknown' if now >= due else status
+        if age >= (TASK_ACTIVE_DAYS + GRACE_DAYS) * DAY:
+            return 'retired'
+        return 'unknown' if age >= TASK_ACTIVE_DAYS * DAY else status
+    if kind == 'project':
+        if expiry:
+            if now >= expiry + GRACE_DAYS * DAY:
+                return 'retired'
+            return 'unknown' if now >= expiry else status
+        return 'retired' if age >= PROJECT_DAYS * DAY else status
+    cutoff = min(expiry or confirmed + STATE_DAYS * DAY, confirmed + STATE_MAX_DAYS * DAY)
     return 'retired' if now >= cutoff else status
+
+
+def active_entries(document, now=None):
+    now = time.time() if now is None else now
+    return [e for e in document['entries'].values()
+            if not e.get('deleted') and lifecycle(e, now) not in ('done', 'cancelled', 'retired')]
+
+
+def live_current_state(document, now=None):
+    now = time.time() if now is None else now
+    state = document.get('current_state')
+    if state and state.get('expires_at', 0) > now and state.get('phase') != 'finished':
+        return state
+    return None
 
 
 def maintain(document, now=None):
@@ -154,17 +206,21 @@ def maintain(document, now=None):
     changed = False
     for key, entry in list(document['entries'].items()):
         if entry.get('deleted'):
-            continue
-        status = lifecycle(entry, now)
-        if status != entry.get('status', 'active'):
-            entry['status'] = status
-            if status == 'retired':
-                entry['retired_at'] = now
-            changed = True
-        retired_at = entry.get('retired_at') or entry.get('updated_at', now)
-        if status in ('done', 'cancelled', 'retired') and now-retired_at >= 7*DAY:
             del document['entries'][key]
             changed = True
+            continue
+        status = lifecycle(entry, now)
+        if status in ('done', 'cancelled', 'retired'):
+            del document['entries'][key]
+            changed = True
+            continue
+        if status != entry.get('status', 'active'):
+            entry['status'] = status
+            changed = True
+    state = document.get('current_state')
+    if state and not live_current_state(document, now):
+        document['current_state'] = None
+        changed = True
     return changed
 
 
@@ -180,25 +236,29 @@ def fact_line(entry, now):
     ts = entry.get('source_ts')
     tag = '/'.join(filter(None, (entry.get('topic', ''),
                   datetime.fromtimestamp(ts).strftime('%m-%d') if ts else '',
-                  '结果未确认' if status == 'unknown' else '')))
+                  '待确认' if status == 'unknown' else '')))
     text = entry['content']
     if entry.get('next_step'):
         text += ' 下一步：' + entry['next_step']
+    if ts and entry.get('kind') in ('project', 'task'):
+        silent_days = int(max(0, now - ts) // DAY)
+        if silent_days >= 2:
+            text += f'（{silent_days}天未提）'
     for field, label in (('available_at', '可开始'), ('due_at', '截止')):
         if entry.get(field):
             text += '（' + label + datetime.fromtimestamp(entry[field]).strftime('%m-%d %H:%M') + '）'
     return '- ' + (tag + '：' if tag else '') + text
 
 
-def render_context(document, user_name='你', now=None, *, query=''):
+def render_context(document, user_name='你', now=None, *, query='', include_state=True):
     """Render all valid recent items. Writes enforce the budget, not silent selection."""
     now = time.time() if now is None else now
     items = ranked(document['entries'].values(), now)
-    state = document.get('current_state')
-    live_state = state and state.get('expires_at', 0) > now and state.get('phase') != 'finished'
+    state = live_current_state(document, now) if include_state else None
+    live_state = state is not None
     if not items and not live_state:
         return '', set()
-    lines = [f'以下是基于近期聊天记录整理的{user_name[:40]}的近期生活与待办，供参考。']
+    lines = [f'以下是{user_name[:40]}近期正在专注/跟进的事项与短期状态（未召回记忆时可在相关话题或聊天空档自然关心进度，避免机械催促）：']
     for sub, label in SUBCATEGORIES['recent'].items():
         group = sorted((e for e in items if subcategory(e) == sub),
                        key=lambda e: -(e.get('source_ts') or e.get('updated_at', 0)))

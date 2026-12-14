@@ -17,7 +17,7 @@ SAFE_LIVE_QUARANTINE_CHARS = 16
 SAFE_LIVE_MAX_PENDING_COMMAND_CHARS = 512
 SAFE_LIVE_MAX_LONG_COMMAND_CHARS = 4_096
 # Control blocks (e.g. song lyrics) retain their existing separate budget.
-SAFE_LIVE_MAX_SCORE_CHARS = 6_000
+SAFE_LIVE_MAX_SCORE_CHARS = 12_000
 SAFE_LIVE_TOTAL_TIMEOUT = 900.0
 SAFE_LIVE_IDLE_TIMEOUT = 300.0
 
@@ -60,7 +60,7 @@ def _is_paragraph_loop(text: str) -> bool:
                for match in _PARAGRAPH_LOOP.finditer(text))
 
 _BRACKET_COMMAND_PREFIXES = tuple(value.upper() for value in (
-    "[语音", "[猜拳", "[小游戏", "[小家氛围",
+    "[语音", "[猜拳", "[小游戏", "[小家氛围", "[桌面互动",
     "[WEB_SEARCH", "[WEB_EXTRACT", "[LOUNGE_VISIT", "[MUSIC", "[MOMENT",
     "[MEMORY", "[许愿", "[查看动态", "[SELFIE", "[DRAW", "[SONG", "[COMPOSE",
     "[POI_SEARCH", "[TOY", "[SVAKOM", "[ANKNI", "[PET", "[HOME", "[BAND_VIBRATE", "[BAND_NOTE",
@@ -74,7 +74,7 @@ _FULLWIDTH_COMMAND_PREFIXES = ("【小组件", "【横幅", "【贴表情", "【
 _ANGLE_COMMAND_PREFIXES = ("<META", "<AUTONOMY_STATE")
 
 _LONG_FORM_BRACKET_PREFIXES = (
-    "[语音",
+    "[语音", "[桌面互动",
     "[WEB_SEARCH", "[WEB_EXTRACT", "[LOUNGE_VISIT", "[MUSIC", "[MOMENT",
     "[MEMORY", "[许愿", "[SELFIE", "[DRAW", "[POI_SEARCH", "[BAND_NOTE",
     "[LUCKIN", "[悄悄话", "[伙伴私聊", "[WECHAT", "[ALARM", "[REMINDER", "[MONITOR",

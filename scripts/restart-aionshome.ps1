@@ -60,6 +60,26 @@ try {
     if (-not $ready) { throw "Startup is taking longer than expected. See $errorPath. You can run restart again." }
     Write-Host 'AionsHome is ready: http://localhost:8080'
     Write-Host "Logs: $outputPath"
+
+    $companionPath = Join-Path $workspacePath 'desktop_companion.py'
+    if (Test-Path -LiteralPath $companionPath) {
+        try {
+            $wsRegex = [regex]::Escape($workspacePath)
+            $existingCompanion = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+                $_.CommandLine -and $_.CommandLine -match 'desktop_companion\.py' -and ($_.CommandLine -match $wsRegex -or $_.ExecutablePath -like "$workspacePath\*")
+            })
+            if ($existingCompanion.Count -gt 0) {
+                Write-Host 'Desktop companion is already running.'
+            } else {
+                $pythonwPath = Join-Path $workspacePath '.venv\Scripts\pythonw.exe'
+                $companionPython = if (Test-Path -LiteralPath $pythonwPath) { $pythonwPath } else { $pythonPath }
+                $null = Start-Process -FilePath $companionPython -ArgumentList @(('"{0}"' -f $companionPath)) -WorkingDirectory $workspacePath -WindowStyle Hidden
+                Write-Host 'Desktop companion started in system tray.'
+            }
+        } catch {
+            Write-Host ("Desktop companion launch skipped: {0}" -f $_.Exception.Message) -ForegroundColor Yellow
+        }
+    }
 } catch {
     Write-Host ("Restart failed: {0}" -f $_.Exception.Message) -ForegroundColor Red
     $result = 1

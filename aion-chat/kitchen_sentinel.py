@@ -21,16 +21,26 @@ _wake = None
 _enqueue_tasks = set()
 _processing = asyncio.Lock()
 _PROMPT_PATH = Path(__file__).with_name('prompts') / 'kitchen_sentinel.md'
-_ANALYSIS_VERSION = 3
-_INTAKE_WORDS = re.compile(r'入库|采购|进货|补货|收货|到货|买回|生鲜|带回家')
-_KITCHEN_WORDS = re.compile(r'冰箱|食材|库存|补货|做饭|吃|喝|午餐|晚餐|早餐|午饭|晚饭|黄瓜|青椒|西兰花|肥牛|鱼丸|虾|鸡蛋|玉米|牛奶|酸奶|鸡胸|蔬菜|冷冻|解冻|剩.{0,8}(?:盒|袋|根|颗|个)|(?:半|一|两|二|三|四|\d+)\s*(?:盒|袋|根|颗)')
+_ANALYSIS_VERSION = 4
+_INTAKE_TRIGGER = re.compile(r'入库')
+_CONSUME_TRIGGER = re.compile(r'消耗')
+
+
+def _has_active_trigger(message, trigger, negated):
+    clauses = re.findall(r'[^，,。！!？?；;\n~～]+[？?]?', message or '')
+    return any(
+        trigger.search(clause)
+        and not negated.search(clause)
+        and not clause.endswith(('?', '？'))
+        for clause in clauses
+    )
 
 
 def candidate(text):
-    text = text or ''
-    return bool(_KITCHEN_WORDS.search(text) or _INTAKE_WORDS.search(text) or
-                (re.search(r'买|补货|收到|拿到|领回|领到|到货|送到|用[了掉完]|消耗|下锅|[蒸煮放加]了',text) and
-                 re.search(r'(?:\d+(?:\.\d+)?|[半一二两三四五六七八九十]+)\s*(?:千克|公斤|毫升|kg|ml|斤|克|包|瓶|个|棵|条|只|块|份|盒|袋|根|颗|升)',text,re.I)))
+    return (
+        _has_active_trigger(text, _INTAKE_TRIGGER, _NOT_ACQUIRED)
+        or _has_active_trigger(text, _CONSUME_TRIGGER, _NOT_A_REPORT)
+    )
 
 
 async def _broadcast(event):
@@ -72,30 +82,14 @@ async def enqueue_event(event, *, expected_generation=None, wake=True):
     text = value.get('content') or ''
     msg_id = value.get('id')
     parent = value.get('conv_id' if private else 'room_id')
-    if not msg_id or not parent or not text.strip():
+    if not msg_id or not parent or not text.strip() or not candidate(text):
         return False
-    if (re.search(r'吃(?:啥|什么)|(?:安排|推荐|换).{0,10}(?:菜单|食谱|午餐|晚餐)', text)
-            and not _INTAKE_WORDS.search(text)
-            and not re.search(r'买了|买到|收到了|到货|用了|用掉|用完|消耗|剩|吃了|吃完|做了|喝了|(?:家里|冰箱).{0,6}有', text)):
-        return False  # A menu question alone needs a read, not another recording-model call.
     async with kitchen.get_db() as db:
         db.row_factory = aiosqlite.Row
         if not private:
             room = await (await db.execute('SELECT type FROM chatroom_rooms WHERE id=?', (parent,))).fetchone()
             if not room or room['type'] not in ('group','connor_1v1'):
                 return False
-        related = candidate(text)
-        if not related:
-            names = await (await db.execute('SELECT name FROM kitchen_items')).fetchall()
-            related = any(r['name'] in text for r in names)
-            if not related:
-                recent = await _previous_messages(db, private, parent, value.get('created_at', 0), 2)
-                # A reply to a named stock item can report its fate in the user's own words.
-                related = bool(recent and any(r['name'] in recent[0] for r in names))
-                if not related and re.search(r'半|少量|一[点些]|\d|两|没了|完了|就这样|按这个', text):
-                    related = any(candidate(s) for s in recent)
-        if not related:
-            return False
         current = await (await db.execute('SELECT enabled,epoch,activated_at FROM kitchen_state WHERE id=1')).fetchone()
         source_ts = float(value.get('created_at') or 0)
         if (not kitchen.enabled() or not current['enabled'] or expected_generation != kitchen.generation()
@@ -155,8 +149,8 @@ def analysis_prompt(job, recent, data, *, intake=False):
 
 
 _CLAUSE_BREAK = re.compile(r'[，,。！!？?；;\n~～]')
-_NOT_A_REPORT = re.compile(r'打算|计划|准备(?:要|用|拿|买|做|蒸|煮|吃|领)|要去|等会|待会|到时候|如果|假如|要是|想(?:要|用|买|做|吃)|'
-                           r'还没|没(?:有)?(?:用|吃|买|做|拿|领|收)|(?:不用|不吃|不做)|你说|你建议|(?:菜单|菜谱)(?:说|写|里|上)')
+_NOT_A_REPORT = re.compile(r'打算|计划|准备(?:要|用|拿|买|做|蒸|煮|吃|领|消耗)|要去|等会|待会|到时候|如果|假如|要是|想(?:要|用|买|做|吃|消耗)|'
+                           r'还没|没(?:有)?(?:用|吃|买|做|拿|领|收|消耗)|(?:不用|不吃|不做|不消耗)|你说|你建议|(?:菜单|菜谱)(?:说|写|里|上)')
 _NOT_ACQUIRED = re.compile(r'如果|假如|要是|你说|你建议|未到货|'
                            r'(?:没(?:有)?|尚未|不(?:打算|准备)?|打算|计划|想|准备|等会儿?|待会儿?|明天|下次)'
                            r'(?:再|才|要|去|会)*(?:买|采购|补货|收货|收到|到货|拿|领|入库)')
@@ -191,20 +185,11 @@ def _quote_clause(message, quote):
     return prefix + quote + suffix, question
 
 
-def _reported_stock_context(message, stock_context):
-    if isinstance(stock_context, str) and stock_context.strip() and stock_context in message:
-        clause, question = _quote_clause(message, stock_context)
-        return not question and not _NOT_ACQUIRED.search(clause)
-    # Older saved analyses omit stock_context. An affirmative intake clause can cover their list.
-    clauses = re.findall(r'[^，,。！!？?；;\n~～]+[？?]?', message)
-    return any(_STOCK_ACTION['add'].search(clause) and not _NOT_ACQUIRED.search(clause)
-               and not clause.endswith(('?', '？')) for clause in clauses)
-
-
 def reported_changes(message, changes, *, stock_context=None, intake=False, stock_names=(), previous=''):
     """Only book named ingredients supported by this author's actual report."""
     result = []
-    shared_add = intake or _reported_stock_context(message, stock_context)
+    allow_add = intake or _has_active_trigger(message, _INTAKE_TRIGGER, _NOT_ACQUIRED)
+    allow_consume = (not intake) and _has_active_trigger(message, _CONSUME_TRIGGER, _NOT_A_REPORT)
     for change in changes:
         if not isinstance(change, dict):
             continue
@@ -239,9 +224,9 @@ def reported_changes(message, changes, *, stock_context=None, intake=False, stoc
         if question and not uncertain:
             continue
         if change['op'] == 'add':
-            if _NOT_ACQUIRED.search(clause) or not shared_add:
+            if not allow_add or _NOT_ACQUIRED.search(clause):
                 continue
-        elif _NOT_A_REPORT.search(clause) or (op == 'set' and not _STOCK_ACTION['set'].search(quote)):
+        elif not allow_consume or _NOT_A_REPORT.search(clause) or (op == 'set' and not _STOCK_ACTION['set'].search(quote)):
             continue
         amount = kitchen.amount_value(change.get('amount'))
         if op == 'set' and amount is None:

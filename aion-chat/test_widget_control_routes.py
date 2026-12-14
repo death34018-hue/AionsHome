@@ -52,6 +52,26 @@ class WidgetControlRouteTests(unittest.TestCase):
         self.assertIn("/api/widget-control/assets/aion/", payload["actors"]["aion"]["asset"]["url"])
         self.assertEqual(payload["banner_asset"]["url"], "/api/widget-control/banner/image")
         self.assertTrue(payload["banner_asset"]["version"])
+        self.assertEqual(payload["message"], {"content": "", "actor_id": "", "actor_name": ""})
+
+    def test_actor_update_supports_optional_message_and_preserves_across_plain_updates(self):
+        with_msg = self.client.patch(
+            "/api/widget-control/actors/aion", json={"state": "困倦", "message": "晚安"}
+        )
+        self.assertEqual(with_msg.status_code, 200)
+        self.assertEqual(
+            with_msg.json()["message"],
+            {"content": "晚安", "actor_id": "aion", "actor_name": "Main"},
+        )
+
+        plain = self.client.patch(
+            "/api/widget-control/actors/connor", json={"state": "平静"}
+        )
+        self.assertEqual(plain.status_code, 200)
+        self.assertEqual(
+            plain.json()["message"],
+            {"content": "晚安", "actor_id": "aion", "actor_name": "Main"},
+        )
 
     def test_actor_update_validates_ownership_catalog(self):
         ok = self.client.patch(
@@ -76,12 +96,17 @@ class WidgetControlRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.content, b"banner-image")
 
-    def test_clear_banner_keeps_actor_states(self):
+    def test_clear_banner_keeps_actor_states_and_message(self):
+        asyncio.run(self.store.set_actor_state("aion", "困倦", "早点睡"))
         asyncio.run(self.store.show_banner("aion", "醒目内容"))
         response = self.client.post("/api/widget-control/banner/clear")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["banner"]["content"], "")
-        self.assertEqual(response.json()["actors"]["aion"]["current_state"], "平静")
+        self.assertEqual(response.json()["actors"]["aion"]["current_state"], "困倦")
+        self.assertEqual(
+            response.json()["message"],
+            {"content": "早点睡", "actor_id": "aion", "actor_name": "Main"},
+        )
 
 
 class WidgetControlCapabilityTests(unittest.TestCase):

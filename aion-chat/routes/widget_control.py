@@ -22,6 +22,7 @@ broadcast_state = broadcast_widget_state_changed
 
 class ActorStateUpdate(BaseModel):
     state: str
+    message: str | None = None
 
 
 async def state_payload() -> dict:
@@ -42,8 +43,21 @@ async def state_payload() -> dict:
             } if asset else None),
         }
     banner_asset = catalog.banner_asset()
+    raw_message = state.get("message") or {}
+    message_actor_id = str(raw_message.get("actor_id") or "").strip()
+    message_content = str(raw_message.get("content") or "").strip()
+    message_actor_name = (
+        str(snapshot.get(message_actor_id, {}).get("name") or "")
+        if message_actor_id in ACTOR_IDS and message_content
+        else ""
+    )
     return {
         "actors": actors,
+        "message": {
+            "content": message_content,
+            "actor_id": message_actor_id if message_content else "",
+            "actor_name": message_actor_name,
+        },
         "banner": state["banner"],
         "banner_asset": ({
             "url": "/api/widget-control/banner/image",
@@ -80,7 +94,7 @@ async def read_widget_banner_image():
 @router.patch("/api/widget-control/actors/{actor_id}")
 async def update_widget_actor(actor_id: str, body: ActorStateUpdate):
     try:
-        state = await store.set_actor_state(actor_id, body.state.strip())
+        state = await store.set_actor_state(actor_id, body.state.strip(), body.message)
     except ValueError:
         raise HTTPException(status_code=404, detail="unknown widget state")
     await broadcast_state(state)

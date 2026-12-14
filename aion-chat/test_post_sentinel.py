@@ -51,7 +51,7 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
                              'content': content, 'sources': [source]}], 'state': None}
 
     async def test_resolved_budget_warning_disappears_without_erasing_failed_job(self):
-        warning = '近期清单超过约2000 tokens或24项，请先合并同一事项、精简正文；未完成待办不能省略'
+        warning = self.service.BUDGET_ERROR
         await self.service.enqueue_event(await self.message())
         async with self.connect() as db:
             await db.execute("UPDATE post_sentinel_jobs SET status='failed',error=?", ('状态：' + warning,))
@@ -64,7 +64,7 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error, '状态：' + warning)
 
     async def test_budget_warning_tracks_current_capacity_and_preserves_other_errors(self):
-        warning = '近期清单超过约2000 tokens或24项，请先合并同一事项、精简正文；未完成待办不能省略'
+        warning = self.service.BUDGET_ERROR
         document = {'entries': {str(i): {'key': str(i), 'category': 'recent', 'kind': 'task',
                      'content': '待处理', 'source_ts': time.time()} for i in range(25)}}
         async with self.connect() as db:
@@ -138,8 +138,16 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
         self.service._apply_analysis(document, response, {'U1': 'private:one'}, {'source_ts': now})
         from user_profile_policy import render_context
         self.assertEqual(document['entries'], {})
-        self.assertEqual(document['current_state']['phase'], 'finished')
+        self.assertIsNone(document['current_state'])
+        self.assertEqual(document['state_cleared_at'], now)
         self.assertEqual(render_context(document, now=now)[0], '')
+        # An older event cannot resurrect a cleared state.
+        self.service._apply_analysis(
+            document,
+            {'updates': [], 'state': {'text': '准备去遛狗', 'phase': 'planned', 'sources': ['U0']}},
+            {'U0': 'private:zero'}, {'source_ts': now - 50},
+        )
+        self.assertIsNone(document['current_state'])
 
     async def test_activity_accepts_content_alias_and_optional_fields(self):
         now = time.time()
@@ -278,6 +286,8 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
             await self.service.run_pending_once()
         first = (await self.service.snapshot())['current_state']
         self.assertIn('正在泡澡', await self.service.build_context(now=now + 60))
+        self.assertNotIn('正在泡澡', await self.service.build_context(now=now + 60, include_state=False))
+        self.assertNotIn('正在泡澡', (await self.service.snapshot())['prompt_preview'])
         self.assertNotIn('正在泡澡', await self.service.build_context(now=now + 3600))
         await self.service.enqueue_event(await self.message('two', text='哈哈', ts=now + 120))
         with patch.object(self.service, '_call_model', AsyncMock(return_value={'updates': [], 'state': None})):
@@ -289,17 +299,22 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.service.snapshot())['current_state']['event_at'], first['event_at'])
 
     async def test_manual_revision_and_deleted_key_protection(self):
+        from profile_prompts import profile_material
         data = await self.service.snapshot()
-        content = {'entries': [{'key': 'food.preference', 'category': 'recent', 'reason': '近期变化有后续价值',
-                               'content': '喜欢清淡', 'locked': True}], 'current_state': None}
+        content = {'entries': [{'key': 'food.preference', 'category': 'recent', 'kind': 'task',
+                               'content': '周六买豆乳锅食材', 'locked': True}], 'current_state': None}
         await self.service.save_manual(content, data['revision'])
         with self.assertRaises(ValueError):
             await self.service.save_manual(content, data['revision'])
         data = await self.service.snapshot()
         await self.service.save_manual({'entries': [], 'current_state': None}, data['revision'])
+        async with self.connect() as db:
+            _, raw_doc = await self.service._read(db)
+        self.assertEqual(raw_doc['entries'], {})
+        self.assertEqual(profile_material(raw_doc), [])
         await self.service.enqueue_event(await self.message())
-        response = {'updates': [{'key': 'food.preference', 'category': 'recent', 'reason': '近期变化有后续价值',
-                                 'content': '喜欢重口味', 'sources': ['U1']}], 'state': None}
+        response = {'updates': [{'ref': 'P1', 'key': 'food.preference', 'category': 'recent', 'kind': 'task',
+                                 'content': '周六买豆乳锅食材（延迟更新）', 'sources': ['U1']}], 'state': None}
         with patch.object(self.service, '_call_model', AsyncMock(return_value=response)):
             await self.service.run_pending_once()
         self.assertEqual((await self.service.snapshot())['entries'], [])
@@ -314,7 +329,7 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
             data = (await client.get('/api/user-profile')).json()
             body = {'revision': data['revision'], 'entries': [{
                 'key': 'preferences.food', 'category': 'recent', 'reason': '近期变化有后续价值', 'content': '手写偏好', 'locked': True,
-            }], 'current_state': None}
+            }], 'current_state': {'text': '正在出门买菌菇', 'phase': 'ongoing', 'expires_at': time.time() + 1800}}
             self.assertEqual((await client.put('/api/user-profile', json=body)).status_code, 200)
             self.assertEqual((await client.put('/api/user-profile', json=body)).status_code, 409)
         import context_builder
@@ -323,7 +338,10 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
         ), patch.object(context_builder, 'get_device_context_for_prompt', return_value=''), patch.object(
             context_builder, 'build_cli_file_storage_text', return_value=''
         ):
-            self.assertIn('手写偏好', await context_builder.build_ability_block('用户'))
+            ability_block = await context_builder.build_ability_block('用户')
+            self.assertIn('手写偏好', ability_block)
+            self.assertNotIn('此刻活动', ability_block)
+            self.assertNotIn('正在出门买菌菇', ability_block)
             with patch.object(self.service, 'enabled', return_value=False):
                 self.assertNotIn('手写偏好', await context_builder.build_ability_block('用户'))
 
@@ -434,7 +452,11 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(data['entries']), 1)
         self.assertIn('内容', data['last_error'])
         self.assertEqual(data['pending'], 1)
-        self.assertIn('尚未完成', await self.service.build_context(now=time.time() + 45*86400))
+        now = time.time()
+        ctx_grace = await self.service.build_context(now=now + 8*86400)
+        self.assertIn('尚未完成', ctx_grace)
+        self.assertIn('待确认', ctx_grace)
+        self.assertEqual(await self.service.build_context(now=now + 11*86400), '')
 
     async def test_same_topic_updates_and_completed_task_leaves_prompt(self):
         available = time.time() + 86400
@@ -456,8 +478,7 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.service, '_call_model', AsyncMock(return_value=response)):
             await self.service.run_pending_once()
         data = await self.service.snapshot()
-        self.assertEqual(len(data['entries']), 1)
-        self.assertEqual(data['entries'][0]['status'], 'done')
+        self.assertEqual(data['entries'], [])
         self.assertNotIn('取药', await self.service.build_context())
 
     async def test_background_only_fact_cannot_be_extracted_from_unrelated_latest_message(self):
@@ -582,6 +603,78 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await ai_providers.simple_ai_call([], 'Codex-5.6-Sol', usage=usage), '{}')
         self.assertEqual(usage['prompt_tokens'],123)
         self.assertEqual(save.call_args.kwargs['usage']['completion_tokens'],45)
+
+    async def test_ensure_schema_and_maintenance_purge_tombstones_and_expired_immediately(self):
+        now = time.time()
+        payload = {
+            'version': 5,
+            'entries': {
+                'tomb': {'key': 'tomb', 'category': 'recent', 'kind': 'task', 'content': '已删旧项', 'deleted': True, 'source_ts': now},
+                'done_item': {'key': 'done_item', 'category': 'recent', 'kind': 'task', 'status': 'done', 'content': '已完成旧项', 'source_ts': now},
+                'expired_ctx': {'key': 'expired_ctx', 'category': 'recent', 'kind': 'context', 'sustained': True,
+                                'content': '过期状态', 'source_ts': now - 8*86400},
+                'alive': {'key': 'alive', 'category': 'recent', 'kind': 'task', 'status': 'active', 'content': '保留待办', 'source_ts': now},
+            },
+            'current_state': {'text': '已结束活动', 'phase': 'finished', 'expires_at': now + 600},
+            'last_maintenance_at': now,
+        }
+        async with self.connect() as db:
+            await db.execute('UPDATE post_sentinel_document SET payload=?', (json.dumps(payload),))
+            await db.commit()
+        await self.service.ensure_schema()
+        data = await self.service.snapshot()
+        self.assertEqual([e['key'] for e in data['entries']], ['alive'])
+        self.assertIsNone(data['current_state'])
+
+        # Expired state and entry are purged immediately without waiting 24 hours.
+        async with self.connect() as db:
+            _, doc = await self.service._read(db)
+            doc['entries']['soon_expired'] = {
+                'key': 'soon_expired', 'category': 'recent', 'kind': 'context', 'sustained': True,
+                'content': '刚过期', 'source_ts': now - 8*86400,
+            }
+            doc['current_state'] = {'text': '过期活动', 'phase': 'ongoing', 'expires_at': now - 10}
+            await db.execute('UPDATE post_sentinel_document SET payload=?', (json.dumps(doc),))
+            await db.commit()
+        self.assertTrue(await self.service.run_maintenance_once(now=now))
+        self.assertFalse(await self.service.run_maintenance_once(now=now))
+        data = await self.service.snapshot()
+        self.assertEqual([e['key'] for e in data['entries']], ['alive'])
+        self.assertIsNone(data['current_state'])
+
+    async def test_apply_analysis_remove_and_done_delete_entry_immediately(self):
+        now = time.time()
+        doc = {'entries': {
+            'proj': {'key': 'proj', 'category': 'recent', 'kind': 'project', 'status': 'active',
+                     'content': '进行中项目', 'source_ts': now - 100, 'sources': ['private:one']},
+            'idea': {'key': 'idea', 'category': 'recent', 'kind': 'project', 'status': 'active',
+                     'content': '待移除项目', 'source_ts': now - 100, 'sources': ['private:one']},
+        }}
+        self.service._apply_analysis(
+            doc,
+            {'updates': [
+                {'ref': 'P1', 'status': 'done', 'content': '项目已完成', 'sources': ['U1']},
+                {'ref': 'P2', 'op': 'remove', 'sources': ['U1']},
+            ], 'state': None},
+            {'U1': 'private:two'}, {'source_id': 'private:two', 'source_ts': now},
+        )
+        self.assertEqual(doc['entries'], {})
+
+    async def test_sentinel_with_user_source_can_remove_or_retire_open_task(self):
+        now = time.time()
+        for change in ({'op': 'remove'}, {'status': 'retired', 'content': '不再推进'}):
+            with self.subTest(change=change):
+                doc = {'entries': {
+                    't': {'key': 't', 'category': 'recent', 'kind': 'task', 'status': 'active',
+                          'content': '明天吃豆乳锅', 'source_ts': now - 100, 'sources': ['private:one']},
+                }}
+                self.service._apply_analysis(
+                    doc,
+                    {'updates': [{'ref': 'P1', **change, 'sources': ['U1']}], 'state': None},
+                    {'U1': 'private:two'}, {'source_id': 'private:two', 'source_ts': now},
+                )
+                self.assertFalse(doc['_analysis_errors'])
+                self.assertEqual(doc['entries'], {})
 
 
 if __name__ == '__main__':

@@ -17,6 +17,10 @@ ACTOR_IDS = ("aion", "connor")
 COMMAND_PATTERN = re.compile(r"[【\[](小组件|横幅)[:：]([^】\]]*)[】\]]")
 
 
+def _normalize_widget_text(value: object) -> str:
+    return " ".join(str(value or "").split())
+
+
 def _configured_actor_names() -> dict[str, str]:
     from chatroom import get_chatroom_names
 
@@ -84,7 +88,7 @@ def build_widget_control_prompt(
     return "\n".join([
         "[手机桌面小组件]",
         f"可用状态：{'、'.join(states)}。",
-        "需要改变自己状态时，在回复末尾输出【小组件:状态】；无需每次输出，状态只能从上面选择。",
+        "需要改变自己状态时，在回复末尾输出【小组件:状态】或【小组件:状态|短句】；无需每次输出，状态只能从上面选择，附带短句会显示在桌面小组件上。",
         "需要留下醒目短句时，输出【横幅:内容】；内容保持一句话、最多两行。",
     ])
 
@@ -101,13 +105,21 @@ def extract_widget_command(
         value = raw_value.strip()
         if kind == "横幅" and value:
             last_banner = value
-        elif kind == "小组件" and value in available:
-            last_state = value
+        elif kind == "小组件":
+            parts = re.split(r"[|｜]", value, maxsplit=1)
+            state_name = parts[0].strip()
+            raw_message = _normalize_widget_text(parts[1]) if len(parts) > 1 else ""
+            if state_name in available:
+                last_state = (state_name, raw_message)
     cleaned = COMMAND_PATTERN.sub("", source).strip()
     if last_banner is not None:
         return cleaned, {"type": "banner", "content": last_banner}
     if last_state is not None:
-        return cleaned, {"type": "state", "state": last_state}
+        state_name, message = last_state
+        action = {"type": "state", "state": state_name}
+        if message:
+            action["message"] = message
+        return cleaned, action
     return cleaned, None
 
 
@@ -125,6 +137,7 @@ class WidgetControlStore:
             actor_states[actor_id] = "平静" if "平静" in states else (states[0] if states else "")
         return {
             "actor_states": actor_states,
+            "message": {"content": "", "actor_id": ""},
             "banner": {"content": "", "owner_actor_id": ""},
             "revision": 0,
             "updated_at": 0.0,
@@ -141,6 +154,16 @@ class WidgetControlStore:
                 value = str(raw["actor_states"].get(actor_id) or "").strip()
                 if value:
                     state["actor_states"][actor_id] = value
+        message = raw.get("message") if isinstance(raw.get("message"), dict) else {}
+        message_actor_id = str(message.get("actor_id") or "").strip()
+        message_content = _normalize_widget_text(message.get("content"))
+        if message_actor_id not in ACTOR_IDS or not message_content:
+            message_actor_id = ""
+            message_content = ""
+        state["message"] = {
+            "content": message_content,
+            "actor_id": message_actor_id,
+        }
         banner = raw.get("banner") if isinstance(raw.get("banner"), dict) else {}
         state["banner"] = {
             "content": str(banner.get("content") or "").strip(),
@@ -166,12 +189,17 @@ class WidgetControlStore:
         self._write(state)
         return state
 
-    async def set_actor_state(self, actor_id: str, state_name: str) -> dict:
+    async def set_actor_state(
+        self, actor_id: str, state_name: str, message: str | None = None
+    ) -> dict:
         if actor_id not in ACTOR_IDS or not self.catalog.asset(actor_id, state_name):
             raise ValueError("unknown widget state")
+        clean_message = _normalize_widget_text(message) if message is not None else ""
         async with self._lock:
             state = self._read()
             state["actor_states"][actor_id] = state_name
+            if clean_message:
+                state["message"] = {"content": clean_message, "actor_id": actor_id}
             if state["banner"].get("owner_actor_id") == actor_id:
                 state["banner"] = {"content": "", "owner_actor_id": ""}
             return json.loads(json.dumps(self._touch(state), ensure_ascii=False))
@@ -200,7 +228,7 @@ class WidgetControlStore:
         if action["type"] == "banner":
             await self.show_banner(actor_id, action["content"])
         else:
-            await self.set_actor_state(actor_id, action["state"])
+            await self.set_actor_state(actor_id, action["state"], action.get("message"))
         return cleaned
 
 
@@ -232,8 +260,8 @@ async def get_widget_state() -> dict:
     return await widget_control_store.get_state()
 
 
-async def set_actor_state(actor_id: str, state: str) -> dict:
-    result = await widget_control_store.set_actor_state(actor_id, state)
+async def set_actor_state(actor_id: str, state: str, message: str | None = None) -> dict:
+    result = await widget_control_store.set_actor_state(actor_id, state, message)
     await broadcast_widget_state_changed(result)
     return result
 

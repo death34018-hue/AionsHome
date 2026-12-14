@@ -72,3 +72,12 @@ test('an unchanged catalog uses a conditional request instead of redownloading s
   }});
   assert.equal((await next.loadList())[0].code, piece.code);
 });
+
+test('forgetPiece removes a deleted composition from cache and list', async () => {
+  const disk = storage();
+  const cache = createCache({storage:disk, fetch: async () => Response.json({compositions:[piece]})});
+  await cache.loadList();
+  assert.equal(cache.getCachedList().length, 1);
+  cache.forgetPiece('one');
+  assert.equal(cache.getCachedList().length, 0);
+});

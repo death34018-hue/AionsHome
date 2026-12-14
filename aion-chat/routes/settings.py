@@ -114,15 +114,17 @@ class SettingsUpdate(BaseModel):
     model_transport_modes: Optional[Dict[str, str]] = None
 
 class HomeLayoutUpdate(BaseModel):
-    version: Optional[int] = 2
+    version: Optional[int] = 3
     positions: Dict[str, Any] = Field(default_factory=dict)
+    folders: Dict[str, Any] = Field(default_factory=dict)
 
 def _normalize_home_layout(payload: Any) -> Dict[str, Any]:
     positions = payload.get("positions", {}) if isinstance(payload, dict) else {}
+    raw_folders = payload.get("folders", {}) if isinstance(payload, dict) else {}
     normalized: Dict[str, int] = {}
     if isinstance(positions, dict):
         for app_id, cell in positions.items():
-            if not isinstance(app_id, str):
+            if not isinstance(app_id, str) or not app_id.strip():
                 continue
             try:
                 cell_index = int(cell)
@@ -130,7 +132,61 @@ def _normalize_home_layout(payload: Any) -> Dict[str, Any]:
                 continue
             if 0 <= cell_index <= 4095:
                 normalized[app_id] = cell_index
-    return {"version": 2, "positions": normalized}
+
+    normalized_folders: Dict[str, Dict[str, Any]] = {}
+    if isinstance(raw_folders, dict):
+        for raw_id, folder in raw_folders.items():
+            if not isinstance(raw_id, str) or not raw_id.strip() or len(raw_id) > 64:
+                continue
+            if not isinstance(folder, dict):
+                continue
+            folder_id = raw_id.strip()
+            raw_name = folder.get("name")
+            name = raw_name.strip()[:24] if isinstance(raw_name, str) and raw_name.strip() else "文件夹"
+
+            def _parse_span(val: Any) -> Optional[int]:
+                if isinstance(val, bool) or val is None:
+                    return None
+                try:
+                    return int(val)
+                except (TypeError, ValueError):
+                    return None
+
+            raw_w = _parse_span(folder.get("spanW"))
+            raw_h = _parse_span(folder.get("spanH"))
+            if folder.get("size") == "large" or (raw_w is not None and raw_w >= 2) or (raw_h is not None and raw_h >= 2):
+                size = "large"
+                span_w = max(2, min(4, raw_w)) if raw_w is not None else 2
+                span_h = max(2, min(3, raw_h)) if raw_h is not None else 2
+            else:
+                size = "small"
+                span_w = 1
+                span_h = 1
+
+            raw_apps = folder.get("apps", [])
+            apps: list[str] = []
+            seen_apps: set[str] = set()
+            if isinstance(raw_apps, list):
+                for item in raw_apps:
+                    if not isinstance(item, str):
+                        continue
+                    app_id = item.strip()
+                    if not app_id or app_id in seen_apps:
+                        continue
+                    seen_apps.add(app_id)
+                    apps.append(app_id)
+                    if len(apps) >= 64:
+                        break
+            normalized_folders[folder_id] = {
+                "id": folder_id,
+                "name": name,
+                "size": size,
+                "spanW": span_w,
+                "spanH": span_h,
+                "apps": apps,
+            }
+
+    return {"version": 3, "positions": normalized, "folders": normalized_folders}
 
 @router.get("/api/home/layout")
 async def get_home_layout():

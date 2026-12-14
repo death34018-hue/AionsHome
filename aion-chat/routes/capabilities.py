@@ -86,6 +86,11 @@ async def update_capability(key: str, body: CapabilityToggle):
             "type": "health_share_changed",
             "data": {"health_share_enabled": item["enabled"]},
         })
+    if key == "desktop_presence":
+        await manager.send_to_desktop({
+            "type": "desktop_presence_toggled",
+            "data": {"enabled": item["enabled"]},
+        })
     return {"ok": True, "capability": item, "payload": capabilities_payload()}
 
 

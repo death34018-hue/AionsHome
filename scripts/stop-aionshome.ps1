@@ -16,7 +16,7 @@ $directPatterns = @(
     '-m\s+qq_social\.worker'
 )
 if (-not $ServersOnly) {
-    $directPatterns += @('desktop_pet\.py', '--app=http://localhost:8080/wallpaper')
+    $directPatterns += @('desktop_pet\.py', 'desktop_companion\.py', '--app=http://localhost:8080/wallpaper')
 }
 
 function Add-Target {

@@ -51,7 +51,7 @@ class ProfileDigestTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_persisted_result_replays_after_restart_and_shared_digest_is_idempotent(self):
         context = await self.digest.prepare(await self.batch(), 'Sol', 'Mira')
-        self.assertIn('以恋人的身份', context['prompt'])
+        self.assertIn('近期正在专注/跟进', context['prompt'])
         self.assertIn('Mira', context['prompt'])
         with patch.object(self.digest, 'apply_pending', side_effect=RuntimeError('temporary failure')):
             await self.digest.store_result(context, self.result())
@@ -134,7 +134,7 @@ class ProfileDigestTests(unittest.IsolatedAsyncioTestCase):
             {'ref':'P2','content':'乙已结束','status':'done','sources':['private:one']} ]}
         def check(document):
             # The intermediate first delta is too large; final completion frees the budget.
-            if document['entries']['a']['content']=='甲的新阶段' and document['entries']['b'].get('status')!='done':
+            if document['entries']['a']['content']=='甲的新阶段' and 'b' in document['entries']:
                 raise ValueError('intermediate budget')
         with patch.object(post_sentinel,'_check_budget',side_effect=check):
             await self.digest.store_result(context,result)
@@ -183,7 +183,9 @@ class ProfileDigestTests(unittest.IsolatedAsyncioTestCase):
 class ProfileMergeTests(unittest.TestCase):
     def test_undated_persona_has_no_fabricated_epoch_confirmation(self):
         from profile_prompts import profile_material
-        material = profile_material({'entries': {'identity': {'source_ts': 0}}})
+        material = profile_material({'entries': {'identity': {
+            'category': 'recent', 'kind': 'task', 'due_at': time.time() + 86400, 'source_ts': 0,
+        }}})
         self.assertIsNone(material[0]['last_confirmed'])
 
     def fixtures(self):

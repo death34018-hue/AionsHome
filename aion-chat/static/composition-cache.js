@@ -34,9 +34,22 @@
     function rememberPiece(piece) {
       if (!valid(piece)) return;
       const current = put(piece);
-      if (Array.isArray(state.listIds) && !state.listIds.includes(piece.id)) state.listIds.unshift(piece.id);
+      if (Array.isArray(state.listIds) && !state.listIds.includes(piece.id)) {
+        state.listIds.unshift(piece.id);
+        state.listEtag = '';
+      }
       persist();
       return current;
+    }
+
+    function forgetPiece(id) {
+      if (!id) return;
+      delete state.items[id];
+      if (Array.isArray(state.listIds)) {
+        state.listIds = state.listIds.filter(itemId => itemId !== id);
+      }
+      state.listEtag = '';
+      persist();
     }
 
     async function json(url, headers = {}) {
@@ -98,7 +111,7 @@
       return listRequest;
     }
 
-    return {getPiece, getCachedList, loadList, rememberPiece, getAuthors: () => state.authors || {}};
+    return {getPiece, getCachedList, loadList, rememberPiece, forgetPiece, getAuthors: () => state.authors || {}};
   }
 
   if (typeof module === 'object' && module.exports) module.exports = {createCache};

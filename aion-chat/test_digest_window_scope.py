@@ -114,13 +114,8 @@ class DigestWindowScopeTests(unittest.IsolatedAsyncioTestCase):
         async def capture(value, *args, **kwargs):
             captured.append(value[0]['content'] if isinstance(value, list) else value)
             if complete:
-                return '{"memories":[],"profile_updates":[]}'
+                return '{"memories":[]}'
             # Stop at the external model boundary, before writing memories or anchors.
-            raise MessagesCaptured()
-
-        async def persist(context, result):
-            self.assertEqual(context['prompt'], '\n伴侣画像维护测试材料')
-            self.assertEqual(result['profile_updates'], [])
             raise MessagesCaptured()
 
         async def uncovered(db, scope, messages):
@@ -130,9 +125,9 @@ class DigestWindowScopeTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(module, 'get_db', self.connect), patch.object(
             module, 'load_worldbook', return_value={'user_name': 'Mira', 'ai_name': 'Sol'}
         ), patch('homecoming.summary_coverage.filter_uncovered', side_effect=uncovered), patch(
-            'profile_digest.prepare', AsyncMock(return_value={'prompt': '\n伴侣画像维护测试材料'} if complete else None)
-        ), patch('profile_digest.store_result', side_effect=persist):
-            with self.assertRaises(MessagesCaptured):
+            'profile_digest.prepare', AsyncMock()
+        ) as prep, patch('profile_digest.store_result', AsyncMock()) as store:
+            if complete:
                 if target == 'main':
                     with patch.object(memory, 'load_digest_anchor', return_value=10), patch.object(
                         memory, '_get_active_model_and_conv', AsyncMock(return_value=('test', 'new'))
@@ -143,6 +138,20 @@ class DigestWindowScopeTests(unittest.IsolatedAsyncioTestCase):
                         chatroom, '_read_connor_persona', return_value=''
                     ), patch.object(chatroom, 'simple_connor_cli_call', side_effect=capture):
                         await chatroom.digest_chatroom(model_key='test')
+                prep.assert_not_called()
+                store.assert_not_called()
+            else:
+                with self.assertRaises(MessagesCaptured):
+                    if target == 'main':
+                        with patch.object(memory, 'load_digest_anchor', return_value=10), patch.object(
+                            memory, '_get_active_model_and_conv', AsyncMock(return_value=('test', 'new'))
+                        ), patch('ai_providers.simple_ai_call', side_effect=capture):
+                            await memory._do_digest()
+                    else:
+                        with patch.object(chatroom, 'get_chatroom_names', return_value=('Mira', 'Sol', 'Nova')), patch.object(
+                            chatroom, '_read_connor_persona', return_value=''
+                        ), patch.object(chatroom, 'simple_connor_cli_call', side_effect=capture):
+                            await chatroom.digest_chatroom(model_key='test')
         return captured[0], user_text, assistant_text
 
     async def test_main_sends_complete_long_user_and_assistant_messages(self):
@@ -155,11 +164,12 @@ class DigestWindowScopeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(prompt.count(user_text), 2)  # Companion private and group messages.
         self.assertEqual(prompt.count(assistant_text), 2)
 
-    async def test_both_digest_paths_pass_profile_material_and_persist_returned_updates(self):
+    async def test_both_digest_paths_do_not_attach_or_persist_profile_updates(self):
         for target in ('main', 'second'):
             with self.subTest(target=target):
                 prompt, _, _ = await self.capture_full_text_prompt(target, complete=True)
-                self.assertIn('伴侣画像维护测试材料', prompt)
+                self.assertNotIn('同时校对近期生活清单', prompt)
+                self.assertNotIn('profile_updates', prompt)
 
     async def test_both_digests_label_peer_message_with_participants_and_actual_speaker(self):
         async with self.connect() as db:

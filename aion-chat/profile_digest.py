@@ -60,7 +60,8 @@ async def prepare(group, actor_name, user_name):
                 if source_id not in evidence:
                     evidence[source_id] = source
                     repair_material.append({'id': source_id, 'time': source['created_at'], 'text': source['text']})
-    maintain(document)
+    now = time.time()
+    maintain(document, now)
     prompt = digest_prompt(document, actor_name, user_name)
     if repair_material:
         prompt += ('\n【之前未完成的画像维护，请一并补处理；这些原文只供画像，不重复生成聊天记忆】\n'
@@ -68,7 +69,7 @@ async def prepare(group, actor_name, user_name):
     identity = json.dumps([row['epoch'], row['revision'], sorted(evidence.items()), retries], ensure_ascii=False, sort_keys=True)
     return {'batch_key': hashlib.sha256(identity.encode()).hexdigest(), 'prompt': prompt,
             'epoch': row['epoch'], 'evidence': evidence, 'retry_keys': retries,
-            'refs': profile._profile_refs(document), 'prepared_at': time.time()}
+            'refs': profile._profile_refs(document, now), 'prepared_at': now}
 
 
 async def store_result(context, result):

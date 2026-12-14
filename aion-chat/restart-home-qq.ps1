@@ -37,6 +37,21 @@ if (Get-HomeServerTask) {
     $outputPath = Join-Path $serverPath 'data\home-reload.stdout.log'
     $errorPath = Join-Path $serverPath 'data\home-reload.stderr.log'
     Start-Process -FilePath $pythonPath -ArgumentList '-u','main.py' -WorkingDirectory $serverPath -WindowStyle Hidden -RedirectStandardOutput $outputPath -RedirectStandardError $errorPath
+
+    $companionPath = Join-Path $workspacePath 'desktop_companion.py'
+    if (Test-Path -LiteralPath $companionPath) {
+        try {
+            $wsRegex = [regex]::Escape($workspacePath)
+            $existingCompanion = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+                $_.CommandLine -and $_.CommandLine -match 'desktop_companion\.py' -and ($_.CommandLine -match $wsRegex -or $_.ExecutablePath -like "$workspacePath\*")
+            })
+            if ($existingCompanion.Count -eq 0) {
+                $pythonwPath = Join-Path $workspacePath '.venv\Scripts\pythonw.exe'
+                $companionPython = if (Test-Path -LiteralPath $pythonwPath) { $pythonwPath } else { $pythonPath }
+                $null = Start-Process -FilePath $companionPython -ArgumentList @(('"{0}"' -f $companionPath)) -WorkingDirectory $workspacePath -WindowStyle Hidden
+            }
+        } catch { }
+    }
 }
 for ($attempt = 0; $attempt -lt 30; $attempt++) {
     Start-Sleep -Seconds 2

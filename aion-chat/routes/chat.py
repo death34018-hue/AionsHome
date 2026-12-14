@@ -96,6 +96,7 @@ from hug_pillow_commands import process_hug_pillow_commands
 from capabilities import process_pat_commands
 from game_invites import process_game_invites
 from chat_ambience import process_ambience_commands
+from desktop_presence import process_desktop_commands, maybe_play_desktop_music
 from compositions import process_compositions
 from rps import process_rps_commands, notification_message, attach_to_message, validate_send, reply_round_id
 from app_supervision_ai import (
@@ -1018,6 +1019,31 @@ async def _hug_pillow_sys_msg(conv_id: str, text: str, after_msg_id: str = None)
     await manager.broadcast({"type": "msg_created", "data": msg})
 
 
+async def _desktop_presence_sys_msg(conv_id: str, text: str, after_msg_id: str = None):
+    """Insert a desktop interaction notice that remains visible to later models."""
+    now = time.time()
+    msg_id = f"msg_{time.time_ns()}_dp"
+    order_atts = [{"type": "system_model_context"}]
+    if after_msg_id:
+        order_atts.append({"type": "system_notice_order", "after_msg_id": after_msg_id})
+    att_json = json.dumps(order_atts, ensure_ascii=False)
+    async with get_db() as db:
+        await db.execute(
+            "INSERT INTO messages (id, conv_id, role, content, created_at, attachments) VALUES (?,?,?,?,?,?)",
+            (msg_id, conv_id, "system", text, now, att_json),
+        )
+        await db.commit()
+    msg = {
+        "id": msg_id,
+        "conv_id": conv_id,
+        "role": "system",
+        "content": text,
+        "created_at": now,
+        "attachments": order_atts,
+    }
+    await manager.broadcast({"type": "msg_created", "data": msg})
+
+
 async def _process_private_wechat_commands(full_text: str, conv_id: str, ai_msg_id: str) -> str:
     async def _save_system(system_text: str):
         await _wechat_sys_msg(conv_id, system_text, after_msg_id=ai_msg_id)
@@ -1780,6 +1806,13 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 sender="aion", source_msg_id=ai_msg_id,
             )
             full_text = await process_ambience_commands(full_text, sender="aion")
+            full_text = await process_desktop_commands(
+                full_text,
+                sender="aion",
+                save_system_message=lambda text: _desktop_presence_sys_msg(
+                    conv_id, text, after_msg_id=ai_msg_id
+                ),
+            )
             full_text = await process_compositions(
                 full_text, source_type="private", source_id=conv_id,
                 sender="aion", source_msg_id=ai_msg_id,
@@ -2036,7 +2069,8 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 spawn_generation_task(_delayed_video_call(vc_data), background=True)
 
             if music_cards:
-                music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards}
+                desktop_handled = await maybe_play_desktop_music(music_cards[0], actor="aion", source="music_cmd")
+                music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards, 'desktop_handled': desktop_handled}
                 await _q.put(music_data)
                 await manager.broadcast({"type": "music", "data": music_data})
                 await _music_sys_msg(conv_id, music_cards)
@@ -2540,6 +2574,13 @@ async def send_message(conv_id: str, body: MsgCreate):
                 sender="aion", source_msg_id=ai_msg_id,
             )
             full_text = await process_ambience_commands(full_text, sender="aion")
+            full_text = await process_desktop_commands(
+                full_text,
+                sender="aion",
+                save_system_message=lambda text: _desktop_presence_sys_msg(
+                    conv_id, text, after_msg_id=ai_msg_id
+                ),
+            )
             full_text = await process_compositions(
                 full_text, source_type="private", source_id=conv_id,
                 sender="aion", source_msg_id=ai_msg_id,
@@ -2854,7 +2895,8 @@ async def send_message(conv_id: str, body: MsgCreate):
 
             # 推送音乐卡片
             if music_cards:
-                music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards}
+                desktop_handled = await maybe_play_desktop_music(music_cards[0], actor="aion", source="music_cmd")
+                music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards, 'desktop_handled': desktop_handled}
                 await _q.put(music_data)
                 await manager.broadcast({"type": "music", "data": music_data})
                 await _music_sys_msg(conv_id, music_cards)
@@ -4079,6 +4121,13 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 sender="aion", source_msg_id=ai_msg_id,
             )
             full_text = await process_ambience_commands(full_text, sender="aion")
+            full_text = await process_desktop_commands(
+                full_text,
+                sender="aion",
+                save_system_message=lambda text: _desktop_presence_sys_msg(
+                    conv_id, text, after_msg_id=ai_msg_id
+                ),
+            )
             full_text = await process_compositions(
                 full_text, source_type="private", source_id=conv_id,
                 sender="aion", source_msg_id=ai_msg_id,
@@ -4345,7 +4394,8 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
 
             # 推送音乐卡片
             if music_cards:
-                music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards}
+                desktop_handled = await maybe_play_desktop_music(music_cards[0], actor="aion", source="music_cmd")
+                music_data = {'type': 'music', 'msg_id': ai_msg_id, 'cards': music_cards, 'desktop_handled': desktop_handled}
                 await _q.put(music_data)
                 await manager.broadcast({"type": "music", "data": music_data})
                 await _music_sys_msg(conv_id, music_cards)
@@ -4628,6 +4678,13 @@ async def stamp_private_message_read(msg_id: str, body: UserReadStampRequest):
                 sender="aion", source_msg_id=ai_msg_id,
             )
             full_text = await process_ambience_commands(full_text, sender="aion")
+            full_text = await process_desktop_commands(
+                full_text,
+                sender="aion",
+                save_system_message=lambda text: _desktop_presence_sys_msg(
+                    conv_id, text, after_msg_id=ai_msg_id
+                ),
+            )
             full_text, kitchen_atts = await finish_kitchen_reply(full_text, actor="aion", state=kitchen_state)
             full_text = await process_widget_control_commands(full_text, "aion")
             full_text = _visible_ai_text(full_text)

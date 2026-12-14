@@ -61,7 +61,7 @@ CAPABILITY_DEFS: list[CapabilityDef] = [
     CapabilityDef("expressive_voice", "主动语音", "media", "", default_enabled=False),
     CapabilityDef("web_cards", "即兴互动动画", "media", "在私聊、群聊和主动消息中提示两位 AI 即兴画能点着玩的 SVG 小动画。关闭后停发创作提示，已有作品仍可查看。"),
     CapabilityDef("music", "点歌", "media", "注入 [MUSIC:歌曲名 歌手名]，让模型可以点歌或推荐音乐。"),
-    CapabilityDef("compose_music", "作曲 · 小音乐盒", "media", "开启后向两位 AI 提示 Strudel 作曲能力，可点曲或偶尔收到赠曲。关闭只停止提示，已保存的小曲仍可播放。", default_enabled=False),
+    CapabilityDef("compose_music", "作曲 · 小音乐盒", "media", "开启后向两位 AI 提示 JSON 编曲能力（柔音钢琴/弦乐/钢片琴/低音合成演奏），可点曲或收到赠曲。关闭只停止提示，已保存的新旧小曲仍可播放。", default_enabled=False),
     CapabilityDef("cam_check", "查看监控/状态", "core", "注入 [CAM_CHECK]，让模型可以主动请求查看当前画面。"),
     CapabilityDef("schedule", "闹铃/日程/监督", "core", "注入闹铃、日程、定时监督和删除日程指令；关闭后也不注入当前日程列表。"),
     CapabilityDef("app_supervision", "应用监管", "core", "注入应用使用缓存、唤回聊天、整机专注和应用锁定/解锁指令；关闭后手机计时、上报和检查点唤醒全部静默。"),
@@ -82,6 +82,14 @@ CAPABILITY_DEFS: list[CapabilityDef] = [
     CapabilityDef("image_gen", "生成图片/自拍", "media", "注入 [SELFIE:...] / [DRAW:...]，让模型可以生成图片。", default_enabled=False, setting_key="image_gen_enabled"),
     CapabilityDef("song_gen", "生成歌曲", "media", "注入 [SONG]...[/SONG]，让模型可以写歌并触发歌曲生成。", default_enabled=False, setting_key="song_gen_enabled"),
     CapabilityDef("pet_action", "桌宠动作", "life", "注入 [PET:动作名]，让模型可以切换桌面宠物动作。", runtime_note="还需要桌宠已开启并在线。"),
+    CapabilityDef(
+        "desktop_presence",
+        "桌面互动 · 破壁存在感",
+        "life",
+        "允许两位 AI 直接在电脑屏幕上涂鸦与甩超大字提醒（纯桌面互动，不关联小家涂鸦板）、点歌时同步在电脑网易云自动播放，以及轻度抢鼠标提醒。关闭后停止注入提示词，并不再执行任何桌面互动指令。",
+        default_enabled=True,
+        runtime_note="需要桌面互动程序（启动桌面互动.bat）已启动并在线。",
+    ),
     CapabilityDef(
         "widget_control_prompt",
         "自动提示桌面小组件能力",
@@ -411,12 +419,21 @@ def _is_web_search_available() -> bool:
     return bool((SETTINGS.get("tavily_api_key") or "").strip())
 
 
+def _is_desktop_presence_available() -> bool:
+    try:
+        from ws import manager
+        return bool(manager.has_active_desktop())
+    except Exception:
+        return False
+
+
 def capability_available(key: str) -> tuple[bool, str]:
     checks: dict[str, Callable[[], bool]] = {
         "activity_check": is_activity_tracking_enabled,
         "location_context": _is_location_enabled,
         "poi_search": _is_outside_location,
         "pet_action": _is_pet_available,
+        "desktop_presence": _is_desktop_presence_available,
         "luckin": _is_luckin_available,
         "web_search": _is_web_search_available,
     }
@@ -425,6 +442,7 @@ def capability_available(key: str) -> tuple[bool, str]:
         "location_context": "位置追踪未开启",
         "poi_search": "位置未开启或当前不在户外",
         "pet_action": "桌宠未开启或不在线",
+        "desktop_presence": "桌面互动程序未启动或不在线",
         "luckin": "瑞幸 MCP 未开启",
         "web_search": "Tavily API key 未配置",
     }
@@ -522,6 +540,20 @@ def build_band_note_ability_text(user_name: str, *, passive: bool = False) -> st
     return text
 
 
+def build_music_ability_text() -> str:
+    if not is_capability_enabled("music"):
+        return ""
+    if is_capability_enabled("desktop_presence") and _is_desktop_presence_available():
+        return (
+            "[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片，并同步在电脑网易云播放；"
+            "不要在指令外重复歌曲信息。可同时用多个。"
+        )
+    return (
+        "[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片，"
+        "不要在指令外重复歌曲信息。可同时用多个。"
+    )
+
+
 def lounge_visit_ability_text(actor_id: str, store) -> str:
     """Return only the current actor's enabled friend metadata for the prompt."""
     try:
@@ -575,11 +607,9 @@ async def build_capability_prompt_items(
     if capture_ankni(excluded="ankni" in excluded_capabilities):
         abilities.append(ANKNI_PROMPT)
 
-    if is_capability_enabled("music"):
-        abilities.append(
-            "[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片，"
-            "不要在指令外重复歌曲信息。可同时用多个。"
-        )
+    music_ability = build_music_ability_text()
+    if music_ability:
+        abilities.append(music_ability)
 
     if "compose_music" not in excluded_capabilities and is_capability_enabled("compose_music"):
         from compositions import COMPOSE_PROMPT
@@ -806,6 +836,14 @@ async def build_capability_prompt_items(
             "failed(失落), review(思考), waiting(等待), running(跑步)。"
             "根据对话情感自然使用，每条回复最多用一个。"
         )
+
+    if (
+        "desktop_presence" not in excluded_capabilities
+        and is_capability_enabled("desktop_presence")
+        and _is_desktop_presence_available()
+    ):
+        from desktop_presence import build_desktop_presence_prompt
+        abilities.append(build_desktop_presence_prompt(user_name))
 
     proactive_text = proactive_ability_text(who)
     if proactive_text:

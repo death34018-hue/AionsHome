@@ -2250,10 +2250,12 @@ function handleSync(msg) {
       renderMusicCards(data.msg_id);
       scrollBottom();
       // autoplay：闹铃/定时监控触发的音乐自动播放第一首
-      if (data.autoplay && data.cards && data.cards.length) {
+      if (data.autoplay && !data.desktop_handled && data.cards && data.cards.length && !window.AionMusicMutex?.shouldSuppressAutoplay()) {
         playMusicOnline(data.cards[0].id);
       }
     }
+  } else if (type === "desktop_music_takeover") {
+    window.AionMusicMutex?.handleDesktopTakeover(data);
   } else if (type === "song_gen_start") {
     if (data.conv_id === currentConvId && !streamingAiId) {
       handleSongGenStart(data);
@@ -3561,6 +3563,13 @@ function playMusicOnline(songId) {
     const audio = document.createElement('audio');
     audio.id = 'globalMusicAudio';
     audio.volume = (localStorage.getItem('musicVolume') ?? 50) / 100;
+    window.AionMusicMutex?.attachAudio(audio, 'chat', (payload) => {
+      if (typeof ws !== 'undefined' && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(payload));
+        return true;
+      }
+      return false;
+    });
 
     volBar.oninput = () => { audio.volume = volBar.value / 100; localStorage.setItem('musicVolume', volBar.value); volIcon.textContent = volBar.value == 0 ? '🔇' : volBar.value < 50 ? '🔉' : '🔊'; };
     volIcon.onclick = () => { if (audio.volume > 0) { volIcon.dataset.prev = volBar.value; volBar.value = 0; audio.volume = 0; volIcon.textContent = '🔇'; } else { volBar.value = volIcon.dataset.prev || 50; audio.volume = volBar.value / 100; volIcon.textContent = volBar.value < 50 ? '🔉' : '🔊'; } localStorage.setItem('musicVolume', volBar.value); };
@@ -4063,7 +4072,7 @@ async function _processSSEStream(res) {
             msgMusicCards[data.msg_id] = data.cards;
             renderMusicCards(data.msg_id);
             scrollBottom();
-            if (data.cards && data.cards.length) playMusicOnline(data.cards[0].id);
+            if (!data.desktop_handled && data.cards && data.cards.length && !window.AionMusicMutex?.shouldSuppressAutoplay()) playMusicOnline(data.cards[0].id);
           } else if (data.type === "toy_command") {
             handleLegacyToyEvent(data);
             showToyCapsule(data.msg_id, data.commands);
@@ -4267,7 +4276,7 @@ async function saveEdit(id) {
             msgMusicCards[data.msg_id] = data.cards;
             renderMusicCards(data.msg_id);
             scrollBottom();
-            if (data.cards && data.cards.length) playMusicOnline(data.cards[0].id);
+            if (!data.desktop_handled && data.cards && data.cards.length && !window.AionMusicMutex?.shouldSuppressAutoplay()) playMusicOnline(data.cards[0].id);
           } else if (data.type === 'toy_command') {
             handleLegacyToyEvent(data);
             showToyCapsule(data.msg_id, data.commands);
@@ -4402,7 +4411,7 @@ async function regenerateMsg(aiMsgId) {
             msgMusicCards[d.msg_id] = d.cards;
             renderMusicCards(d.msg_id);
             scrollBottom();
-            if (d.cards && d.cards.length) playMusicOnline(d.cards[0].id);
+            if (!d.desktop_handled && d.cards && d.cards.length && !window.AionMusicMutex?.shouldSuppressAutoplay()) playMusicOnline(d.cards[0].id);
           } else if (d.type === "toy_command") {
             handleLegacyToyEvent(d);
             showToyCapsule(d.msg_id, d.commands);

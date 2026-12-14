@@ -925,6 +925,32 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list((workspace / 'images').iterdir()), [])
             self.assertTrue(audio.exists())
 
+    async def test_acp_reply_handles_tool_call_with_list_content(self):
+        from antigravity_acp import _Session
+
+        options = [{'id': 'model', 'currentValue': 'gemini-4-neon'}, {'id': 'thought_level', 'currentValue': 'low'}]
+        staged = str((Path.cwd() / 'audio-1.wav').resolve())
+        process = FakeProcess([
+            {'id': 1, 'result': {'protocolVersion': 1}},
+            {'id': 2, 'result': {'sessionId': 's', 'configOptions': options}},
+            {'method': 'session/update', 'params': {'sessionId': 's', 'update': {
+                'sessionUpdate': 'available_commands_update', 'availableCommands': []}}},
+            {'method': 'session/update', 'params': {'sessionId': 's', 'update': {
+                'sessionUpdate': 'tool_call', 'toolCallId': 'call-1',
+                'rawInput': {'Path': staged}, 'status': 'in_progress',
+                'content': [{'type': 'content', 'content': {'type': 'text', 'text': 'Reading audio'}}]}}},
+            {'method': 'session/update', 'params': {'sessionId': 's', 'update': {
+                'sessionUpdate': 'tool_call_update', 'toolCallId': 'call-1', 'status': 'completed',
+                'content': [{'type': 'content', 'content': {'type': 'text', 'text': 'Read audio'}}]}}},
+            {'method': 'session/update', 'params': {'sessionId': 's', 'update': {
+                'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '听到了'}}}},
+            {'id': 3, 'result': {'stopReason': 'end_turn'}},
+        ])
+        session = _Session(process, (staged,))
+        await session.configure(Path.cwd(), 'gemini-4-neon-low', False)
+        events = [event async for event in session.reply('[User]\n听听', ())]
+        self.assertIn(('text', '听到了'), events)
+
     async def test_vision_model_moments_keep_images_for_native_reading(self):
         import config
         from routes import moments

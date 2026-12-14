@@ -924,6 +924,13 @@ function crPlayMusicOnline(songId) {
     const audio = document.createElement('audio');
     audio.id = 'crMusicAudio';
     audio.volume = (localStorage.getItem('musicVolume') ?? 50) / 100;
+    window.AionMusicMutex?.attachAudio(audio, 'chatroom', (payload) => {
+      if (typeof ws !== 'undefined' && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(payload));
+        return true;
+      }
+      return false;
+    });
 
     volBar.oninput = () => { audio.volume = volBar.value / 100; localStorage.setItem('musicVolume', volBar.value); volIcon.textContent = volBar.value == 0 ? '🔇' : volBar.value < 50 ? '🔉' : '🔊'; };
     volIcon.onclick = () => { if (audio.volume > 0) { volIcon.dataset.prev = volBar.value; volBar.value = 0; audio.volume = 0; volIcon.textContent = '🔇'; } else { volBar.value = volIcon.dataset.prev || 50; audio.volume = volBar.value / 100; volIcon.textContent = volBar.value < 50 ? '🔉' : '🔊'; } localStorage.setItem('musicVolume', volBar.value); };
@@ -5310,8 +5317,11 @@ function handleSSE(data) {
         crMusicCards[data.msg_id] = data.cards;
         crRenderMusicCards(data.msg_id);
         scrollToBottom();
-        if (data.autoplay && data.cards.length) crPlayMusicOnline(data.cards[0].id);
+        if (data.autoplay && !data.desktop_handled && data.cards.length && !window.AionMusicMutex?.shouldSuppressAutoplay()) crPlayMusicOnline(data.cards[0].id);
       }
+      break;
+    case 'desktop_music_takeover':
+      window.AionMusicMutex?.handleDesktopTakeover(data);
       break;
     case 'toy_command':
       crHandleToyCommand(data);
@@ -7004,8 +7014,11 @@ function connectWS() {
           crMusicCards[d.msg_id] = d.cards;
           crRenderMusicCards(d.msg_id);
           scrollToBottom();
-          if (d.autoplay && d.cards.length) crPlayMusicOnline(d.cards[0].id);
+          if (d.autoplay && !d.desktop_handled && d.cards.length && !window.AionMusicMutex?.shouldSuppressAutoplay()) crPlayMusicOnline(d.cards[0].id);
         }
+      }
+      if (data.type === 'desktop_music_takeover') {
+        window.AionMusicMutex?.handleDesktopTakeover(data.data);
       }
 
       // 玩具指令广播

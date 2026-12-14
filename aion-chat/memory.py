@@ -1169,7 +1169,6 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False) -> di
     返回 { ok, message, new_memories_count, processed_messages }
     """
     from ai_providers import simple_ai_call
-    from profile_digest import prepare as prepare_profile_digest, store_result as store_profile_result
 
     try:
         anchor_ts = load_digest_anchor()
@@ -1310,9 +1309,6 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False) -> di
 
         # 用核心模型调用
         try:
-            profile_context = await prepare_profile_digest(group, ai_name, user_name)
-            if profile_context:
-                prompt += profile_context['prompt']
             ai_messages = [{"role": "user", "content": prompt}]
             raw_text = await simple_ai_call(ai_messages, model_key, trace_label="memory_digest_summary")
         except Exception as e:
@@ -1324,13 +1320,6 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False) -> di
         if not result:
             print(f"[digest] JSON 解析失败: {raw_text[:200]}")
             model_failure_detected = True
-            break
-
-        try:
-            await store_profile_result(profile_context, result)
-        except Exception as e:
-            print(f"[digest] 画像更新尚未持久化，保留本组锚点等待重试: {type(e).__name__}: {e}")
-            digest_incomplete = True
             break
 
         memory_items = _normalize_digest_memory_items(result, group)

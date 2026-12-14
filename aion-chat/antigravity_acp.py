@@ -221,9 +221,15 @@ class _Session:
                 yield 'usage', result.get('usage') or {}
                 return
             kind = event.get('sessionUpdate')
-            content = event.get('content') or {}
-            text = content.get('text') if content.get('type') == 'text' else None
-            if kind in ('agent_message_chunk', 'agent_thought_chunk') and text:
+            content = event.get('content')
+            text = (
+                content.get('text')
+                if kind in ('agent_message_chunk', 'agent_thought_chunk')
+                and isinstance(content, dict)
+                and content.get('type') == 'text'
+                else None
+            )
+            if text:
                 if kind == 'agent_message_chunk':
                     has_text = True
                     yield 'text', text

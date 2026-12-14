@@ -23,3 +23,28 @@ test('incomplete and complete score commands stay out of visible reply text', ()
   assert.equal(cards.stripCommands('听听。[COMPOSE]{"code":"unfinished'), '听听。');
   assert.equal(cards.render([{type:'music',id:1}]), '');
 });
+
+test('nocturne-v1 cards render timbre switchers, WAV export, seek slider, and escape metadata', () => {
+  const html = cards.render([{
+    type: 'composition',
+    format: 'nocturne-v1',
+    id: 'noc"1',
+    title: '<script>月色私藏</script>',
+    subtitle: 'Nocturne in D♭',
+    key: 'Db',
+    actor_name: 'Aion',
+    bpm: 74,
+    cycles: 28,
+    favorite: false,
+  }]);
+  assert.ok(html.includes('is-nocturne'));
+  assert.ok(html.includes('data-compose-action="timbre"'));
+  assert.ok(html.includes('data-timbre="ensemble"'));
+  assert.ok(html.includes('data-timbre="piano"'));
+  assert.ok(html.includes('data-timbre="musicbox"'));
+  assert.ok(html.includes('data-compose-action="export-wav"'));
+  assert.ok(html.includes('data-compose-action="seek"'));
+  assert.ok(html.includes('composition-section-pill'));
+  assert.ok(html.includes('&lt;script&gt;月色私藏&lt;/script&gt;'));
+  assert.ok(!html.includes('<script>'));
+});

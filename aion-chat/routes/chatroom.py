@@ -99,6 +99,7 @@ from hug_pillow_commands import process_hug_pillow_commands
 from capabilities import process_pat_commands
 from game_invites import process_game_invites
 from chat_ambience import process_ambience_commands
+from desktop_presence import process_desktop_commands, maybe_play_desktop_music
 from compositions import process_compositions
 from rps import process_rps_commands, notification_message, attach_to_message, validate_send, reply_round_id
 from app_supervision_ai import (
@@ -947,6 +948,13 @@ async def _process_chatroom_commands(
         sender=who_identity, source_msg_id=msg_id, on_saved=_save_pat_event,
     )
     full_text = await process_ambience_commands(full_text, sender=who_identity)
+    full_text = await process_desktop_commands(
+        full_text,
+        sender=who_identity,
+        save_system_message=lambda text: _chatroom_sys_msg(
+            room_id, text, _q, after_msg_id=msg_id
+        ),
+    )
     full_text = await process_compositions(
         full_text, source_type="chatroom", source_id=room_id,
         sender=who_identity, source_msg_id=msg_id, on_saved=_save_pat_event,
@@ -990,7 +998,14 @@ async def _process_chatroom_commands(
     if music_cards:
         parts = [f"《{s['name']}》- {s['artist']}" for s in music_cards]
         await _chatroom_sys_msg(room_id, f"🎵 {who_label}点了一首{' / '.join(parts)}", _q, after_msg_id=msg_id)
-        music_data = {"type": "music", "msg_id": msg_id, "cards": music_cards, "autoplay": True}
+        desktop_handled = await maybe_play_desktop_music(music_cards[0], actor=who_identity, source="music_cmd")
+        music_data = {
+            "type": "music",
+            "msg_id": msg_id,
+            "cards": music_cards,
+            "autoplay": not desktop_handled,
+            "desktop_handled": desktop_handled,
+        }
         triggered["music_cards"] = music_cards
         await _q.put(music_data)
         await ws_manager.broadcast({"type": "music", "data": {**music_data, "source": "chatroom"}})

@@ -123,6 +123,20 @@ public final class WidgetStateSyncClient {
         String bannerText = banner == null ? "" : banner.optString("content", "").trim();
         if (bannerText.isEmpty()) WidgetBannerState.clear(context);
         else WidgetBannerState.show(context, bannerText);
+
+        JSONObject message = payload.optJSONObject("message");
+        if (message != null) {
+            String messageActorId = message.optString("actor_id", "").trim();
+            String messageActorName = message.optString("actor_name", "").trim();
+            String messageContent = message.optString("content", "").trim();
+            if (messageActorName.isEmpty() && !messageActorId.isEmpty() && actors != null) {
+                JSONObject speaker = actors.optJSONObject(messageActorId);
+                if (speaker != null) {
+                    messageActorName = speaker.optString("name", "").trim();
+                }
+            }
+            state.applyMessage(messageActorId, messageActorName, messageContent);
+        }
     }
 
     private static String downloadAsset(Context context, HttpUrl pageUrl, String relativeUrl,

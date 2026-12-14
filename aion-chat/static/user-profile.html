@@ -17,7 +17,7 @@
   </header>
   <div class="page-content">
     <section class="profile-overview">
-      <div><h3>记住这周的生活，接上还没做完的事</h3><p>聊天后更新进展；临时想法与偏好七天未提及便淡出。</p></div>
+      <div><h3>近期专注与短期状态</h3><p>由后置哨兵独立维护；过期或结束后自动清理。</p></div>
       <label class="toggle-switch" title="后置哨兵总开关">
         <input id="enabled" type="checkbox" aria-label="启用后置哨兵">
         <span class="toggle-slider"></span>
@@ -35,6 +35,7 @@
     </section>
     <section class="profile-state">
       <div class="section-heading"><h3>此刻活动</h3><button id="editState" class="edit-button" aria-label="编辑此刻活动" title="编辑此刻活动" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 5 5M4 20l4-1L21 6a2 2 0 0 0-3-3L5 16l-1 4Z"/></svg></button></div>
+      <p class="profile-list-note">仅给巡逻哨兵参考，不再重复发给聊天；结束或过期自动清空。</p>
       <div id="stateView" class="state-view"><p id="stateContent"></p><time id="stateTime" class="entry-time"></time></div>
       <div id="stateEditor" class="state-editor" hidden>
       <label class="field-label" for="stateText">状态内容</label>
@@ -58,6 +59,6 @@
   </footer>
 </main>
 <script src="/static/common.js"></script>
-<script src="/static/user-profile.js?v=20261024-1"></script>
+<script src="/static/user-profile.js?v=20261214-1"></script>
 </body>
 </html>

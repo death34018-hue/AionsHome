@@ -62,10 +62,148 @@
 .composition-card button[aria-pressed=true]{
   color:#b86944
 }
+.composition-heading-right{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-shrink:0
+}
+.composition-section-pill{
+  padding:2px 8px;
+  border-radius:999px;
+  font-size:10px;
+  font-weight:600;
+  background:var(--surface2,#f3ece3);
+  border:1px solid var(--border,#e4dcd0);
+  color:var(--text2,#6a5d52);
+  white-space:nowrap
+}
 .composition-heading button{
   font-size:20px;
   line-height:1;
   color:#ad654d
+}
+.composition-timbre-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+  margin:2px 0 6px;
+  flex-wrap:wrap
+}
+.composition-timbre-group{
+  display:inline-flex;
+  align-items:center;
+  gap:2px;
+  padding:2px;
+  border-radius:8px;
+  background:var(--surface2,#f3ece3);
+  border:1px solid var(--border,#e4dcd0)
+}
+.composition-card .composition-timbre-btn{
+  min-width:0;
+  min-height:24px;
+  padding:2px 7px;
+  font-size:11px;
+  border-radius:6px;
+  color:var(--text3,#928477);
+  white-space:nowrap
+}
+.composition-card .composition-timbre-btn[aria-pressed=true]{
+  background:#a75438;
+  color:#fff7e9
+}
+.composition-card .composition-export-btn{
+  min-width:0;
+  min-height:26px;
+  padding:2px 9px;
+  font-size:11px;
+  border-radius:7px;
+  border:1px solid var(--border,#e4dcd0);
+  color:var(--text,#302d2c);
+  white-space:nowrap
+}
+.composition-card .composition-export-btn:disabled{
+  opacity:.6;
+  cursor:wait
+}
+.composition-progress.is-seekable{
+  position:relative;
+  height:14px;
+  display:flex;
+  align-items:center;
+  background:transparent;
+  cursor:pointer;
+  overflow:visible
+}
+.composition-progress-track{
+  position:relative;
+  width:100%;
+  height:4px;
+  border-radius:4px;
+  background:var(--surface2,#e9e1d6);
+  overflow:hidden
+}
+.composition-section-ticks{
+  pointer-events:none;
+  position:absolute;
+  inset:0
+}
+.composition-section-ticks i{
+  position:absolute;
+  top:0;
+  bottom:0;
+  width:1px;
+  background:rgba(128,128,128,.38)
+}
+.composition-progress-thumb{
+  pointer-events:none;
+  position:absolute;
+  top:50%;
+  left:0;
+  width:10px;
+  height:10px;
+  border-radius:50%;
+  background:#b47d54;
+  transform:translate(-50%,-50%);
+  opacity:0;
+  transition:opacity .12s ease
+}
+.composition-progress.is-seekable:hover .composition-progress-thumb,
+.composition-progress.is-seekable:focus-visible .composition-progress-thumb{
+  opacity:1
+}
+.composition-visual canvas{
+  display:block;
+  width:100%;
+  height:132px
+}
+.composition-footer-actions{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  flex-shrink:0
+}
+.composition-card .composition-delete-btn{
+  display:none;
+  min-width:0;
+  min-height:24px;
+  padding:2px 7px;
+  font-size:11px;
+  color:var(--danger,#c84b4b)
+}
+.composition-source-actions{
+  display:flex;
+  justify-content:flex-end;
+  margin-top:4px
+}
+.composition-card .composition-source-actions button{
+  min-width:0;
+  min-height:22px;
+  padding:2px 8px;
+  font-size:10px;
+  border:1px solid var(--border,#e4dcd0);
+  border-radius:6px
 }
 .composition-inline-controls{
   display:flex;
@@ -140,10 +278,8 @@
   font-size:11px;
   user-select:none
 }
-.composition-visual canvas{
-  display:block;
-  width:100%;
-  height:104px
+.composition-card.is-nocturne .composition-visual canvas{
+  height:142px
 }
 .composition-legend{
   display:flex;

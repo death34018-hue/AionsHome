@@ -911,8 +911,6 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
     支持分组（每批 20-50 条），总结后可自行决定是否写日记、发朋友圈或送礼。
     room_id 参数保留兼容性但不再用于限定数据源。"""
 
-    from profile_digest import prepare as prepare_profile_digest, store_result as store_profile_result
-
     # 读取统一锚点（以 "connor_unified" 为 key）
     anchor_key = "connor_unified"
     covered_ids = set()
@@ -1023,9 +1021,6 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
         )
 
         try:
-            profile_context = await prepare_profile_digest(group, connor_name, user_name)
-            if profile_context:
-                prompt_text += profile_context['prompt']
             full_text = await simple_connor_cli_call(
                 prompt_text,
                 model_key,
@@ -1043,13 +1038,6 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
         result = _parse_digest_result(full_text)
         if not result:
             print(f"[chatroom_digest] JSON 解析失败: {full_text[:200]}")
-            digest_incomplete = True
-            break
-
-        try:
-            await store_profile_result(profile_context, result)
-        except Exception as e:
-            print(f"[chatroom_digest] 画像更新尚未持久化，保留本组锚点: {type(e).__name__}: {e}")
             digest_incomplete = True
             break
 

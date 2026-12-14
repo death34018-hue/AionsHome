@@ -42,9 +42,7 @@ public final class CompanionWidgetProvider extends AppWidgetProvider {
             WidgetInteractionController.onTap(context, WidgetInteractionController.TARGET_RIGHT);
         } else if (ACTION_WIDGET_TAP_BANNER.equals(action)) {
             WidgetInteractionController.onTap(context, WidgetInteractionController.TARGET_BANNER);
-        } else if (ACTION_THEME_REFRESH.equals(action)
-                || Intent.ACTION_TIME_CHANGED.equals(action)
-                || Intent.ACTION_TIMEZONE_CHANGED.equals(action)) {
+        } else if (ACTION_THEME_REFRESH.equals(action)) {
             refreshAll(context);
             WidgetRefreshScheduler.scheduleNext(context);
         }

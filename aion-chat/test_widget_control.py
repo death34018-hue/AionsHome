@@ -49,6 +49,7 @@ class WidgetControlTests(unittest.IsolatedAsyncioTestCase):
         prompt = build_widget_control_prompt("aion", self.catalog)
         self.assertIn("可用状态：困倦、平静。", prompt)
         self.assertIn("【小组件:状态】", prompt)
+        self.assertIn("【小组件:状态|短句】", prompt)
         self.assertIn("【横幅:内容】", prompt)
         self.assertNotIn("不耐烦", prompt)
         self.assertNotIn("横幅会持续", prompt)
@@ -113,6 +114,54 @@ class WidgetControlTests(unittest.IsolatedAsyncioTestCase):
             "content": "第二条", "owner_actor_id": "connor"
         })
         self.assertEqual(state["revision"], 2)
+
+    def test_extract_state_with_short_message_and_normalization(self):
+        cases = [
+            ("晚安【小组件:困倦|早点睡】", "晚安", {"type": "state", "state": "困倦", "message": "早点睡"}),
+            ("去休息【小组件：困倦｜  早点\n睡  】", "去休息", {"type": "state", "state": "困倦", "message": "早点 睡"}),
+            ("嗯【小组件:困倦|   】", "嗯", {"type": "state", "state": "困倦"}),
+            ("别看【小组件:不存在|想你】", "别看", None),
+        ]
+        for raw, expected_cleaned, expected_action in cases:
+            with self.subTest(raw=raw):
+                cleaned, action = extract_widget_command(raw, "aion", self.catalog)
+                self.assertEqual(cleaned, expected_cleaned)
+                self.assertEqual(action, expected_action)
+
+    def test_extract_later_state_tag_does_not_inherit_earlier_message(self):
+        cleaned, action = extract_widget_command(
+            "一句【小组件:困倦|早点睡】【小组件:平静】", "aion", self.catalog
+        )
+        self.assertEqual(cleaned, "一句")
+        self.assertEqual(action, {"type": "state", "state": "平静"})
+
+        cleaned2, action2 = extract_widget_command(
+            "两句【小组件:困倦|第一句】【小组件:平静|第二句】", "aion", self.catalog
+        )
+        self.assertEqual(cleaned2, "两句")
+        self.assertEqual(action2, {"type": "state", "state": "平静", "message": "第二句"})
+
+    async def test_message_persists_survives_plain_state_changes_and_overwrites(self):
+        cleaned = await self.store.process_reply("快睡【小组件:困倦|早点睡】", "aion")
+        self.assertEqual(cleaned, "快睡")
+        reloaded = WidgetControlStore(self.store.path, self.catalog)
+        state = await reloaded.get_state()
+        self.assertEqual(state["message"], {"content": "早点睡", "actor_id": "aion"})
+
+        await self.store.set_actor_state("connor", "不耐烦")
+        await self.store.set_actor_state("aion", "平静")
+        state = await self.store.get_state()
+        self.assertEqual(state["message"], {"content": "早点睡", "actor_id": "aion"})
+
+        await self.store.show_banner("aion", "来看我")
+        await self.store.set_actor_state("aion", "困倦", "别熬夜了")
+        state = await self.store.get_state()
+        self.assertEqual(state["banner"], {"content": "", "owner_actor_id": ""})
+        self.assertEqual(state["message"], {"content": "别熬夜了", "actor_id": "aion"})
+
+        await self.store.set_actor_state("connor", "平静", "喝水")
+        state = await self.store.get_state()
+        self.assertEqual(state["message"], {"content": "喝水", "actor_id": "connor"})
 
     async def test_apply_reply_executes_without_capability_gate(self):
         cleaned = await self.store.process_reply("晚安【小组件:困倦】", "aion")

@@ -5,19 +5,18 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 
-import java.util.TimeZone;
-
 final class WidgetRefreshScheduler {
     private WidgetRefreshScheduler() {}
 
     static void scheduleNext(Context context) {
+        long bannerExpiry = WidgetBannerState.activeExpiry(context, System.currentTimeMillis());
+        if (bannerExpiry <= 0L) {
+            cancel(context);
+            return;
+        }
         AlarmManager alarms = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (alarms == null) return;
-        long triggerAt = WidgetTimeTheme.nextBoundaryMillis(
-                System.currentTimeMillis(), TimeZone.getDefault());
-        long bannerExpiry = WidgetBannerState.activeExpiry(context, System.currentTimeMillis());
-        if (bannerExpiry > 0L) triggerAt = Math.min(triggerAt, bannerExpiry);
-        alarms.setAndAllowWhileIdle(AlarmManager.RTC, triggerAt, pendingIntent(context));
+        alarms.setAndAllowWhileIdle(AlarmManager.RTC, bannerExpiry, pendingIntent(context));
     }
 
     static void cancel(Context context) {
