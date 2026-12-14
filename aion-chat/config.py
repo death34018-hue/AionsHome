@@ -335,7 +335,7 @@ BUILTIN_MODELS = {
     "Codex-5.6-Sol":      {"provider": "codex_cli",  "model": "gpt-5.6-sol", "vision": True, "transport_mode": "safe_live"},
     "Codex-6.1-Sol":   {"provider": "codex_cli",  "model": "gpt-6.1-sol", "vision": True, "transport_mode": "safe_live"},
     "Codex-6.3-Astra": {"provider": "codex_cli",  "model": "gpt-6.3-astra", "vision": True, "audio": True, "transport_mode": "safe_live"},
-    "Codex-6.2-Sol":   {"provider": "codex_cli",  "model": "gpt-6.2-sol", "vision": True, "transport_mode": "safe_live"},
+    "Codex-6.2-Sol":   {"provider": "codex_cli",  "model": "gpt-6.2-sol", "vision": True, "transport_mode": "safe_live"}, 
 }
 
 # 本机配置好凭证后启用 Vertex 线路。
