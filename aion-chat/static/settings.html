@@ -1136,6 +1136,31 @@ function collectModelTransportModes() {
   return {}; // Retire historical per-model switches on the next settings save.
 }
 
+function customModelEfforts(baseUrl, modelId) {
+  if ((modelId || "").trim() === "MiniMax-M4" && /^https:\/\/api\.(?:minimax\.io|minimaxi\.com)(?:\/|$)/i.test((baseUrl || "").trim())) {
+    return ["low", "medium", "high", "xhigh", "max"];
+  }
+  return ["low", "high", "max"];
+}
+
+function customModelEffort(baseUrl, modelId, effort) {
+  return customModelEfforts(baseUrl, modelId).includes(effort) ? effort : "high";
+}
+
+function customEffortOptions(baseUrl, model) {
+  var labels = {low: "低", medium: "中", high: "高", xhigh: "超高", max: "最大"};
+  var selected = customModelEffort(baseUrl, model.model, model.reasoning_effort);
+  return customModelEfforts(baseUrl, model.model).map(function(effort) {
+    return '<option value="' + effort + '"' + (effort === selected ? ' selected' : '') + '>' + labels[effort] + '</option>';
+  }).join("");
+}
+
+function refreshCustomEffortOptions(routeIndex, modelIndex) {
+  var route = customModelRoutes[routeIndex];
+  var select = document.getElementById("custom-effort-" + routeIndex + "-" + modelIndex);
+  if (select) select.innerHTML = customEffortOptions(route.base_url, route.models[modelIndex]);
+}
+
 function newCustomModel() {
   return { key: "", model: "", vision: true, audio: false, video: false, use_default_reasoning_effort: true, reasoning_effort: "high" };
 }
@@ -1172,9 +1197,7 @@ function normalizeRoutesForUi(routes, collapsedState) {
               audio: model.audio === true,
               video: model.video === true,
               use_default_reasoning_effort: model.use_default_reasoning_effort !== false,
-              reasoning_effort: model.reasoning_effort === "medium"
-                ? "high"
-                : (["low", "high", "max"].includes(model.reasoning_effort) ? model.reasoning_effort : "high")
+              reasoning_effort: customModelEffort(route.base_url, model.model || model.model_id, model.reasoning_effort)
             };
           })
         : [newCustomModel()]
@@ -1223,10 +1246,8 @@ function renderCustomRoutes() {
                 '默认思考' +
               '</label>' +
               (model.use_default_reasoning_effort !== false ? '' :
-              '<select class="form-input reasoning-select" onchange="updateCustomRouteModel(' + routeIndex + ', ' + modelIndex + ', \'reasoning_effort\', this.value)">' +
-                '<option value="low" ' + (model.reasoning_effort === "low" ? "selected" : "") + '>低</option>' +
-                '<option value="high" ' + (model.reasoning_effort === "high" ? "selected" : "") + '>高</option>' +
-                '<option value="max" ' + (model.reasoning_effort === "max" ? "selected" : "") + '>最大</option>' +
+              '<select class="form-input reasoning-select" id="custom-effort-' + routeIndex + '-' + modelIndex + '" onchange="updateCustomRouteModel(' + routeIndex + ', ' + modelIndex + ', \'reasoning_effort\', this.value)">' +
+                customEffortOptions(route.base_url, model) +
               '</select>') +
             '</div>' +
           '</div>' +
@@ -1275,12 +1296,14 @@ function renderCustomRoutes() {
 function updateCustomRoute(routeIndex, field, value) {
   if (!customModelRoutes[routeIndex]) return;
   customModelRoutes[routeIndex][field] = value;
+  if (field === "base_url") customModelRoutes[routeIndex].models.forEach(function(_, i) { refreshCustomEffortOptions(routeIndex, i); });
 }
 
 function updateCustomRouteModel(routeIndex, modelIndex, field, value) {
   var route = customModelRoutes[routeIndex];
   if (!route || !route.models[modelIndex]) return;
   route.models[modelIndex][field] = value;
+  if (field === "model") refreshCustomEffortOptions(routeIndex, modelIndex);
 }
 
 function addCustomRoute() {
@@ -1342,9 +1365,7 @@ function collectCustomRoutes() {
         audio: model.audio === true,
         video: model.video === true,
         use_default_reasoning_effort: model.use_default_reasoning_effort !== false,
-        reasoning_effort: model.reasoning_effort === "medium"
-          ? "high"
-          : (["low", "high", "max"].includes(model.reasoning_effort) ? model.reasoning_effort : "high")
+        reasoning_effort: customModelEffort(baseUrl, modelId, model.reasoning_effort)
       });
     });
     if (!models.length) throw new Error("第 " + (routeIndex + 1) + " 条线路至少需要一个模型");

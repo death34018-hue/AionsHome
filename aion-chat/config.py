@@ -273,6 +273,7 @@ def sanitize_filename(name):
 # ── 模型配置 ─────────────────────────────────────
 CUSTOM_OPENAI_PROVIDER = "custom_openai"
 CUSTOM_REASONING_EFFORTS = {"low", "high", "max"}
+MINIMAX_M4_REASONING_EFFORTS = CUSTOM_REASONING_EFFORTS | {"medium", "xhigh"}
 MODEL_TRANSPORT_MODES = {"legacy", "safe_live"}
 DEPRECATED_MODEL_PROVIDERS = {"gemini_cli"}
 DEPRECATED_MODEL_KEYS = {"CLI-3.1pro", "AGY-3.1pro"}
@@ -402,9 +403,12 @@ def normalize_custom_model_routes(value) -> list[dict]:
                 video = raw_model.get("video") is True
                 use_default_reasoning_effort = raw_model.get("use_default_reasoning_effort") is not False
                 reasoning_effort = _clean_text(raw_model.get("reasoning_effort")).lower()
-                if reasoning_effort == "medium":
-                    reasoning_effort = "high"
-                if reasoning_effort not in CUSTOM_REASONING_EFFORTS:
+                efforts = CUSTOM_REASONING_EFFORTS
+                if model_id == "MiniMax-M4" and re.match(
+                    r"^https://api\.(?:minimax\.io|minimaxi\.com)(?:/|$)", base_url, re.I
+                ):
+                    efforts = MINIMAX_M4_REASONING_EFFORTS
+                if reasoning_effort not in efforts:
                     reasoning_effort = "high"
             else:
                 continue
