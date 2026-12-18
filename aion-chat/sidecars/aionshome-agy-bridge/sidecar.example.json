@@ -1,0 +1,22 @@
+{
+  "display_name": "小家桌面端桥接（Antigravity）",
+  "description": "常驻零消耗监听小家（AionsHome）的桌面托付队列，收到私聊、群聊或自主巡逻发来的创意惊喜或网页/娱乐任务后唤醒桌面端 Antigravity 执行；硬限制仅可读写 surprises 创作目录，不可修改小家服务器代码、配置或重启服务。",
+  "command": "{{PYTHON_EXE}}",
+  "args": [
+    "-u",
+    "{{BRIDGE_DAEMON_PATH}}",
+    "--surprises-root",
+    "{{SURPRISES_DIR}}"
+  ],
+  "restart_policy": "always",
+  "agent_permissions": {
+    "workspace_uris": [
+      "{{SURPRISES_URI}}"
+    ],
+    "access_grants": [
+      "read_file({{SURPRISES_DIR_POSIX}})",
+      "write_file({{SURPRISES_DIR_POSIX}})",
+      "command({{PYTHON_EXE}} -u {{REPORT_SCRIPT_PATH}})"
+    ]
+  }
+}

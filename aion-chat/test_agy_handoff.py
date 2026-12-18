@@ -1,6 +1,7 @@
 import asyncio
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import time
@@ -25,17 +26,28 @@ from routes import agy_handoff as agy_handoff_routes
 from routes import autonomy as autonomy_routes
 
 
-BRIDGE_DAEMON_PATH = (
-    Path.home() / ".gemini" / "config" / "sidecars" / "aionshome-agy-bridge" / "bridge_daemon.py"
+SIDECAR_SOURCE_DIR = Path(__file__).resolve().parent / "sidecars" / "aionshome-agy-bridge"
+BRIDGE_DAEMON_PATH = SIDECAR_SOURCE_DIR / "bridge_daemon.py"
+INSTALL_SIDECAR_PATH = SIDECAR_SOURCE_DIR / "install_sidecar.py"
+LIVE_SIDECAR_CONFIG_PATH = (
+    Path.home() / ".gemini" / "config" / "sidecars" / "aionshome-agy-bridge" / "sidecar.json"
 )
 
 
-def _load_bridge_daemon():
-    spec = importlib.util.spec_from_file_location("bridge_daemon_under_test", BRIDGE_DAEMON_PATH)
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     assert spec and spec.loader
     spec.loader.exec_module(module)
     return module
+
+
+def _load_bridge_daemon():
+    return _load_module("bridge_daemon_under_test", BRIDGE_DAEMON_PATH)
+
+
+def _load_install_sidecar():
+    return _load_module("install_sidecar_under_test", INSTALL_SIDECAR_PATH)
 
 
 class AgyHandoffTests(unittest.TestCase):
@@ -388,9 +400,16 @@ class AgyHandoffTests(unittest.TestCase):
         asyncio.run(_run())
 
     def test_bridge_daemon_parsing_and_dispatch(self):
-        if not BRIDGE_DAEMON_PATH.exists():
-            self.skipTest("bridge_daemon.py not present")
+        self.assertTrue(BRIDGE_DAEMON_PATH.is_file(), "in-repo bridge_daemon.py must exist")
         daemon = _load_bridge_daemon()
+        custom_surprises = self.tmp_path / "custom_surprises"
+        self.assertEqual(
+            daemon.resolve_surprises_root(explicit=custom_surprises),
+            custom_surprises.resolve(),
+        )
+        env_surprises = self.tmp_path / "env_surprises"
+        with patch.dict(os.environ, {"AIONSHOME_SURPRISES_ROOT": str(env_surprises)}):
+            self.assertEqual(daemon.resolve_surprises_root(), env_surprises.resolve())
         self.assertEqual(
             daemon.parse_conversation_id('{"conversationId": "abc-123"}'),
             "abc-123",
@@ -420,7 +439,9 @@ class AgyHandoffTests(unittest.TestCase):
             acks.append((url, payload))
             return {"ok": True}
 
-        with patch.object(daemon, "resolve_agentapi_cmd", return_value=["agentapi.exe", "agentapi"]), patch.object(
+        with patch.object(daemon, "BRIDGE_LOG", self.tmp_path / "bridge.log"), patch.object(
+            daemon, "resolve_agentapi_cmd", return_value=["agentapi.exe", "agentapi"]
+        ), patch.object(
             daemon, "_run_agentapi", side_effect=_fake_run
         ), patch.object(daemon, "post_json", side_effect=_fake_post):
             ok1, cid1, _ = daemon.dispatch_job(
@@ -444,17 +465,42 @@ class AgyHandoffTests(unittest.TestCase):
         self.assertEqual(len(acks), 2)
 
     def test_narrowed_sidecar_permissions_and_prompt_guardrails(self):
-        sidecar_cfg_path = BRIDGE_DAEMON_PATH.with_name("sidecar.json")
-        if sidecar_cfg_path.exists():
-            cfg = json.loads(sidecar_cfg_path.read_text(encoding="utf-8"))
-            perms = cfg.get("agent_permissions") or {}
+        daemon = _load_bridge_daemon()
+        installer = _load_install_sidecar()
+        expected_surprises = agy_handoff.SURPRISES_DIR.resolve()
+
+        install_dir = self.tmp_path / "sidecar_install"
+        installed = installer.install_sidecar(
+            repo_root=agy_handoff.REPO_ROOT,
+            target_dir=install_dir,
+        )
+        self.assertTrue((install_dir / "bridge_daemon.py").is_file())
+        self.assertTrue((install_dir / "sidecar.json").is_file())
+
+        cfg = json.loads((install_dir / "sidecar.json").read_text(encoding="utf-8"))
+        self.assertIn("--surprises-root", cfg.get("args") or [])
+        self.assertIn(str(expected_surprises), cfg.get("args") or [])
+        perms = cfg.get("agent_permissions") or {}
+        uris = perms.get("workspace_uris") or []
+        self.assertEqual(len(uris), 1)
+        self.assertEqual(daemon._file_uri_to_path(uris[0]), expected_surprises)
+        grants = perms.get("access_grants") or []
+        self.assertFalse(any("restart-aionshome" in g for g in grants))
+        self.assertTrue(any("agy_handoff_report.py" in g for g in grants))
+        self.assertEqual(installed["surprises_dir"], expected_surprises)
+        self.assertEqual(daemon.resolve_surprises_root(base_dir=install_dir), expected_surprises)
+
+        if LIVE_SIDECAR_CONFIG_PATH.exists():
+            live_cfg = json.loads(LIVE_SIDECAR_CONFIG_PATH.read_text(encoding="utf-8"))
+            live_perms = live_cfg.get("agent_permissions") or {}
+            live_uris = live_perms.get("workspace_uris") or []
             self.assertEqual(
-                perms.get("workspace_uris"),
-                ["file:///F:/MyDreamWorld/trunk/AionsHome/surprises"],
+                [daemon._file_uri_to_path(u) for u in live_uris],
+                [expected_surprises],
             )
-            grants = perms.get("access_grants") or []
-            self.assertFalse(any("restart-aionshome" in g for g in grants))
-            self.assertTrue(any("agy_handoff_report.py" in g for g in grants))
+            live_grants = live_perms.get("access_grants") or []
+            self.assertFalse(any("restart-aionshome" in g for g in live_grants))
+            self.assertTrue(any("agy_handoff_report.py" in g for g in live_grants))
 
         chat_prompt = agy_handoff.build_agy_handoff_prompt("小鬣狗")
         self.assertIn("严禁", chat_prompt)
@@ -698,12 +744,15 @@ class AgyHandoffTests(unittest.TestCase):
         asyncio.run(_run())
 
         # 3) bridge_daemon open_display safely opens allowed targets and rejects unsafe ones
-        if BRIDGE_DAEMON_PATH.exists():
-            daemon = _load_bridge_daemon()
+        self.assertTrue(BRIDGE_DAEMON_PATH.is_file())
+        daemon = _load_bridge_daemon()
+        if True:
             self.assertTrue(daemon.is_safe_open_target(bgm_mp3.as_uri(), surprises_root=surprises_root))
             opened_urls = []
             acks = []
-            with patch.object(daemon, "SURPRISES_ROOT", surprises_root), patch.object(
+            with patch.object(daemon, "BRIDGE_LOG", self.tmp_path / "bridge.log"), patch.object(
+                daemon, "SURPRISES_ROOT", surprises_root
+            ), patch.object(
                 daemon.webbrowser, "open", side_effect=lambda u, new=2: opened_urls.append(u) or True
             ), patch.object(daemon, "post_json", side_effect=lambda *a, **k: acks.append(a)):
                 ok_good, _, _ = daemon.dispatch_job(
