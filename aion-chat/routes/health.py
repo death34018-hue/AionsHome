@@ -724,9 +724,45 @@ async def delete_weight(entry_date: str):
         return {"error": "日期格式不正确"}
     async with get_db() as db:
         await db.execute("DELETE FROM health_weight_entries WHERE date=?", (entry_date,))
+        try:
+            await db.execute("DELETE FROM health_weight_readings WHERE date=?", (entry_date,))
+        except aiosqlite.OperationalError:
+            pass
         await db.commit()
     await manager.broadcast({"type": "health_weight_deleted", "data": {"date": entry_date}})
     return {"ok": True}
+
+
+@router.get("/weights/readings")
+async def list_weight_readings(
+    date: str = Query("", max_length=10),
+    limit: int = Query(30, ge=1, le=200),
+):
+    where_sql = ""
+    params: list[object] = []
+    if date and _valid_date(date):
+        where_sql = "WHERE date = ?"
+        params.append(date)
+    async with get_db() as db:
+        db.row_factory = aiosqlite.Row
+        try:
+            cur = await db.execute(
+                f"SELECT id, date, period, weight_kg, raw_aux, source, device_name, "
+                f"frame_counter, measured_at, created_at "
+                f"FROM health_weight_readings {where_sql} ORDER BY measured_at DESC LIMIT ?",
+                [*params, limit],
+            )
+            rows = [dict(r) for r in await cur.fetchall()]
+        except aiosqlite.OperationalError:
+            rows = []
+    return {"items": rows}
+
+
+@router.get("/scale/status")
+async def get_scale_status():
+    from ble_scale import ble_scale_listener
+
+    return ble_scale_listener.get_status()
 
 
 @router.get("/periods")

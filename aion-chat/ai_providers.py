@@ -2,7 +2,7 @@
 AI 模型调用：硅基流动 / Gemini 流式 + 多模态消息构建
 """
 
-import json, base64, mimetypes, asyncio, shutil, subprocess, os, re, time, uuid
+import json, base64, mimetypes, asyncio, shutil, subprocess, os, re, sys, time, uuid
 from functools import lru_cache
 from contextlib import aclosing, nullcontext
 from pathlib import Path
@@ -25,7 +25,7 @@ from codex_app_server import (
 from codex_chat_profile import prepare_chat_model_catalog
 import antigravity_cli
 import antigravity_acp
-from config import antigravity_model_supports_audio
+from config import antigravity_model_supports_audio, antigravity_model_supports_video
 from config import VERTEX_CREDENTIALS_PATH
 from stream_safety import StreamActivity
 
@@ -437,14 +437,33 @@ def _ensure_gemini_accessible(fpath: Path) -> Path:
 
 
 # ── 多模态消息构建 ────────────────────────────────
+def _parse_message_attachments(raw) -> list:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw) if raw else []
+        except Exception:
+            return []
+    return list(raw) if isinstance(raw, list) else []
+
+
 def _is_audio_attachment(att) -> bool:
     if isinstance(att, dict) and att.get("type") == "voice":
         return True
     fpath = _resolve_attachment_path(att)
     if not fpath:
         return False
-    mime = mimetypes.guess_type(str(fpath))[0] or ""
-    return mime.startswith("audio/")
+    return _attachment_mime_type(att, fpath).startswith("audio/")
+
+
+def _is_video_attachment(att) -> bool:
+    if isinstance(att, dict) and att.get("type") == "voice":
+        return False
+    if isinstance(att, dict) and att.get("type") == "video_clip":
+        return True
+    fpath = _resolve_attachment_path(att)
+    if not fpath:
+        return False
+    return _attachment_mime_type(att, fpath).startswith("video/")
 
 
 def filter_audio_attachments_for_model(messages: list, *, include_audio: bool) -> list:
@@ -452,16 +471,32 @@ def filter_audio_attachments_for_model(messages: list, *, include_audio: bool) -
     result = []
     for message in messages:
         copied = dict(message)
-        attachments = copied.get("attachments", [])
-        if isinstance(attachments, str):
-            try:
-                attachments = json.loads(attachments) if attachments else []
-            except Exception:
-                attachments = []
+        attachments = _parse_message_attachments(copied.get("attachments", []))
         if not include_audio and attachments:
             copied["attachments"] = [
                 att for att in attachments if not _is_audio_attachment(att)
             ]
+        result.append(copied)
+    return result
+
+
+def filter_video_attachments_for_model(messages: list, *, include_video: bool) -> list:
+    """按模型能力裁掉视频附件；若用户消息只剩空文本，补一句提示以免空消息报错。"""
+    result = []
+    for message in messages:
+        copied = dict(message)
+        attachments = _parse_message_attachments(copied.get("attachments", []))
+        if not include_video and attachments:
+            filtered = [att for att in attachments if not _is_video_attachment(att)]
+            removed_video = len(filtered) < len(attachments)
+            copied["attachments"] = filtered
+            if (
+                removed_video
+                and copied.get("role") == "user"
+                and not str(copied.get("content") or "").strip()
+                and not filtered
+            ):
+                copied["content"] = "[用户发送了一段视频，当前模型不支持直接观看视频]"
         result.append(copied)
     return result
 
@@ -555,7 +590,7 @@ def build_multimodal_messages(history: list, *, include_audio: bool = False, inc
     return result
 
 
-def build_gemini_contents(history: list, *, include_audio: bool = False):
+def build_gemini_contents(history: list, *, include_audio: bool = False, include_video: bool = True):
     """将对话转换为 Gemini 格式；system 由调用方放入 systemInstruction。"""
     contents = []
     for m in history:
@@ -575,6 +610,8 @@ def build_gemini_contents(history: list, *, include_audio: bool = False):
                 if fpath and fpath.exists():
                     mime = _attachment_mime_type(att, fpath)
                     if mime.startswith("audio/") and not include_audio:
+                        continue
+                    if mime.startswith("video/") and not include_video:
                         continue
                     b64 = base64.b64encode(fpath.read_bytes()).decode()
                     parts.append({"inline_data": {"mime_type": mime, "data": b64}})
@@ -647,14 +684,15 @@ GEMINI_SAFETY_SETTINGS = [
 async def call_gemini(
     messages: list, model: str, meta: dict | None = None, temperature: float | None = None,
     max_tokens: int | None = None, include_audio: bool = False, include_thoughts: bool = False,
-    *, thinking_level: str | None = None,
+    *, thinking_level: str | None = None, include_video: bool = True,
 ):
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse&key={get_key('gemini')}"
-    async for chunk in _stream_gemini(messages, url, {}, meta, temperature, max_tokens, include_audio, include_thoughts, thinking_level):
+    async for chunk in _stream_gemini(messages, url, {}, meta, temperature, max_tokens, include_audio, include_thoughts, thinking_level, include_video):
         yield chunk
 
 
 _vertex_refresh_lock = Lock()
+_VERTEX_REFRESH_RETRY_DELAY = 0.6
 
 
 @lru_cache(maxsize=1)
@@ -668,12 +706,22 @@ def _vertex_credentials():
 
 
 def _vertex_endpoint(model: str):
+    from google.auth.exceptions import TransportError
     from google.auth.transport.requests import Request
 
     with _vertex_refresh_lock:
         credentials = _vertex_credentials()
         if not credentials.valid:
-            credentials.refresh(Request())
+            try:
+                credentials.refresh(Request())
+            except TransportError as first_error:
+                print(
+                    f"[vertex] 认证刷新失败（{type(first_error).__name__}: {first_error}），"
+                    f"{_VERTEX_REFRESH_RETRY_DELAY:.1f}s 后重试一次",
+                    file=sys.stderr,
+                )
+                time.sleep(_VERTEX_REFRESH_RETRY_DELAY)
+                credentials.refresh(Request())
         url = (
             f"https://aiplatform.googleapis.com/v1/projects/{credentials.project_id}/locations/global/"
             f"publishers/google/models/{model}:streamGenerateContent?alt=sse"
@@ -685,20 +733,21 @@ def _vertex_endpoint(model: str):
 async def call_vertex(
     messages: list, model: str, meta: dict | None = None, temperature: float | None = None,
     max_tokens: int | None = None, include_audio: bool = False, include_thoughts: bool = False,
-    *, thinking_level: str | None = None,
+    *, thinking_level: str | None = None, include_video: bool = True,
 ):
     try:
         url, headers = await asyncio.to_thread(_vertex_endpoint, model)
     except Exception as error:
+        print(f"[vertex] 认证失败: {type(error).__name__}: {error}", file=sys.stderr)
         yield f"[Gemini错误] Vertex 认证失败（{type(error).__name__}），请检查本机凭证和到 Google 的网络连接。"
         return
-    async for chunk in _stream_gemini(messages, url, headers, meta, temperature, max_tokens, include_audio, include_thoughts, thinking_level):
+    async for chunk in _stream_gemini(messages, url, headers, meta, temperature, max_tokens, include_audio, include_thoughts, thinking_level, include_video):
         yield chunk
 
 
-async def _stream_gemini(messages, url, headers, meta, temperature, max_tokens, include_audio, include_thoughts=False, thinking_level=None):
+async def _stream_gemini(messages, url, headers, meta, temperature, max_tokens, include_audio, include_thoughts=False, thinking_level=None, include_video=True):
     normal_stop_seen = False
-    contents = build_gemini_contents(messages, include_audio=include_audio)
+    contents = build_gemini_contents(messages, include_audio=include_audio, include_video=include_video)
     payload = {"contents": contents, "safetySettings": GEMINI_SAFETY_SETTINGS}
     system_parts = [
         {"text": m["content"]} for m in messages
@@ -1126,10 +1175,8 @@ def _collect_cli_media_paths(messages: list, mime_prefix: str) -> tuple[str, ...
             fpath = _resolve_attachment_path(attachment)
             if not fpath or not fpath.exists():
                 continue
-            mime = mimetypes.guess_type(str(fpath))[0] or ""
-            if not (mime.startswith(mime_prefix) or (
-                mime_prefix == "audio/" and isinstance(attachment, dict) and attachment.get("type") == "voice"
-            )):
+            mime = _attachment_mime_type(attachment, fpath)
+            if not mime.startswith(mime_prefix):
                 continue
             resolved = str(fpath.resolve())
             found[os.path.normcase(resolved)] = resolved
@@ -1382,9 +1429,16 @@ async def call_antigravity_cli(messages: list, model: str, meta: dict | None = N
 
 @logged_ai_call("antigravity_acp")
 async def call_antigravity_acp(messages, model, meta=None):
-    system_identity, stripped_messages = antigravity_cli.extract_persona_identity_core(messages)
+    from config import is_agy_strip_prompt_enabled
+
+    strip_prompt = is_agy_strip_prompt_enabled()
+    if strip_prompt:
+        system_identity, stripped_messages = antigravity_cli.extract_persona_identity_core(messages)
+    else:
+        system_identity, stripped_messages = "", list(messages)
     image_paths = _collect_cli_image_paths(stripped_messages)
     audio_paths = _collect_cli_media_paths(stripped_messages, "audio/") if antigravity_model_supports_audio(model) else ()
+    video_paths = _collect_cli_media_paths(stripped_messages, "video/") if antigravity_model_supports_video(model) else ()
     prompt_messages = []
     for message in stripped_messages:
         paths = _collect_cli_image_paths([message]) if image_paths else ()
@@ -1395,12 +1449,18 @@ async def call_antigravity_acp(messages, model, meta=None):
         if paths:
             labels = "、".join(f"音频{audio_paths.index(path) + 1}" for path in paths)
             message = {**message, "content": f"{message.get('content') or ''}\n（语音附件：{labels}）"}
+        paths = _collect_cli_media_paths([message], "video/") if video_paths else ()
+        if paths:
+            labels = "、".join(f"视频{video_paths.index(path) + 1}" for path in paths)
+            message = {**message, "content": f"{message.get('content') or ''}\n（视频附件：{labels}）"}
         prompt_messages.append(message)
     prompt = _build_cli_prompt(prompt_messages, include_image_refs=False, include_audio_refs=False)
     yield f"{CLI_STATUS_PREFIX}正在回复🚀…"
     try:
         timeout = antigravity_cli._timeout_seconds(_antigravity_print_timeout(meta))
-        stream_kwargs = {"timeout": timeout}
+        stream_kwargs = {"timeout": timeout, "strip_prompt": strip_prompt}
+        if video_paths:
+            stream_kwargs["video_paths"] = video_paths
         if system_identity:
             stream_kwargs["system_identity"] = system_identity
         async with aclosing(antigravity_acp.stream(
@@ -2107,6 +2167,10 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
         normalized,
         include_audio=bool(cfg.get("audio", False)),
     )
+    normalized = filter_video_attachments_for_model(
+        normalized,
+        include_video=bool(cfg.get("video", False)),
+    )
 
     # 非视觉模型 + 消息含图片 → 哨兵代看
     if not cfg.get("vision", True) and _messages_have_images(normalized):
@@ -2124,6 +2188,7 @@ async def stream_ai(messages: list, model_key: str, meta: dict | None = None, te
                 include_audio=bool(cfg.get("audio", False)),
                 include_thoughts=include_thoughts,
                 thinking_level=cfg.get("thinking_level"),
+                include_video=bool(cfg.get("video", False)),
             ):
                 yield chunk
         elif cfg["provider"] == "aipro":

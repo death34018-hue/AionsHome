@@ -20,6 +20,7 @@ from ai_providers import (
     CLI_STATUS_PREFIX,
     _build_cli_prompt,
     call_codex_cli,
+    filter_video_attachments_for_model,
     stream_ai,
     with_current_device_context,
 )
@@ -485,6 +486,7 @@ async def stream_connor_cli(prompt: str = None, *, messages: list[dict] = None, 
         ):
             messages = [{"role": "system", "content": persona}] + messages
     messages = with_current_device_context(messages)
+    messages = filter_video_attachments_for_model(messages, include_video=False)
     codex_model = (MODELS.get("Codex") or {}).get("model", "")
     async for chunk in call_codex_cli(messages, codex_model, meta):
         yield chunk

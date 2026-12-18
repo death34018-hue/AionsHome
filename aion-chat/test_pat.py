@@ -302,6 +302,45 @@ class PatTests(unittest.TestCase):
             enabled = self.client.put('/api/capabilities/pat', json={'enabled': True})
             self.assertTrue(enabled.json()['capability']['enabled'])
 
+    def test_tolerant_pat_variants_parse_and_nested_fullwidth_brackets_are_ignored(self):
+        from capabilities import process_pat_commands
+
+        variants = (
+            ("[:PAT:隔着被子轻轻拍了下「Ithi」的小腹：“小心着点。”]", "隔着被子轻轻拍了下「Ithi」的小腹：“小心着点。”"),
+            ("[：PAT：拍了拍「Ithi」的头]", "拍了拍「Ithi」的头"),
+            ("【PAT：揉了揉「Ithi」的脸】", "揉了揉「Ithi」的脸"),
+            ("［PAT:捏了捏「Ithi」的爪子］", "捏了捏「Ithi」的爪子"),
+            ("[PAT::轻轻戳了戳「Ithi」】", "轻轻戳了戳「Ithi」"),
+        )
+
+        async def exercise():
+            with patch.dict(pat.SETTINGS, {pat.CAPABILITY_SETTINGS_KEY: {'pat': True}}):
+                for idx, (tag, expected_phrase) in enumerate(variants):
+                    self.broadcast.reset_mock()
+                    cleaned = await process_pat_commands(
+                        f"好呀。{tag}过来。",
+                        source_type='chatroom', source_id='group', sender='aion',
+                        source_msg_id=f'msg-{idx}',
+                    )
+                    self.assertEqual(cleaned, '好呀。过来。')
+                    self.assertEqual(self.broadcast.await_count, 1, tag)
+                    saved = self.broadcast.call_args.args[0]['data']
+                    self.assertEqual(saved['content'], f'「Aion」{expected_phrase}')
+
+                for ignored in (
+                    "这里讨论一下 [PAT] 和 [PATCH_01] 的格式。",
+                    "别漏了【PAT:动作【嵌套】】",
+                ):
+                    self.broadcast.reset_mock()
+                    cleaned = await process_pat_commands(
+                        ignored, source_type='chatroom', source_id='group', sender='aion',
+                    )
+                    self.assertEqual(self.broadcast.await_count, 0, ignored)
+                    if '[PAT]' in ignored:
+                        self.assertEqual(cleaned, ignored)
+
+        asyncio.run(exercise())
+
 
 class PatPromptAndStreamTests(unittest.TestCase):
     def test_pat_history_uses_actor_and_command_for_new_and_old_records(self):
@@ -354,6 +393,47 @@ class PatPromptAndStreamTests(unittest.TestCase):
         stream_filter = KnownCommandStreamFilter()
         visible = ''.join(stream_filter.feed(char) for char in '普通标签 [PATCH_01]') + stream_filter.finish()[0]
         self.assertEqual(visible, '普通标签 [PATCH_01]')
+
+    def test_tolerant_pat_variants_never_leak_to_stream_or_tts_and_keep_non_pat_tags(self):
+        from context_builder import strip_tool_commands
+        from safe_live_stream import KnownCommandStreamFilter
+        from web_search import WebCommandStreamFilter
+        from tts import split_text_for_tts
+
+        for variant in (
+            '[:PAT:隔着被子轻轻拍了下「Ithi」的小腹：“小心着点。”]',
+            '[：PAT：拍了拍「Ithi」的头]',
+            '【PAT：揉了揉「Ithi」的脸】',
+            '［PAT:捏了捏「Ithi」的爪子］',
+            '[PAT::轻轻戳了戳「Ithi」】',
+        ):
+            text = f'好呀。{variant}过来。'
+            with self.subTest(variant=variant):
+                for filter_type in (KnownCommandStreamFilter, WebCommandStreamFilter):
+                    stream_filter = filter_type()
+                    visible = ''.join(stream_filter.feed(char) for char in text)
+                    visible += (
+                        stream_filter.finish()[0]
+                        if filter_type is KnownCommandStreamFilter
+                        else stream_filter.flush()
+                    )
+                    self.assertEqual(visible, '好呀。过来。')
+                self.assertEqual(strip_tool_commands(text), '好呀。过来。')
+                self.assertEqual(split_text_for_tts(text, min_chars=1, max_chars=500), ['好呀。过来。'])
+
+        for untouched in ('普通标签 [PATCH_01]', '聊一下 [PAT] 用法', '笑脸 [:) 可以'):
+            with self.subTest(untouched=untouched):
+                for filter_type in (KnownCommandStreamFilter, WebCommandStreamFilter):
+                    stream_filter = filter_type()
+                    visible = ''.join(stream_filter.feed(char) for char in untouched)
+                    visible += (
+                        stream_filter.finish()[0]
+                        if filter_type is KnownCommandStreamFilter
+                        else stream_filter.flush()
+                    )
+                    self.assertEqual(visible, untouched)
+                self.assertEqual(strip_tool_commands(untouched), untouched)
+                self.assertEqual(split_text_for_tts(untouched, min_chars=1, max_chars=500), [untouched])
 
 
 if __name__ == '__main__':

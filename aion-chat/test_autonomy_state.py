@@ -324,6 +324,29 @@ class AutonomyStateTests(unittest.IsolatedAsyncioTestCase):
         unchanged = await autonomy_state.defer_actor_wake("connor", wake_at=4_800, db=self.db)
         self.assertEqual(5_000, unchanged["next_wake_at"])
 
+    async def test_desktop_handoff_persists_independently_per_actor(self):
+        for actor in autonomy_state.ACTOR_IDS:
+            actions = (await autonomy_state.get_actor_config(actor, db=self.db))["actions"]
+            self.assertIn("desktop_handoff", actions)
+            self.assertFalse(actions["desktop_handoff"])
+
+        await autonomy_state.update_actor_config(
+            "aion", actions={"desktop_handoff": True}, db=self.db
+        )
+        self.assertTrue(
+            (await autonomy_state.get_actor_config("aion", db=self.db))["actions"]["desktop_handoff"]
+        )
+        self.assertFalse(
+            (await autonomy_state.get_actor_config("connor", db=self.db))["actions"]["desktop_handoff"]
+        )
+
+        await autonomy_state.update_actor_config(
+            "aion", actions={"desktop_handoff": False}, db=self.db
+        )
+        self.assertFalse(
+            (await autonomy_state.get_actor_config("aion", db=self.db))["actions"]["desktop_handoff"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

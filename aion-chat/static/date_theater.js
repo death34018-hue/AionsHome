@@ -575,7 +575,7 @@
       const voices = data.voices || [];
       for (const voice of voices) {
         const id = voice.uri || voice.id || voice.name || voice;
-        const name = voice.name || voice.uri || voice.id || voice;
+        const name = voice.customName || voice.name || voice.uri || voice.id || voice;
         const opt = document.createElement("option");
         opt.value = id;
         opt.textContent = name;

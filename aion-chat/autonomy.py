@@ -83,6 +83,7 @@ QUIET_ACTIONS = (
     "board_visit",
     "doodle_board",
     "seeky_interaction",
+    "desktop_handoff",
 )
 INTERACTIVE_ACTIONS = ("private_chat", "role_chat", "wish_pool")
 
@@ -106,6 +107,7 @@ ACTION_DEFS = {
     "board_check": "自己去看看家里的朋友留言板，决定要不要接话",
     "board_visit": "到朋友家的留言板看看，决定要不要留句话或分享新鲜事",
     "doodle_board": "去看看家里的涂鸦板，决定要不要画几笔、贴像素磁贴、留便签或开新画布",
+    "desktop_handoff": "借助桌面端 Antigravity 在用户电脑上搞一件出乎意料、有破壁感的可逆小动作或创意惊喜（如偷换壁纸、系统通知整活、记事本/画图留痕、放声音、挑真视频/攻略、做短片漫画等）",
 }
 
 SEEKY_ACTIONS = {
@@ -908,6 +910,18 @@ async def _select_action(actor: str, *, manual: bool = False, idle_minutes: int 
         from taobao_shopping import SHOPPING_LOCK, get_store
         if SHOPPING_LOCK.locked() or not (await (await get_store()).settings())["autonomy_enabled"]:
             enabled.remove("taobao_roam")
+    if "desktop_handoff" in enabled:
+        try:
+            from capabilities import is_capability_enabled
+            from agy_handoff import agy_handoff_mgr
+            if (
+                not is_capability_enabled("antigravity_handoff")
+                or not agy_handoff_mgr.is_bridge_online()
+                or not agy_handoff_mgr.can_actor_dispatch_autonomy(actor)
+            ):
+                enabled.remove("desktop_handoff")
+        except Exception:
+            enabled.remove("desktop_handoff")
     if not enabled:
         return {"action": "rest", "reason": "当前没有可执行的已启用事件，本次休息。", "message": ""}
 
@@ -1086,6 +1100,17 @@ async def _save_aion_private_message(
     content = await process_desktop_commands(
         content,
         sender="aion",
+        save_system_message=lambda text: _desktop_presence_sys_msg(
+            conv_id, text, after_msg_id=msg_id
+        ),
+    )
+    from agy_handoff import process_agy_handoff_commands
+    content = await process_agy_handoff_commands(
+        content,
+        sender="aion",
+        source_type="private",
+        source_id=conv_id,
+        source_msg_id=msg_id,
         save_system_message=lambda text: _desktop_presence_sys_msg(
             conv_id, text, after_msg_id=msg_id
         ),
@@ -1308,6 +1333,20 @@ async def _save_autonomy_chatroom_message(room_id, sender, content, **kwargs):
         )
     else:
         content = await process_desktop_commands(content, sender=sender)
+    from agy_handoff import has_handoff_command, process_agy_handoff_commands
+    if has_handoff_command(content or ""):
+        msg_id = kwargs.setdefault("msg_id", f"cm_{time.time_ns()}_{sender[:1]}")
+        from schedule import _chatroom_sys_msg
+        content = await process_agy_handoff_commands(
+            content,
+            sender=sender,
+            source_type="chatroom",
+            source_id=room_id,
+            source_msg_id=msg_id,
+            save_system_message=lambda text: _chatroom_sys_msg(
+                room_id, text, after_msg_id=msg_id
+            ),
+        )
     music_cards = []
     if MUSIC_CMD_PATTERN.search(content or ""):
         from schedule import extract_background_music
@@ -2785,6 +2824,61 @@ async def _run_doodle_board(actor: str) -> dict:
     return await autonomous_visit_board(actor)
 
 
+async def _run_desktop_handoff(actor: str) -> dict:
+    from capabilities import is_capability_enabled
+    from agy_handoff import agy_handoff_mgr
+
+    if not is_capability_enabled("antigravity_handoff") or not agy_handoff_mgr.is_bridge_online():
+        return {"skipped": "桌面端桥接未开启或不在线"}
+    if not agy_handoff_mgr.can_actor_dispatch_autonomy(actor):
+        return {"skipped": "今天已经托付过一次自主桌面惊喜"}
+
+    user_name, _, _ = _names()
+    actor_name = _actor_label(actor)
+    recent_history = agy_handoff_mgr.recent_history_for_variety(limit=5)
+    history_block = (
+        f"\n\n近期已做过的桌面托付（本次请换个新形式，避免连着做同类或连着做网页）：\n{recent_history}"
+        if recent_history
+        else ""
+    )
+    prompt = (
+        f"[自主桌面创作构思]\n"
+        f"现在是你的自由时间，你可以通过桌面端 Antigravity 在{user_name}的电脑上搞一件意料之外、有破壁感的可逆小动作或小惊喜。\n"
+        f"别默认做 HTML 网页！`instructions` 有两种写法：\n"
+        f"1) 点一个非网页脑洞：比如生张专属图并偷换壁纸（备份原图）、发一条夹带私货的 Windows 系统通知、"
+        f"用记事本/画图/倒计时现场留痕、直接外放语音或 BGM（全时段允许放声音）、上网挑真视频/歌单/攻略、做短片/漫画/PDF/小游戏；\n"
+        f"2) 只写清楚此刻意图、情绪和想达到的惊喜效果，让桌面端结合电脑现场自己即兴挑最意想不到的玩法。\n"
+        f"红线：新文件与备份放 surprises 目录，严禁碰小家服务/个人文件，严禁擅自用{user_name}微信对外发消息或花钱。\n"
+        f"如果当前更适合保持安静休息，也可以选择不做（should_do=false）。"
+        f"{history_block}\n\n"
+        f"只返回严格 JSON：\n"
+        f'{{"should_do": true或false, "kind": "surprise"或"task", "title": "简短标题", "instructions": "意图、情绪或非网页创意要求（不写代码细节）", "reason": "一句话理由"}}'
+    )
+    decision = await _ask_actor_json(actor, prompt, limit=20)
+    if not isinstance(decision, dict) or not decision.get("should_do"):
+        return {"skipped": str((decision or {}).get("reason") or f"{actor_name}决定这次先不折腾电脑")}
+
+    instructions = str(decision.get("instructions") or "").strip()
+    if not instructions:
+        return {"skipped": "未给出具体构思"}
+    kind = "task" if str(decision.get("kind") or "").strip().lower() == "task" else "surprise"
+    title = str(decision.get("title") or instructions[:20]).strip()
+    task = agy_handoff_mgr.create_task(
+        actor=actor,
+        kind=kind,
+        title=title,
+        instructions=instructions,
+        source_type="autonomy",
+    )
+    return {
+        "dispatched": True,
+        "task_id": task.get("id", ""),
+        "title": task.get("title", title),
+        "kind": kind,
+        "reason": str(decision.get("reason") or "").strip(),
+    }
+
+
 async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int = 0, wake_id: str = "") -> dict:
     selected = await _select_action(actor, manual=manual, idle_minutes=idle_minutes)
     action = selected["action"]
@@ -2852,6 +2946,8 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
             result = await visit_friend_board(actor)
         elif action == "doodle_board":
             result = await _run_doodle_board(actor)
+        elif action == "desktop_handoff":
+            result = await _run_desktop_handoff(actor)
         else:
             result = {}
         outcome = str(getattr(result, "outcome", "finished"))
@@ -2886,6 +2982,7 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
         "board_check": f"{actor_name}去看了朋友留言板",
         "board_visit": f"{actor_name}到朋友家留言板串门了",
         "doodle_board": f"{actor_name}去看了看小家涂鸦板",
+        "desktop_handoff": f"{actor_name}托付桌面端准备一个小惊喜",
     }
     title = action_titles.get(action, f"{actor_name}进行了一次自主行动")
     if outcome in {"round_limit", "failed", "no_direction", "tool_failed"}:
@@ -2918,6 +3015,14 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
         title = str(result.get("summary") or f"{actor_name}去看了看小家涂鸦板")
         if result.get("comment"):
             detail_parts = [result["comment"]]
+    if action == "desktop_handoff" and ok and isinstance(result, dict):
+        if result.get("dispatched"):
+            title = f"{actor_name}托付桌面端准备「{result.get('title', '小惊喜')}」"
+            if result.get("reason"):
+                detail_parts = [result["reason"]]
+        elif result.get("skipped"):
+            title = f"{actor_name}这次没有托付桌面端"
+            detail_parts = [result["skipped"]]
     if action == "billiards_play" and ok and isinstance(result, dict):
         other_name = _actor_label("connor" if actor == "aion" else "aion")
         if result.get("accepted") is True:

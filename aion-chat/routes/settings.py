@@ -13,7 +13,7 @@ from typing import Annotated, Any, Dict, Optional, Literal
 
 import httpx
 
-from config import SETTINGS, save_settings, get_key, get_sentinel_config, load_worldbook, save_worldbook, load_chat_status, TTS_CACHE_DIR, TTS_CACHE_MAX_BYTES, THEATER_TTS_CACHE_DIR, normalize_custom_model_routes, normalize_model_transport_modes, normalize_sentinel_route, refresh_custom_models, iter_visible_models, resolve_model_transport_mode, model_supports_safe_live
+from config import SETTINGS, save_settings, get_key, get_sentinel_config, load_worldbook, save_worldbook, load_chat_status, TTS_CACHE_DIR, TTS_CACHE_MAX_BYTES, THEATER_TTS_CACHE_DIR, normalize_custom_model_routes, normalize_model_transport_modes, normalize_sentinel_route, refresh_custom_models, iter_visible_models, resolve_model_transport_mode, model_supports_safe_live, is_agy_strip_prompt_enabled
 from tts import cleanup_tts_cache_dir, _request_tts_audio, EDGE_VOICES, MINIMAX_TTS_MODELS, MINIMAX_VOICE_PREFIX
 from config import EXPRESSIVE_VOICE_DIR, validate_flowai_model
 from ws import manager
@@ -83,10 +83,12 @@ class SettingsUpdate(BaseModel):
     elevenlabs_connor_voice_id: Optional[str] = None
     gemini_key: Optional[str] = None
     siliconflow_key: Optional[str] = None
+    siliconflow_voice_aliases: Optional[Dict[str, str]] = None
     minimax_tts_key: Optional[str] = None
     minimax_tts_model: Optional[str] = None
     minimax_aion_voice_id: Optional[str] = None
     minimax_connor_voice_id: Optional[str] = None
+    minimax_extra_voices: Optional[list[Dict[str, Any]]] = None
     gemini_free_key: Optional[str] = None
     aipro_key: Optional[str] = None
     tavily_api_key: Optional[str] = None
@@ -112,6 +114,7 @@ class SettingsUpdate(BaseModel):
     luckin_default_shop_keyword: Optional[str] = None
     custom_model_routes: Optional[list[Dict[str, Any]]] = None
     model_transport_modes: Optional[Dict[str, str]] = None
+    agy_strip_prompt: Optional[bool] = None
 
 class HomeLayoutUpdate(BaseModel):
     version: Optional[int] = 3
@@ -217,6 +220,7 @@ async def get_settings():
         "gemini_key": SETTINGS.get("gemini_key", ""),
         **{field: SETTINGS.get(field, "openai" if field == "asr_provider" else "") for field in ASR_FIELDS},
         "siliconflow_key": SETTINGS.get("siliconflow_key", ""),
+        "siliconflow_voice_aliases": _normalize_siliconflow_voice_aliases(SETTINGS.get("siliconflow_voice_aliases")),
         "minimax_tts_key": SETTINGS.get("minimax_tts_key", ""),
         "elevenlabs_tts_key": SETTINGS.get("elevenlabs_tts_key", ""),
         "elevenlabs_tts_model": SETTINGS.get("elevenlabs_tts_model", "eleven_v4"),
@@ -225,6 +229,7 @@ async def get_settings():
         "minimax_tts_model": SETTINGS.get("minimax_tts_model", "speech-2.8-hd"),
         "minimax_aion_voice_id": SETTINGS.get("minimax_aion_voice_id", ""),
         "minimax_connor_voice_id": SETTINGS.get("minimax_connor_voice_id", ""),
+        "minimax_extra_voices": _normalize_minimax_extra_voices(SETTINGS.get("minimax_extra_voices"), strict=False),
         "minimax_aion_name": minimax_aion_name,
         "minimax_connor_name": minimax_connor_name,
         "gemini_free_key": SETTINGS.get("gemini_free_key", ""),
@@ -252,6 +257,7 @@ async def get_settings():
         "luckin_default_shop_keyword": SETTINGS.get("luckin_default_shop_keyword", ""),
         "custom_model_routes": normalize_custom_model_routes(SETTINGS.get("custom_model_routes")),
         "model_transport_modes": normalize_model_transport_modes(SETTINGS.get("model_transport_modes")),
+        "agy_strip_prompt": is_agy_strip_prompt_enabled(),
         "gemini_key_masked": mask(SETTINGS.get("gemini_key", "")),
         "siliconflow_key_masked": mask(SETTINGS.get("siliconflow_key", "")),
         "minimax_tts_key_masked": mask(SETTINGS.get("minimax_tts_key", "")),
@@ -394,19 +400,29 @@ async def update_settings(body: SettingsUpdate):
         SETTINGS['flowai_image_model'] = body.flowai_image_model
     if body.minimax_tts_model is not None and body.minimax_tts_model not in MINIMAX_TTS_MODELS:
         raise HTTPException(status_code=400, detail="MiniMax 语音模型无效")
-    minimax_voice_pattern = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{7,255}$")
     for field, label in (
         ("minimax_aion_voice_id", "第一个 MiniMax 音色 ID"),
         ("minimax_connor_voice_id", "第二个 MiniMax 音色 ID"),
     ):
         value = getattr(body, field)
-        if value is not None and value.strip() and not minimax_voice_pattern.fullmatch(value.strip()):
+        if value is not None and value.strip() and not MINIMAX_VOICE_ID_PATTERN.fullmatch(value.strip()):
             raise HTTPException(status_code=400, detail=f"{label}格式不正确")
+    pending_minimax_extra_voices: Optional[list[Dict[str, str]]] = None
+    if body.minimax_extra_voices is not None:
+        try:
+            pending_minimax_extra_voices = _normalize_minimax_extra_voices(body.minimax_extra_voices, strict=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     luckin_changed = False
     if body.gemini_key is not None:
         SETTINGS["gemini_key"] = body.gemini_key
     if body.siliconflow_key is not None:
         SETTINGS["siliconflow_key"] = body.siliconflow_key
+    if body.siliconflow_voice_aliases is not None:
+        SETTINGS["siliconflow_voice_aliases"] = _merge_siliconflow_voice_aliases(
+            SETTINGS.get("siliconflow_voice_aliases"),
+            body.siliconflow_voice_aliases,
+        )
     if body.minimax_tts_key is not None:
         SETTINGS["minimax_tts_key"] = body.minimax_tts_key.strip()
     if body.minimax_tts_model is not None:
@@ -415,6 +431,8 @@ async def update_settings(body: SettingsUpdate):
         SETTINGS["minimax_aion_voice_id"] = body.minimax_aion_voice_id.strip()
     if body.minimax_connor_voice_id is not None:
         SETTINGS["minimax_connor_voice_id"] = body.minimax_connor_voice_id.strip()
+    if pending_minimax_extra_voices is not None:
+        SETTINGS["minimax_extra_voices"] = pending_minimax_extra_voices
     if body.gemini_free_key is not None:
         SETTINGS["gemini_free_key"] = body.gemini_free_key
     if body.aipro_key is not None:
@@ -452,6 +470,8 @@ async def update_settings(body: SettingsUpdate):
         refresh_custom_models()
     if body.model_transport_modes is not None:
         SETTINGS["model_transport_modes"] = normalize_model_transport_modes(body.model_transport_modes)
+    if body.agy_strip_prompt is not None:
+        SETTINGS["agy_strip_prompt"] = bool(body.agy_strip_prompt)
     if body.netease_music_u is not None:
         old_mu = SETTINGS.get("netease_music_u", "")
         SETTINGS["netease_music_u"] = body.netease_music_u
@@ -800,6 +820,130 @@ async def theater_tts_audio(msg_id: str):
         return Response(status_code=404)
     return FileResponse(cache_path, media_type="audio/mpeg", filename=f"{safe_id}.mp3")
 
+MINIMAX_VOICE_ID_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{7,255}$")
+
+
+def _normalize_minimax_extra_voices(raw: Any, *, strict: bool = False) -> list[dict[str, str]]:
+    if not isinstance(raw, list):
+        if strict:
+            raise ValueError("MiniMax 扩展音色列表格式不正确")
+        return []
+    normalized: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            if strict:
+                raise ValueError("MiniMax 扩展音色项格式不正确")
+            continue
+        name = str(item.get("name") or "").strip()[:80]
+        voice_id = str(item.get("voice_id") or "").strip()
+        if not name and not voice_id:
+            continue
+        if not voice_id:
+            if strict:
+                raise ValueError("请填写新增 MiniMax 音色的 voice_id，或删除空白行")
+            continue
+        if not MINIMAX_VOICE_ID_PATTERN.fullmatch(voice_id):
+            if strict:
+                raise ValueError(f"新增 MiniMax 音色「{name or voice_id}」的 voice_id 格式不正确")
+            continue
+        if voice_id in seen_ids:
+            continue
+        seen_ids.add(voice_id)
+        normalized.append({"name": name, "voice_id": voice_id})
+        if len(normalized) >= 50:
+            break
+    return normalized
+
+
+def _normalize_siliconflow_voice_aliases(raw: Any) -> Dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    normalized: Dict[str, str] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            continue
+        uri = key.strip()
+        alias = value.strip()[:80]
+        if not uri or len(uri) > 512 or not alias:
+            continue
+        normalized[uri] = alias
+        if len(normalized) >= 200:
+            break
+    return normalized
+
+
+def _merge_siliconflow_voice_aliases(existing: Any, updates: Any) -> Dict[str, str]:
+    merged = _normalize_siliconflow_voice_aliases(existing)
+    if not isinstance(updates, dict):
+        return merged
+    for key, value in updates.items():
+        if not isinstance(key, str):
+            continue
+        uri = key.strip()
+        if not uri or len(uri) > 512:
+            continue
+        alias = str(value or "").strip()[:80] if value is not None else ""
+        if alias:
+            if uri in merged or len(merged) < 200:
+                merged[uri] = alias
+        else:
+            merged.pop(uri, None)
+    return merged
+
+
+def _siliconflow_voice_id(voice: Any) -> str:
+    if not isinstance(voice, dict):
+        return ""
+    return str(voice.get("uri") or voice.get("customized_model_id") or voice.get("name") or "").strip()
+
+
+def _decorate_siliconflow_voices(voices: list, aliases: Dict[str, str]) -> list[dict]:
+    decorated: list[dict] = []
+    for item in voices:
+        if not isinstance(item, dict):
+            continue
+        vid = _siliconflow_voice_id(item)
+        original_name = str(item.get("customName") or item.get("name") or vid).strip()
+        alias = aliases.get(vid, "") if vid else ""
+        decorated.append({
+            **item,
+            "id": vid,
+            "provider": "siliconflow",
+            "originalName": original_name,
+            "alias": alias,
+            "customName": alias or original_name,
+        })
+    return decorated
+
+
+async def _fetch_siliconflow_voices() -> tuple[list[dict], str]:
+    key = get_key("siliconflow")
+    if not key:
+        return [], ""
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.get(
+                "https://api.siliconflow.cn/v1/audio/voice/list",
+                headers={"Authorization": f"Bearer {key}"},
+            )
+        if resp.status_code != 200:
+            return [], "硅基流动音色暂时不可用。"
+        data = resp.json()
+        raw_voices = data.get("result") or data.get("voices") or data.get("data") or []
+        if not isinstance(raw_voices, list):
+            raw_voices = []
+        aliases = _normalize_siliconflow_voice_aliases(SETTINGS.get("siliconflow_voice_aliases"))
+        return _decorate_siliconflow_voices(raw_voices, aliases), ""
+    except Exception:
+        return [], "硅基流动音色暂时不可用。"
+
+
+class SiliconFlowVoiceAliasesUpdate(BaseModel):
+    aliases: Dict[str, str] = Field(default_factory=dict)
+    replace: bool = False
+
+
 @router.get("/api/tts/voices")
 async def tts_voice_list():
     eleven_voices = []
@@ -825,32 +969,67 @@ async def tts_voice_list():
             _user_name, aion_name, connor_name = get_chatroom_names()
         except Exception:
             aion_name, connor_name = "AI", "第二AI"
+        seen_minimax_ids: set[str] = set()
         for voice_id, name in (
             (str(SETTINGS.get("minimax_aion_voice_id") or "").strip(), aion_name),
             (str(SETTINGS.get("minimax_connor_voice_id") or "").strip(), connor_name),
         ):
-            if voice_id:
+            if voice_id and voice_id not in seen_minimax_ids:
+                seen_minimax_ids.add(voice_id)
                 minimax_voices.append({
                     "uri": f"{MINIMAX_VOICE_PREFIX}{voice_id}",
                     "customName": f"{name} · 克隆音色",
                     "provider": "minimax",
                 })
-    key = get_key("siliconflow")
-    if not key:
-        return {"voices": minimax_voices + eleven_voices + edge_voices, "error": eleven_error}
-    try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            resp = await client.get(
-                "https://api.siliconflow.cn/v1/audio/voice/list",
-                headers={"Authorization": f"Bearer {key}"}
-            )
-        if resp.status_code != 200:
-            return {"voices": minimax_voices + eleven_voices + edge_voices, "error": "硅基流动音色暂时不可用。" + eleven_error}
-        data = resp.json()
-        voices = data.get("result") or data.get("voices") or data.get("data") or []
-        return {"voices": [{**v, "provider": "siliconflow"} for v in voices] + minimax_voices + eleven_voices + edge_voices, "error": eleven_error}
-    except Exception as e:
-        return {"voices": minimax_voices + eleven_voices + edge_voices, "error": "硅基流动音色暂时不可用。" + eleven_error}
+        for item in _normalize_minimax_extra_voices(SETTINGS.get("minimax_extra_voices"), strict=False):
+            voice_id = item["voice_id"]
+            if voice_id in seen_minimax_ids:
+                continue
+            seen_minimax_ids.add(voice_id)
+            minimax_voices.append({
+                "uri": f"{MINIMAX_VOICE_PREFIX}{voice_id}",
+                "customName": item["name"] or voice_id,
+                "provider": "minimax",
+            })
+    sf_voices, sf_error = await _fetch_siliconflow_voices()
+    combined_error = f"{sf_error}{eleven_error}"
+    return {
+        "voices": sf_voices + minimax_voices + eleven_voices + edge_voices,
+        "error": combined_error,
+    }
+
+
+@router.get("/api/tts/siliconflow-voices")
+async def siliconflow_voice_catalog():
+    aliases = _normalize_siliconflow_voice_aliases(SETTINGS.get("siliconflow_voice_aliases"))
+    if not get_key("siliconflow"):
+        return {
+            "voices": [],
+            "aliases": aliases,
+            "has_key": False,
+            "error": "请先在下方「API 与基础账号」中配置硅基流动 API Key 并保存",
+        }
+    voices, error = await _fetch_siliconflow_voices()
+    return {
+        "voices": voices,
+        "aliases": aliases,
+        "has_key": True,
+        "error": error,
+    }
+
+
+@router.put("/api/tts/siliconflow-voices/aliases")
+async def update_siliconflow_voice_aliases(body: SiliconFlowVoiceAliasesUpdate):
+    if body.replace:
+        updated_aliases = _normalize_siliconflow_voice_aliases(body.aliases)
+    else:
+        updated_aliases = _merge_siliconflow_voice_aliases(
+            SETTINGS.get("siliconflow_voice_aliases"),
+            body.aliases,
+        )
+    SETTINGS["siliconflow_voice_aliases"] = updated_aliases
+    save_settings(SETTINGS)
+    return {"ok": True, "aliases": updated_aliases}
 
 
 @router.get("/api/tts/elevenlabs-voices")

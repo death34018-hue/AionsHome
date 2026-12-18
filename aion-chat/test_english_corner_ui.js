@@ -819,6 +819,81 @@ test('playback controller pauses old audio and ignores its late end event', () =
   assert.equal(controller.getSnapshot(), null);
 });
 
+test('tokenizeEnglishText preserves contractions, hyphens, and punctuation', () => {
+  const tokens = ui.tokenizeEnglishText("I'm well-known, don't you think?");
+  const words = tokens.filter((t) => t.isWord).map((t) => t.term);
+  assert.deepEqual(words, ["I'm", 'well-known', "don't", 'you', 'think']);
+  assert.equal(tokens.map((t) => t.text).join(''), "I'm well-known, don't you think?");
+});
+
+test('normalizeGenerationVoicePayload omits empty role overrides', () => {
+  assert.deepEqual(
+    ui.normalizeGenerationVoicePayload('edge:en-US-AvaMultilingualNeural', {
+      aion: '',
+      connor: 'edge:en-GB-RyanNeural',
+      user: '  ',
+    }),
+    {
+      tts_voice: 'edge:en-US-AvaMultilingualNeural',
+      role_voices: { connor: 'edge:en-GB-RyanNeural' },
+    },
+  );
+  assert.deepEqual(
+    ui.normalizeGenerationVoicePayload('edge:en-US-AvaMultilingualNeural', {}),
+    { tts_voice: 'edge:en-US-AvaMultilingualNeural' },
+  );
+});
+
+test('filterVocabEntries filters by due status, mastery, and search query', () => {
+  const items = [
+    { id: 1, term: 'call it a day', meaning: '收工', example_en: "Let's call it a day.", mastery: 'new', next_review_at: 100 },
+    { id: 2, term: 'drain', meaning: '耗尽', example_en: 'I feel drained.', mastery: 'learning', next_review_at: 500 },
+    { id: 3, term: 'spot on', meaning: '太准了', example_en: 'That guess was spot on.', mastery: 'mastered', next_review_at: 100 },
+  ];
+  assert.deepEqual(ui.filterVocabEntries(items, 'due', '', 200).map((x) => x.id), [1, 3]);
+  assert.deepEqual(ui.filterVocabEntries(items, 'learning', '', 200).map((x) => x.id), [2]);
+  assert.deepEqual(ui.filterVocabEntries(items, 'all', '收工', 200).map((x) => x.id), [1]);
+});
+
+test('buildVocabClozePrompt blanks out target expression in example sentence', () => {
+  assert.equal(
+    ui.buildVocabClozePrompt({
+      term: 'call it a day',
+      example_en: "I'm tired, let's Call It A Day.",
+    }),
+    "I'm tired, let's ____.",
+  );
+  assert.equal(
+    ui.buildVocabClozePrompt({ term: 'missing', example_en: 'Nothing matches.' }),
+    '',
+  );
+});
+
+test('roleplaySessionProgress tracks rounds, completion, and latest hints', () => {
+  const active = ui.roleplaySessionProgress({
+    status: 'active',
+    current_round: 1,
+    max_rounds: 4,
+    turns: [
+      { speaker: 'aion', hints: ['First hint'] },
+      { speaker: 'user', hints: [] },
+      { speaker: 'aion', hints: ['Second hint A', 'Second hint B'] },
+    ],
+  });
+  assert.equal(active.canReply, true);
+  assert.equal(active.isCompleted, false);
+  assert.deepEqual(active.latestHints, ['Second hint A', 'Second hint B']);
+
+  const done = ui.roleplaySessionProgress({
+    status: 'active',
+    current_round: 4,
+    max_rounds: 4,
+    turns: [],
+  });
+  assert.equal(done.isCompleted, true);
+  assert.equal(done.canReply, false);
+});
+
 if (failures) {
   throw new Error(`EnglishCornerUI: ${failures} test(s) failed`);
 }

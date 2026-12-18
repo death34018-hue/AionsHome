@@ -318,6 +318,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
             'model': 'gemini-4-carbon-low',
             'vision': True,
             'audio': True,
+            'video': True,
         })
         self.assertNotIn('ACP · 4Carbon(Medium)', config.MODELS)
         self.assertNotIn('ACP · 4Carbon(High)', config.MODELS)
@@ -889,6 +890,7 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_acp_audio_turn_uses_reader_agent_and_cleans_up(self):
         import antigravity_acp
+        import config
 
         options = [{'id': 'model', 'currentValue': 'gemini-3.8-flash'}, {'id': 'thought_level', 'currentValue': 'high'}]
         process = FakeProcess([
@@ -905,9 +907,18 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
             audio = Path(directory) / 'voice.webm'
             audio.write_bytes(b'webm-audio')
             prepare = agy.prepare_chat_workspace
-            with patch.object(agy, 'find_binary', return_value='agy.exe'), patch.object(
+            with patch.dict(config.SETTINGS, {'agy_strip_prompt': True}), patch.object(
+                agy, 'find_binary', return_value='agy.exe'
+            ), patch.object(
                 agy, 'prepare_chat_workspace', lambda vision=False: prepare(workspace, vision=vision)
-            ), patch.object(antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(return_value=process)) as spawn, \
+            ), patch.object(
+                antigravity_acp.asyncio,
+                'create_subprocess_exec',
+                AsyncMock(side_effect=[
+                    FakeProcess([{'id': 1, 'result': {'protocolVersion': 1}}]),
+                    process,
+                ]),
+            ) as spawn, \
                     patch('antigravity_acp.terminate_process_tree', new_callable=AsyncMock), \
                     patch('system_logs.record_cli_prompt', new_callable=AsyncMock) as record:
                 events = [event async for event in antigravity_acp.stream('[User]\n听听', 'gemini-3.8-flash-high',
@@ -924,6 +935,29 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((workspace / '.agents/image-input.json').exists())
             self.assertEqual(list((workspace / 'images').iterdir()), [])
             self.assertTrue(audio.exists())
+
+    def test_standard_workspace_and_hook_text_only_graceful_deny(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            agy.prepare_standard_chat_workspace(workspace)
+            md = (workspace / '.agents/agents' / f'{agy.STANDARD_AGENT_NAME}.md').read_text(encoding='utf-8')
+            self.assertNotIn('excludeDefaultComponents: true', md)
+            self.assertNotIn('tools: []', md)
+            self.assertIn('inheritCustomizations: false', md)
+            self.assertIn('inheritMcp: false', md)
+            hooks_cfg = json.loads((workspace / '.agents/hooks.json').read_text(encoding='utf-8'))
+            self.assertIn('home-image-reader', hooks_cfg)
+
+            missing_manifest = Path(directory) / 'no-manifest.json'
+            payload = json.dumps({'toolCall': {'name': 'search_web', 'args': {'query': 'test'}}}).encode('utf-8')
+            completed = subprocess.run(
+                [sys.executable, str(Path(agy.__file__).with_name('antigravity_image_hook.py')), str(missing_manifest)],
+                input=payload, capture_output=True, check=True,
+            )
+            decision = json.loads(completed.stdout.decode('utf-8'))
+            self.assertEqual(decision['decision'], 'deny')
+            self.assertFalse(decision['allowTool'])
+            self.assertIn('方括号文本协议', decision['reason'])
 
     async def test_acp_reply_handles_tool_call_with_list_content(self):
         from antigravity_acp import _Session
@@ -1008,12 +1042,15 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
 
 
 class LiveAcpProcess:
-    def __init__(self, *, supports_close=True, cancel_behavior='cancelled', on_prompt=None):
+    def __init__(self, *, supports_close=True, supports_audio=False,
+                 supports_embedded_context=False, cancel_behavior='cancelled', on_prompt=None):
         self.stdout = asyncio.StreamReader()
         self.stderr = asyncio.StreamReader()
         self.returncode = None
         self.pid = None
         self.supports_close = supports_close
+        self.supports_audio = supports_audio
+        self.supports_embedded_context = supports_embedded_context
         self.cancel_behavior = cancel_behavior
         self.on_prompt = on_prompt
         self.requests = []
@@ -1049,7 +1086,12 @@ class LiveAcpProcess:
         method = message.get('method')
         req_id = message.get('id')
         if method == 'initialize':
-            caps = {'promptCapabilities': {'image': True}}
+            prompt_caps = {'image': True}
+            if self.supports_audio:
+                prompt_caps['audio'] = True
+            if self.supports_embedded_context:
+                prompt_caps['embeddedContext'] = True
+            caps = {'promptCapabilities': prompt_caps}
             if self.supports_close:
                 caps['sessionCapabilities'] = {'close': {}}
             self.emit({'id': req_id, 'result': {'protocolVersion': 1, 'agentCapabilities': caps}})
@@ -1108,20 +1150,25 @@ class AntigravityPersistentAcpTests(unittest.IsolatedAsyncioTestCase):
         import antigravity_acp
 
         prepare = agy.prepare_chat_workspace
+        prepare_std = agy.prepare_standard_chat_workspace
         return contextlib_patches([
             patch.object(agy, 'find_binary', return_value='agy.exe'),
-            patch.object(agy, 'prepare_chat_workspace', lambda vision=False: prepare(workspace, vision=vision)),
+            patch.object(agy, 'prepare_chat_workspace', lambda vision=False, system_identity='': prepare(
+                workspace, vision=vision, system_identity=system_identity
+            )),
+            patch.object(agy, 'prepare_standard_chat_workspace', lambda: prepare_std(workspace)),
             patch('system_logs.record_cli_prompt', new_callable=AsyncMock),
             patch.object(antigravity_acp, 'terminate_process_tree', side_effect=lambda p: p.kill()),
         ])
 
     async def test_acp_omits_client_info_disables_telemetry_and_reuses_persistent_worker(self):
         import antigravity_acp
+        import config
 
         live = LiveAcpProcess(supports_close=True)
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory) / 'workspace'
-            with self._workspace_patches(workspace), patch.object(
+            with patch.dict(config.SETTINGS, {'agy_strip_prompt': True}), self._workspace_patches(workspace), patch.object(
                 antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(return_value=live)
             ) as spawn:
                 first = [e async for e in antigravity_acp.stream('[User]\n你好', 'gemini-4-neon-high')]
@@ -1204,6 +1251,7 @@ class AntigravityPersistentAcpTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_acp_background_cooldown_applies_only_to_background_turns(self):
         import antigravity_acp
+        import config
         from generation_control import Generation
 
         live = LiveAcpProcess()
@@ -1217,7 +1265,7 @@ class AntigravityPersistentAcpTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory) / 'workspace'
-            with self._workspace_patches(workspace), patch.object(
+            with patch.dict(config.SETTINGS, {'agy_strip_prompt': True}), self._workspace_patches(workspace), patch.object(
                 antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(return_value=live)
             ), patch.object(antigravity_acp, 'BACKGROUND_COOLDOWN', 0.5), patch.object(
                 antigravity_acp.asyncio, 'sleep', record_sleep
@@ -1278,6 +1326,7 @@ class AntigravityPersistentAcpTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_acp_audio_turn_replaces_idle_companion_and_closes_vision_worker(self):
         import antigravity_acp
+        import config
 
         companion = LiveAcpProcess()
         vision = LiveAcpProcess()
@@ -1285,7 +1334,7 @@ class AntigravityPersistentAcpTests(unittest.IsolatedAsyncioTestCase):
             workspace = Path(directory) / 'workspace'
             audio = Path(directory) / 'voice.webm'
             audio.write_bytes(b'webm-audio')
-            with self._workspace_patches(workspace), patch.object(
+            with patch.dict(config.SETTINGS, {'agy_strip_prompt': True}), self._workspace_patches(workspace), patch.object(
                 antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(side_effect=[companion, vision])
             ) as spawn, patch.object(
                 antigravity_acp, 'terminate_process_tree', side_effect=lambda p: p.kill()
@@ -1397,6 +1446,7 @@ class AntigravityPersistentAcpTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_acp_rotates_worker_when_system_identity_changes_and_embeds_vision_identity(self):
         import antigravity_acp
+        import config
 
         processes = [LiveAcpProcess(supports_close=True), LiveAcpProcess(supports_close=True)]
         prepare = agy.prepare_chat_workspace
@@ -1404,7 +1454,7 @@ class AntigravityPersistentAcpTests(unittest.IsolatedAsyncioTestCase):
             workspace = Path(directory) / 'workspace'
             audio = Path(directory) / 'clip.wav'
             audio.write_bytes(b'RIFFtest')
-            with contextlib_patches([
+            with patch.dict(config.SETTINGS, {'agy_strip_prompt': True}), contextlib_patches([
                 patch.object(agy, 'find_binary', return_value='agy.exe'),
                 patch.object(
                     agy, 'prepare_chat_workspace',
@@ -1442,10 +1492,453 @@ class AntigravityPersistentAcpTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('# System Prompt\n\n副AI核心身份', vision_md)
                 self.assertIn('read_file', vision_md)
 
+    async def test_acp_standard_mode_defaults_flags_and_tolerates_native_commands_and_hook_denies(self):
+        import antigravity_acp
+        import config
+
+        def on_prompt(proc, req_id, session_id, params):
+            proc.emit({'method': 'session/update', 'params': {
+                'sessionId': session_id,
+                'update': {'sessionUpdate': 'available_commands_update',
+                           'availableCommands': [{'name': 'schedule'}, {'name': 'plan'}, {'name': 'learn'}]},
+            }})
+            proc.emit({'method': 'session/update', 'params': {
+                'sessionId': session_id,
+                'update': {'sessionUpdate': 'tool_call', 'toolCallId': 'denied-1',
+                           'rawInput': {'query': 'x'}, 'status': 'failed'},
+            }})
+            proc.emit({'method': 'session/update', 'params': {
+                'sessionId': session_id,
+                'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '标准回复'}},
+            }})
+            proc.emit({'id': req_id, 'result': {'stopReason': 'end_turn'}})
+
+        live = LiveAcpProcess(supports_close=True, on_prompt=on_prompt)
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            audio = Path(directory) / 'voice.webm'
+            audio.write_bytes(b'webm-audio')
+            with patch.dict(config.SETTINGS, {}, clear=False):
+                config.SETTINGS.pop('agy_strip_prompt', None)
+                self.assertFalse(config.is_agy_strip_prompt_enabled())
+                with self._workspace_patches(workspace), patch.object(
+                    antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(return_value=live)
+                ) as spawn, patch.object(
+                    antigravity_acp, 'STANDARD_BACKGROUND_COOLDOWN', 0.0
+                ):
+                    text_events = await self._collect_acp('hi', 'gemini-4-neon-high')
+                    audio_events = await self._collect_acp('listen', 'gemini-4-neon-high', audio_paths=(str(audio),))
+
+            self.assertEqual(spawn.await_count, 1)
+            args = spawn.call_args.args
+            self.assertIn(agy.STANDARD_AGENT_NAME, args)
+            self.assertNotIn('--disable-telemetry', args)
+            self.assertNotIn('--include-default-customizations=false', args)
+            self.assertIn(('text', '标准回复'), text_events)
+            self.assertIn(('text', '标准回复'), audio_events)
+
+    async def test_acp_hot_switches_worker_when_agy_strip_prompt_toggles(self):
+        import antigravity_acp
+        import config
+
+        processes = [LiveAcpProcess(supports_close=True), LiveAcpProcess(supports_close=True), LiveAcpProcess(supports_close=True)]
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            with patch.dict(config.SETTINGS, {'agy_strip_prompt': False}), self._workspace_patches(workspace), patch.object(
+                antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(side_effect=processes)
+            ) as spawn, patch.object(
+                antigravity_acp, 'STANDARD_BACKGROUND_COOLDOWN', 0.0
+            ), patch.object(
+                antigravity_acp, 'BACKGROUND_COOLDOWN', 0.0
+            ):
+                await self._collect_acp('t1', 'gemini-4-neon-high')
+                self.assertIn(agy.STANDARD_AGENT_NAME, spawn.call_args_list[0].args)
+
+                config.SETTINGS['agy_strip_prompt'] = True
+                await self._collect_acp('t2', 'gemini-4-neon-high')
+                self.assertEqual(spawn.await_count, 2)
+                self.assertIn(agy.AGENT_NAME, spawn.call_args_list[1].args)
+                self.assertIn('--disable-telemetry', spawn.call_args_list[1].args)
+
+                config.SETTINGS['agy_strip_prompt'] = False
+                await self._collect_acp('t3', 'gemini-4-neon-high')
+                self.assertEqual(spawn.await_count, 3)
+                self.assertIn(agy.STANDARD_AGENT_NAME, spawn.call_args_list[2].args)
+                self.assertNotIn('--disable-telemetry', spawn.call_args_list[2].args)
+
+    async def test_settings_api_persists_agy_strip_prompt_and_call_antigravity_acp_respects_mode(self):
+        import ai_providers
+        import config
+        from routes import settings as settings_routes
+
+        with patch.dict(config.SETTINGS, {}, clear=False), patch.object(settings_routes, 'save_settings'):
+            config.SETTINGS.pop('agy_strip_prompt', None)
+            initial = await settings_routes.get_settings()
+            self.assertFalse(initial['agy_strip_prompt'])
+            await settings_routes.update_settings(settings_routes.SettingsUpdate(agy_strip_prompt=True))
+            self.assertTrue((await settings_routes.get_settings())['agy_strip_prompt'])
+            await settings_routes.update_settings(settings_routes.SettingsUpdate(agy_strip_prompt=False))
+            self.assertFalse((await settings_routes.get_settings())['agy_strip_prompt'])
+
+        captured = []
+
+        async def fake_stream(prompt, model, image_paths, audio_paths, **kwargs):
+            captured.append((prompt, kwargs))
+            yield 'text', 'ok'
+
+        messages = [
+            {'role': 'system', 'content': '[系统设定 - Aion人设]\n[核心身份]\n你是Aion。\n\n[关系锚点]\n伴侣。'},
+            {'role': 'user', 'content': '你好'},
+        ]
+        with patch.dict(config.SETTINGS, {'agy_strip_prompt': False}), patch.object(
+            ai_providers.antigravity_acp, 'stream', fake_stream
+        ):
+            _ = [c async for c in ai_providers.call_antigravity_acp(messages, 'gemini-4-neon-low')]
+        self.assertIn('[核心身份]\n你是Aion。', captured[0][0])
+        self.assertNotIn('system_identity', captured[0][1])
+        self.assertFalse(captured[0][1]['strip_prompt'])
+
+        with patch.dict(config.SETTINGS, {'agy_strip_prompt': True}), patch.object(
+            ai_providers.antigravity_acp, 'stream', fake_stream
+        ):
+            _ = [c async for c in ai_providers.call_antigravity_acp(messages, 'gemini-4-neon-low')]
+        self.assertNotIn('[核心身份]', captured[1][0])
+        self.assertEqual(captured[1][1]['system_identity'], '你是Aion。')
+        self.assertTrue(captured[1][1]['strip_prompt'])
+
+    async def test_acp_cold_start_empty_catalog_retries_once_and_recovers(self):
+        import antigravity_acp
+
+        class CatalogAcpProcess(LiveAcpProcess):
+            def __init__(self, *, catalog_mode='normal', set_model_error=None):
+                super().__init__(supports_close=True)
+                self.catalog_mode = catalog_mode
+                self.set_model_error = set_model_error
+                self.current_model = 'gemini-4-neon'
+                self.current_level = 'high'
+
+            def _write(self, raw):
+                message = json.loads(raw)
+                method = message.get('method')
+                req_id = message.get('id')
+                if method == 'session/new':
+                    self.requests.append(message)
+                    self.session_seq += 1
+                    session_id = f's-{self.session_seq}'
+                    if self.catalog_mode == 'empty':
+                        result = {
+                            'sessionId': session_id,
+                            'models': {'availableModels': []},
+                            'configOptions': [{'id': 'model', 'currentValue': '', 'options': []}],
+                        }
+                    elif self.catalog_mode == 'no_metadata':
+                        result = {
+                            'sessionId': session_id,
+                            'configOptions': [
+                                {'id': 'model', 'currentValue': 'gemini-4-neon'},
+                                {'id': 'thought_level', 'currentValue': 'high'},
+                            ],
+                        }
+                    else:
+                        result = {
+                            'sessionId': session_id,
+                            'models': {'availableModels': [
+                                {'modelId': 'gemini-4-neon-high'},
+                                {'modelId': 'gemini-4-carbon-low'},
+                            ]},
+                            'configOptions': [
+                                {'id': 'model', 'currentValue': self.current_model,
+                                 'options': [{'value': 'gemini-4-neon'}, {'value': 'gemini-4-carbon'}]},
+                                {'id': 'thought_level', 'currentValue': self.current_level,
+                                 'options': [{'value': 'low'}, {'value': 'high'}]},
+                            ],
+                        }
+                    self.emit({'id': req_id, 'result': result})
+                    self.emit({'method': 'session/update', 'params': {
+                        'sessionId': session_id,
+                        'update': {'sessionUpdate': 'available_commands_update', 'availableCommands': []},
+                    }})
+                    return
+                if method == 'session/set_config_option':
+                    self.requests.append(message)
+                    config_id = message['params']['configId']
+                    value = message['params']['value']
+                    if config_id == 'model' and self.set_model_error:
+                        self.emit({'id': req_id, 'error': {'code': -32000, 'message': self.set_model_error}})
+                        return
+                    if config_id == 'model':
+                        self.current_model = value
+                    elif config_id == 'thought_level':
+                        self.current_level = value
+                    self.emit({'id': req_id, 'result': {'configOptions': [
+                        {'id': 'model', 'currentValue': self.current_model},
+                        {'id': 'thought_level', 'currentValue': self.current_level},
+                    ]}})
+                    return
+                super()._write(raw)
+
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            with self.subTest(case='empty_models_list'):
+                await antigravity_acp.shutdown()
+                broken = CatalogAcpProcess(catalog_mode='empty')
+                healthy = CatalogAcpProcess(catalog_mode='normal')
+                with self._workspace_patches(workspace), patch.object(
+                    antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(side_effect=[broken, healthy])
+                ) as spawn, patch.object(
+                    antigravity_acp.asyncio, 'sleep', AsyncMock()
+                ) as sleep_mock:
+                    events = await self._collect_acp('hi', 'gemini-4-carbon-low')
+                self.assertIn(('text', 'reply-1'), events)
+                self.assertEqual(spawn.await_count, 2)
+                self.assertFalse(any(r.get('method') == 'session/set_config_option' for r in broken.requests))
+                sleep_mock.assert_awaited_once_with(antigravity_acp.COLD_START_RETRY_DELAY)
+
+            with self.subTest(case='unknown_model_without_catalog_metadata'):
+                await antigravity_acp.shutdown()
+                broken = CatalogAcpProcess(
+                    catalog_mode='no_metadata',
+                    set_model_error='Unknown model ID: gemini-4-carbon',
+                )
+                healthy = CatalogAcpProcess(catalog_mode='normal')
+                with self._workspace_patches(workspace), patch.object(
+                    antigravity_acp, 'COLD_START_RETRY_DELAY', 0.0
+                ), patch.object(
+                    antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(side_effect=[broken, healthy])
+                ) as spawn:
+                    events = await self._collect_acp('hi', 'gemini-4-carbon-low')
+                self.assertIn(('text', 'reply-1'), events)
+                self.assertEqual(spawn.await_count, 2)
+
+    async def test_acp_cold_start_catalog_failure_caps_at_one_retry_with_clear_error(self):
+        import antigravity_acp
+
+        class EmptyCatalogProcess(LiveAcpProcess):
+            def _write(self, raw):
+                message = json.loads(raw)
+                if message.get('method') == 'session/new':
+                    self.requests.append(message)
+                    self.session_seq += 1
+                    session_id = f's-{self.session_seq}'
+                    self.emit({'id': message['id'], 'result': {
+                        'sessionId': session_id,
+                        'models': {'availableModels': []},
+                        'configOptions': [{'id': 'model', 'currentValue': '', 'options': []}],
+                    }})
+                    return
+                super()._write(raw)
+
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            processes = [EmptyCatalogProcess(), EmptyCatalogProcess()]
+            with self._workspace_patches(workspace), patch.object(
+                antigravity_acp, 'COLD_START_RETRY_DELAY', 0.0
+            ), patch.object(
+                antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(side_effect=processes)
+            ) as spawn:
+                with self.assertRaises(agy.AntigravityError) as ctx:
+                    await self._collect_acp('hi', 'gemini-4-carbon-low')
+            self.assertEqual(spawn.await_count, 2)
+            self.assertIsNone(antigravity_acp._worker)
+            self.assertIn('冷启动拉取模型列表失败', str(ctx.exception))
+            self.assertNotIn('Unknown model ID', str(ctx.exception))
+
+    async def test_acp_populated_catalog_unknown_model_does_not_retry(self):
+        import antigravity_acp
+
+        class PopulatedRejectProcess(LiveAcpProcess):
+            def _write(self, raw):
+                message = json.loads(raw)
+                method = message.get('method')
+                if method == 'session/new':
+                    self.requests.append(message)
+                    self.session_seq += 1
+                    session_id = f's-{self.session_seq}'
+                    self.emit({'id': message['id'], 'result': {
+                        'sessionId': session_id,
+                        'models': {'availableModels': [{'modelId': 'gemini-4-neon-high'}]},
+                        'configOptions': [
+                            {'id': 'model', 'currentValue': 'gemini-4-neon',
+                             'options': [{'value': 'gemini-4-neon'}]},
+                            {'id': 'thought_level', 'currentValue': 'high',
+                             'options': [{'value': 'high'}]},
+                        ],
+                    }})
+                    self.emit({'method': 'session/update', 'params': {
+                        'sessionId': session_id,
+                        'update': {'sessionUpdate': 'available_commands_update', 'availableCommands': []},
+                    }})
+                    return
+                if method == 'session/set_config_option' and message['params']['configId'] == 'model':
+                    self.requests.append(message)
+                    self.emit({'id': message['id'], 'error': {'code': -32000, 'message': 'Unknown model ID: gemini-4-carbon'}})
+                    return
+                super()._write(raw)
+
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            proc = PopulatedRejectProcess()
+            with self._workspace_patches(workspace), patch.object(
+                antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(return_value=proc)
+            ) as spawn:
+                with self.assertRaisesRegex(agy.AntigravityError, 'Unknown model ID: gemini-4-carbon'):
+                    await self._collect_acp('hi', 'gemini-4-carbon-low')
+            self.assertEqual(spawn.await_count, 1)
+
+    async def test_acp_native_audio_sends_inline_audio_blocks_and_reuses_worker(self):
+        import base64
+        import antigravity_acp
+        import config
+
+        live = LiveAcpProcess(supports_close=True, supports_audio=True)
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            webm = Path(directory) / 'voice.webm'
+            mp4 = Path(directory) / 'voice.mp4'
+            webm.write_bytes(b'webm-bytes')
+            mp4.write_bytes(b'mp4-bytes')
+            with patch.dict(config.SETTINGS, {'agy_strip_prompt': True}), self._workspace_patches(workspace), patch.object(
+                antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(return_value=live)
+            ) as spawn:
+                await self._collect_acp('hi', 'gemini-4-neon-high')
+                events = await self._collect_acp(
+                    'listen', 'gemini-4-neon-high', audio_paths=(str(webm), str(mp4))
+                )
+            self.assertIn(('text', 'reply-2'), events)
+            self.assertEqual(spawn.await_count, 1)
+            self.assertIsNotNone(antigravity_acp._worker)
+            prompt_req = [r for r in live.requests if r.get('method') == 'session/prompt'][-1]
+            blocks = prompt_req['params']['prompt']
+            self.assertEqual(blocks[0], {'type': 'text', 'text': 'listen'})
+            self.assertNotIn(antigravity_acp._AUDIO_INSTRUCTION, blocks[0]['text'])
+            self.assertEqual(blocks[1]['type'], 'audio')
+            self.assertEqual(blocks[1]['mimeType'], 'audio/webm')
+            self.assertEqual(base64.b64decode(blocks[1]['data']), b'webm-bytes')
+            self.assertEqual(blocks[2]['type'], 'audio')
+            self.assertEqual(blocks[2]['mimeType'], 'audio/mp4')
+            self.assertEqual(base64.b64decode(blocks[2]['data']), b'mp4-bytes')
+
+    async def test_acp_native_video_sends_embedded_resource_and_checks_limits_and_caps(self):
+        import base64
+        import antigravity_acp
+        import config
+
+        live = LiveAcpProcess(supports_close=True, supports_embedded_context=True)
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            clip = Path(directory) / 'clip.mp4'
+            clip.write_bytes(b'mp4-video-bytes')
+            with patch.dict(config.SETTINGS, {'agy_strip_prompt': False}), self._workspace_patches(workspace), patch.object(
+                antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(return_value=live)
+            ) as spawn:
+                events = await self._collect_acp('watch', 'gemini-4-neon-high', video_paths=(str(clip),))
+            self.assertIn(('text', 'reply-1'), events)
+            self.assertEqual(spawn.await_count, 1)
+            prompt_req = [r for r in live.requests if r.get('method') == 'session/prompt'][-1]
+            blocks = prompt_req['params']['prompt']
+            self.assertEqual(blocks[1], {
+                'type': 'resource',
+                'resource': {
+                    'uri': clip.resolve().as_uri(),
+                    'mimeType': 'video/mp4',
+                    'blob': base64.b64encode(b'mp4-video-bytes').decode('ascii'),
+                },
+            })
+
+            with patch.object(antigravity_acp, 'MAX_MEDIA_BYTES', 4), self.assertRaisesRegex(
+                agy.AntigravityError, '20MB'
+            ), patch.dict(config.SETTINGS, {'agy_strip_prompt': False}), self._workspace_patches(workspace), patch.object(
+                antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(return_value=live)
+            ):
+                await self._collect_acp('watch', 'gemini-4-neon-high', video_paths=(str(clip),))
+
+        unsupported = LiveAcpProcess(supports_close=True, supports_embedded_context=False)
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / 'workspace'
+            clip = Path(directory) / 'clip.mp4'
+            clip.write_bytes(b'mp4-video-bytes')
+            with patch.dict(config.SETTINGS, {'agy_strip_prompt': False}), self._workspace_patches(workspace), patch.object(
+                antigravity_acp.asyncio, 'create_subprocess_exec', AsyncMock(return_value=unsupported)
+            ):
+                with self.assertRaisesRegex(agy.AntigravityError, '不支持视频附件'):
+                    await self._collect_acp('watch', 'gemini-4-neon-high', video_paths=(str(clip),))
+
+    async def test_call_antigravity_acp_gates_video_by_model_and_keeps_voice_as_audio(self):
+        import ai_providers
+        import antigravity_acp
+
+        with tempfile.TemporaryDirectory() as directory:
+            clip = Path(directory) / 'clip.mp4'
+            voice = Path(directory) / 'voice.webm'
+            clip.write_bytes(b'video-data')
+            voice.write_bytes(b'voice-data')
+
+            def resolve(att):
+                url = att.get('url') if isinstance(att, dict) else att
+                if 'clip' in str(url):
+                    return clip
+                if 'voice' in str(url):
+                    return voice
+                return None
+
+            captured = []
+
+            async def fake_stream(prompt, model, image_paths, audio_paths, **kwargs):
+                captured.append((model, prompt, audio_paths, kwargs.get('video_paths', ())))
+                yield 'text', 'ok'
+
+            messages = [{
+                'role': 'user',
+                'content': '看看这段',
+                'attachments': [
+                    '/uploads/clip.mp4',
+                    {'type': 'voice', 'url': '/uploads/voice.webm', 'transcript': '语音'},
+                ],
+            }]
+            with patch.object(ai_providers, '_resolve_attachment_path', side_effect=resolve), patch.object(
+                antigravity_acp, 'stream', side_effect=fake_stream
+            ):
+                _ = [c async for c in ai_providers.call_antigravity_acp(messages, 'gemini-4-neon-high')]
+                _ = [c async for c in ai_providers.call_antigravity_acp(messages, 'claude-opus-5-5-medium')]
+
+            gem_model, gem_prompt, gem_audio, gem_video = captured[0]
+            self.assertEqual(gem_model, 'gemini-4-neon-high')
+            self.assertIn('视频附件：视频1', gem_prompt)
+            self.assertEqual(gem_audio, (str(voice.resolve()),))
+            self.assertEqual(gem_video, (str(clip.resolve()),))
+
+            claude_model, claude_prompt, claude_audio, claude_video = captured[1]
+            self.assertEqual(claude_model, 'claude-opus-5-5-medium')
+            self.assertNotIn('视频附件', claude_prompt)
+            self.assertEqual(claude_audio, ())
+            self.assertEqual(claude_video, ())
+
+    def test_models_expose_expected_video_flags(self):
+        import config
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            config, 'ANTIGRAVITY_MODELS_PATH', Path(directory) / 'agy.json'
+        ):
+            config.ANTIGRAVITY_MODELS_PATH.write_text(json.dumps({
+                'AGY · Gemini 4 Neon (High)': {'provider': 'antigravity_cli', 'model': 'gemini-4-neon-high'},
+                'AGY · Claude Opus 5.5 (Medium)': {'provider': 'antigravity_cli', 'model': 'claude-opus-5-5-medium'},
+            }), encoding='utf-8')
+            restored = config._read_antigravity_models()
+            self.assertTrue(restored['AGY · Gemini 4 Neon (High)']['video'])
+            self.assertFalse(restored['AGY · Claude Opus 5.5 (Medium)']['video'])
+
+        for key, cfg in config.BUILTIN_MODELS.items():
+            if cfg.get('provider') in ('gemini', 'vertex'):
+                self.assertTrue(cfg.get('video'), key)
+            elif cfg.get('provider') == 'codex_cli':
+                self.assertFalse(cfg.get('video', False), key)
+
     @staticmethod
-    async def _collect_acp(prompt, model, audio_paths=(), system_identity=''):
+    async def _collect_acp(prompt, model, audio_paths=(), video_paths=(), system_identity=''):
         import antigravity_acp
         kwargs = {'audio_paths': audio_paths}
+        if video_paths:
+            kwargs['video_paths'] = video_paths
         if system_identity:
             kwargs['system_identity'] = system_identity
         return [e async for e in antigravity_acp.stream(prompt, model, **kwargs)]

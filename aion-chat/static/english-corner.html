@@ -29,9 +29,20 @@
       </div>
 
       <div class="page-title" aria-live="polite">
-        <h1>今晚的小剧场</h1>
+        <h1 id="pageTitleHeading">今晚的小剧场</h1>
         <p id="progressText">等待新一幕</p>
         <div class="progress-dots" id="progressDots" aria-hidden="true"></div>
+        <nav class="mode-tabs" role="tablist" aria-label="学习角模式">
+          <button class="mode-tab is-active" id="modeTheaterTab" type="button" role="tab" aria-selected="true">小剧场</button>
+          <button class="mode-tab" id="modeRoleplayTab" type="button" role="tab" aria-selected="false">
+            <span>对戏</span>
+            <span class="tab-pill" id="roleplayCountBadge" hidden>0</span>
+          </button>
+          <button class="mode-tab" id="modeWordbookTab" type="button" role="tab" aria-selected="false">
+            <span>单词本</span>
+            <span class="tab-pill" id="vocabDueBadge" hidden>0</span>
+          </button>
+        </nav>
       </div>
 
       <button class="top-button generate-button" id="generateButton" type="button" aria-label="生成新的学习卡片">
@@ -45,21 +56,27 @@
       <button id="statusRetry" type="button" hidden>重试</button>
     </aside>
 
-    <main class="learning-stage">
-      <button class="carousel-button carousel-button--previous" id="previousCard" type="button" aria-label="上一幕">
-        <span aria-hidden="true">‹</span>
-      </button>
+    <main class="view-container">
+      <section class="learning-stage" id="theaterView" aria-label="小剧场模式">
+        <button class="carousel-button carousel-button--previous" id="previousCard" type="button" aria-label="上一幕">
+          <span aria-hidden="true">‹</span>
+        </button>
 
-      <div class="card-viewport">
-        <section class="card-region" id="cardRegion" tabindex="-1" aria-live="polite" aria-label="正在学习的卡片"></section>
-      </div>
+        <div class="card-viewport">
+          <section class="card-region" id="cardRegion" tabindex="-1" aria-live="polite" aria-label="正在学习的卡片"></section>
+        </div>
 
-      <button class="carousel-button carousel-button--next" id="nextCard" type="button" aria-label="下一幕">
-        <span aria-hidden="true">›</span>
-      </button>
+        <button class="carousel-button carousel-button--next" id="nextCard" type="button" aria-label="下一幕">
+          <span aria-hidden="true">›</span>
+        </button>
+      </section>
+
+      <section class="workspace-stage" id="roleplayView" hidden aria-label="下场对戏模式"></section>
+
+      <section class="workspace-stage" id="wordbookView" hidden aria-label="单词本与复习"></section>
     </main>
 
-    <p class="swipe-hint">← 左右滑动，去往上一幕或下一幕 →</p>
+    <p class="swipe-hint" id="swipeHint">← 左右滑动切换剧场 · 点任意英文单词即可查词入本 →</p>
   </div>
 
   <dialog class="drawer-dialog" id="archiveDialog" aria-labelledby="archiveTitle">
@@ -67,13 +84,14 @@
       <header class="panel-header">
         <div>
           <span class="panel-kicker">OUR LITTLE ARCHIVE</span>
-          <h2 id="archiveTitle">卡片收纳</h2>
+          <h2 id="archiveTitle">收纳与记录</h2>
         </div>
-        <button class="close-button" id="archiveClose" type="button" aria-label="关闭卡片收纳">×</button>
+        <button class="close-button" id="archiveClose" type="button" aria-label="关闭收纳与记录">×</button>
       </header>
-      <div class="archive-tabs" role="tablist" aria-label="卡片状态">
+      <div class="archive-tabs" role="tablist" aria-label="收纳分类">
         <button id="archiveLearningTab" type="button" role="tab" aria-selected="true">正在学 0</button>
         <button id="archiveLearnedTab" type="button" role="tab" aria-selected="false">已学会 0</button>
+        <button id="archiveRoleplayTab" type="button" role="tab" aria-selected="false">对戏记录 0</button>
       </div>
       <div class="archive-list" id="archiveList" role="tabpanel"></div>
     </section>
@@ -94,6 +112,19 @@
         <div class="actor-choices" id="actorChoices"></div>
       </fieldset>
 
+      <fieldset class="form-section">
+        <legend>情景主题</legend>
+        <div class="chip-grid" id="themeChoices"></div>
+        <div class="custom-topic-wrap" id="customTopicWrap" hidden>
+          <input type="text" id="customTopicInput" name="custom_topic" maxlength="120" placeholder="写一个想演的小脑洞，比如：半夜偷点奶茶被抓包">
+        </div>
+      </fieldset>
+
+      <fieldset class="form-section">
+        <legend>对话风格</legend>
+        <div class="chip-grid" id="styleChoices"></div>
+      </fieldset>
+
       <div class="form-section">
         <label for="contextSelect">从今天的相处里取多少灵感</label>
         <select id="contextSelect" name="context_limit" disabled>
@@ -103,11 +134,29 @@
       </div>
 
       <div class="form-section">
-        <label for="voiceSelect">朗读音色</label>
+        <label for="voiceSelect">默认朗读音色</label>
         <select id="voiceSelect" name="tts_voice" disabled>
           <option value="">正在读取音色…</option>
         </select>
-        <p class="context-meta" id="voiceMeta">三个人的全部英文都会使用这个音色。</p>
+        <p class="context-meta" id="voiceMeta">未单独设置的角色都会使用这个音色。</p>
+
+        <details class="role-voices-details">
+          <summary>分别指定每个人的音色（可选）</summary>
+          <div class="role-voices-grid">
+            <label>
+              <span id="aionVoiceLabel">Aion</span>
+              <select id="aionVoiceSelect"></select>
+            </label>
+            <label>
+              <span id="connorVoiceLabel">Connor</span>
+              <select id="connorVoiceSelect"></select>
+            </label>
+            <label>
+              <span id="userVoiceLabel">我</span>
+              <select id="userVoiceSelect"></select>
+            </label>
+          </div>
+        </details>
       </div>
 
       <div class="learning-day-note">
@@ -120,7 +169,50 @@
 
       <p class="generate-error" id="generateError" role="alert" hidden></p>
       <button class="peach-button generate-submit" id="generateSubmit" type="submit">生成三幕英语小剧场</button>
-      <p class="gentle-note">一次只生成三张；不会自动生成，也不会覆盖旧卡片。</p>
+      <p class="gentle-note">每幕 6～8 句完整短剧，一次三张；不会自动催促或写进日常聊天。</p>
+    </form>
+  </dialog>
+
+  <dialog class="sheet-dialog" id="wordLookupDialog" aria-labelledby="wordLookupTitle">
+    <section class="sheet-panel word-lookup-panel">
+      <header class="panel-header">
+        <div>
+          <span class="panel-kicker">YOUDAO DICTIONARY · 0 TOKEN</span>
+          <h2 id="wordLookupTitle">词典释义</h2>
+        </div>
+        <button class="close-button" id="wordLookupClose" type="button" aria-label="关闭查词浮层">×</button>
+      </header>
+      <div id="wordLookupBody" class="word-lookup-body"></div>
+    </section>
+  </dialog>
+
+  <dialog class="sheet-dialog" id="addWordDialog" aria-labelledby="addWordTitle">
+    <form class="sheet-panel" id="addWordForm">
+      <header class="panel-header">
+        <div>
+          <span class="panel-kicker">WORDBOOK</span>
+          <h2 id="addWordTitle">记一个新词 / 短语</h2>
+        </div>
+        <button class="close-button" id="addWordClose" type="button" aria-label="关闭加词弹窗">×</button>
+      </header>
+      <div class="form-section">
+        <label for="addWordTerm">英文单词或短语 *</label>
+        <input type="text" id="addWordTerm" required maxlength="120" placeholder="例如：call it a day">
+      </div>
+      <div class="form-section">
+        <label for="addWordMeaning">中文释义（留空将自动从免费有道词典补全音标与释义，不消耗 AI）</label>
+        <input type="text" id="addWordMeaning" maxlength="300" placeholder="可选，比如：今天就到这儿、收工">
+      </div>
+      <div class="form-section">
+        <label for="addWordExample">出处例句（可选）</label>
+        <input type="text" id="addWordExample" maxlength="500" placeholder="例如：I'm exhausted, let's call it a day.">
+      </div>
+      <div class="form-section">
+        <label for="addWordNote">记忆备注（可选）</label>
+        <input type="text" id="addWordNote" maxlength="500" placeholder="例如：口语高频收工表达">
+      </div>
+      <p class="generate-error" id="addWordError" role="alert" hidden></p>
+      <button class="peach-button generate-submit" id="addWordSubmit" type="submit">收进单词本</button>
     </form>
   </dialog>
 

@@ -119,7 +119,7 @@ _STRIP_PATTERNS = [
     re.compile(r'\[MEMORY:[^\]]*\]'),
     re.compile(r'\[微信消息[：:][^\]]*\]'),
     re.compile(r'\[拍拍抱枕:(?:拍打开关|拍拍调慢|拍拍调快)\]'),
-    re.compile(r'\[PAT\s*[：:][^\]]*\]', re.IGNORECASE),
+    re.compile(r'[\[［【]\s*[：:]*\s*PAT\s*[：:]+[^\]］】]*[\]］】]', re.IGNORECASE),
     re.compile(r'\[\s*猜拳\s*[：:][^\]]*(?:\]|$)'),
     re.compile(r'\[\s*小游戏\s*[：:][^\]]*(?:\]|$)'),
     re.compile(r'\[\s*小家氛围\s*[：:][^\]]*(?:\]|$)'),
@@ -158,6 +158,9 @@ _MARKDOWN_PENDING_PREFIX_RE = re.compile(r'[ \t]*(?:[-+*>#`~_]+|\d{1,9}[.)]?)[ \
 
 def _strip_tags(text: str) -> str:
     """去除特殊标签、Markdown 排版和网址，保留可朗读正文。"""
+    from agy_handoff import strip_handoff_commands
+
+    text = strip_handoff_commands(text, strip_unclosed=True)
     for p in _STRIP_PATTERNS:
         text = p.sub('', text)
     text = _MARKDOWN_MARKUP_RE.sub('', text)

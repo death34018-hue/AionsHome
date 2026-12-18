@@ -1049,6 +1049,24 @@ async def init_db():
         """)
         await db.execute("CREATE INDEX IF NOT EXISTS idx_health_weight_date ON health_weight_entries(date DESC)")
         await db.execute("""
+            CREATE TABLE IF NOT EXISTS health_weight_readings (
+                id TEXT PRIMARY KEY,
+                date TEXT NOT NULL,
+                period TEXT NOT NULL,
+                weight_kg REAL NOT NULL,
+                raw_aux INTEGER DEFAULT 0,
+                source TEXT DEFAULT 'ble_scale',
+                device_name TEXT DEFAULT '',
+                frame_counter INTEGER DEFAULT 0,
+                measured_at REAL NOT NULL,
+                created_at REAL NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_health_weight_readings_date
+            ON health_weight_readings(date DESC, measured_at DESC)
+        """)
+        await db.execute("""
             CREATE TABLE IF NOT EXISTS health_period_entries (
                 id TEXT PRIMARY KEY,
                 start_date TEXT NOT NULL,

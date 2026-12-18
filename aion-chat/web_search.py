@@ -20,7 +20,7 @@ _WEB_CMD_START_RE = re.compile(
     r"|BAND_NOTE_(?:SINGLE|CALL)\s*[：:]|APP_(?:LOCK|TEMP_UNLOCK|UNLOCK)\s*:"
     r"|DEVICE_(?:LOCK|TEMP_UNLOCK)\s*:|DEVICE_UNLOCK"
     r"|(?:COME_HOME|LOOK_AT_ME)\s*:"
-    r"|拍拍抱枕:|PAT\s*[：:]|小游戏\s*[：:]|小家氛围\s*[：:]|桌面互动\s*[：:])",
+    r"|拍拍抱枕:|[：:]*\s*PAT\s*[：:]+|小游戏\s*[：:]|小家氛围\s*[：:]|桌面互动\s*[：:])",
     re.IGNORECASE,
 )
 _MAX_QUERIES = 3
@@ -255,6 +255,9 @@ def _possible_command_prefix_len(text: str) -> int:
     memory_prefix = re.search(r"[\[［【]\s*([A-Za-z_]*)\s*$", text)
     if memory_prefix and "MEMORY_SEARCH".startswith(memory_prefix.group(1).upper()):
         return len(text) - memory_prefix.start()
+    pat_prefix = re.search(r"[\[［【]\s*[：:]*\s*([A-Za-z]*)\s*$", text)
+    if pat_prefix and "PAT".startswith(pat_prefix.group(1).upper()):
+        return len(text) - pat_prefix.start()
     memory_probes = tuple(
         f"{opening}{spacing}MEMORY_SEARCH{colon}"
         for opening in ("[", "［", "【")

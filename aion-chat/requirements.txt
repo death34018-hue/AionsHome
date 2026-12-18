@@ -22,4 +22,5 @@ akshare
 chinese-calendar
 mcp
 cryptography
+bleak
 google-auth[requests]>=2.30,<3

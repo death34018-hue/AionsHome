@@ -756,7 +756,6 @@ class ScheduleManager:
             if is_proactive and is_capability_enabled('web_cards'):
                 abilities.append(WEB_CARD_PROMPT)
             abilities.append("[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。")
-            abilities.append("[REMINDER:YYYY-MM-DD|内容] — 设置日程提醒（不闹铃），你在合适时机自然提起即可。")
             abilities.append(f"[Monitor:YYYY-MM-DDTHH:MM|内容] — 设置定时监督。到时间后系统自动截取摄像头画面发送给你，你可以查看{user_name}的状态。")
             abilities.append("[SCHEDULE_DEL:日程id] — 删除指定日程/闹铃/定时监控。")
             passive_band_ability = build_band_note_ability_text(user_name, passive=True)
@@ -1144,7 +1143,6 @@ class ScheduleManager:
             if is_proactive and is_capability_enabled('web_cards'):
                 abilities.append(WEB_CARD_PROMPT)
             abilities.append("[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。")
-            abilities.append("[REMINDER:YYYY-MM-DD|内容] — 设置日程提醒（不闹铃），你在合适时机自然提起即可。")
             abilities.append(f"[Monitor:YYYY-MM-DDTHH:MM|内容] — 设置定时监督。到时间后系统自动截取摄像头画面发送给你，你可以查看{user_name}的状态。")
             abilities.append("[SCHEDULE_DEL:日程id] — 删除指定日程/闹铃/定时监控。")
             passive_band_ability = build_band_note_ability_text(user_name, passive=True)

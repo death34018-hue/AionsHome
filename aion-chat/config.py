@@ -296,6 +296,15 @@ def antigravity_model_supports_audio(model: str) -> bool:
     return model.startswith("gemini-")
 
 
+def antigravity_model_supports_video(model: str) -> bool:
+    return model.startswith("gemini-")
+
+
+def is_agy_strip_prompt_enabled() -> bool:
+    """Whether AGY ACP strips official default system prompts/tools (default: False = standard official mode)."""
+    return bool(SETTINGS.get("agy_strip_prompt", False))
+
+
 def _read_antigravity_models() -> dict:
     try:
         rows = json.loads(ANTIGRAVITY_MODELS_PATH.read_text(encoding="utf-8"))
@@ -305,7 +314,8 @@ def _read_antigravity_models() -> dict:
         return {}
     return {
         key: {**value, "vision": antigravity_model_supports_vision(value.get("model", "")),
-              "audio": antigravity_model_supports_audio(value.get("model", ""))}
+              "audio": antigravity_model_supports_audio(value.get("model", "")),
+              "video": antigravity_model_supports_video(value.get("model", ""))}
         for key, value in rows.items()
         if isinstance(key, str) and key.startswith("AGY · ")
         and isinstance(value, dict) and value.get("provider") == "antigravity_cli"
@@ -320,18 +330,17 @@ VERTEX_CREDENTIALS_PATH = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "
 BUILTIN_MODELS = {
     # "硅基GLM-5.2":      {"provider": "siliconflow", "model": "zai-org/GLM-5.2", "vision": False},
     # Gemini 和 Vertex 的 thinking_level 可填 low、medium 或 high，省略或留空时使用模型默认档位。
-    "官3.8h":  {"provider": "gemini", "model": "gemini-3.8-flash", "vision": True, "audio": True, "thinking_level": "high"},
-    "官hydrogen":  {"provider": "gemini", "model": "gemini-4-hydrogen", "vision": True, "audio": True, "thinking_level": "medium"},
-    "官neon":  {"provider": "gemini", "model": "gemini-4-neon", "vision": True, "audio": True, "thinking_level": "low"},
-    "官Argon":  {"provider": "gemini", "model": "gemini-4-argon", "vision": True, "audio": True, "thinking_level": "low"},
-    "官Carbon":  {"provider": "gemini", "model": "gemini-4-carbon", "vision": True, "audio": True, "thinking_level": "low"},
-    # Vertex 在这里添加模型；vision 表示看图，audio 表示接收音频。
-    "Ver·3.8h": {"provider": "vertex", "model": "gemini-3.8-flash", "vision": True, "audio": True,  "thinking_level": "high"},
-    "Ver·Hydrogen(M)": {"provider": "vertex", "model": "gemini-4-hydrogen", "vision": True, "audio": True,  "thinking_level": "medium"},
-    "Ver·Argon": {"provider": "vertex", "model": "gemini-4-argon", "vision": True, "audio": True,  "thinking_level": "low"},
-    "Ver·Carbon": {"provider": "vertex", "model": "gemini-4-carbon", "vision": True, "audio": True, "thinking_level": "low"},
-    "Ver·Neon(H)": {"provider": "vertex", "model": "gemini-4-neon", "vision": True, "audio": True, "thinking_level": "high"},
-    "Ver·Neon(L)": {"provider": "vertex", "model": "gemini-4-neon", "vision": True, "audio": True, "thinking_level": "low"},
+    "官3.8h":  {"provider": "gemini", "model": "gemini-3.8-flash", "vision": True, "audio": True, "video": True, "thinking_level": "high"},
+    "官hydrogen":  {"provider": "gemini", "model": "gemini-4-hydrogen", "vision": True, "audio": True, "video": True, "thinking_level": "medium"},
+    "官neon":  {"provider": "gemini", "model": "gemini-4-neon", "vision": True, "audio": True, "video": True, "thinking_level": "low"},
+    "官Carbon":  {"provider": "gemini", "model": "gemini-4-carbon", "vision": True, "audio": True, "video": True, "thinking_level": "low"},
+    # Vertex 在这里添加模型；vision 表示看图，audio 表示接收音频，video 表示接收视频。
+    "Ver·3.8h": {"provider": "vertex", "model": "gemini-3.8-flash", "vision": True, "audio": True, "video": True, "thinking_level": "high"},
+    "Ver·Hydrogen(M)": {"provider": "vertex", "model": "gemini-4-hydrogen", "vision": True, "audio": True, "video": True, "thinking_level": "medium"},
+    "Ver·Argon": {"provider": "vertex", "model": "gemini-4-argon", "vision": True, "audio": True, "video": True, "thinking_level": "low"},
+    "Ver·Carbon": {"provider": "vertex", "model": "gemini-4-carbon", "vision": True, "audio": True, "video": True, "thinking_level": "low"},
+    "Ver·Neon(H)": {"provider": "vertex", "model": "gemini-4-neon", "vision": True, "audio": True, "video": True, "thinking_level": "high"},
+    "Ver·Neon(L)": {"provider": "vertex", "model": "gemini-4-neon", "vision": True, "audio": True, "video": True, "thinking_level": "low"},
     "Codex-5.6-Sol":      {"provider": "codex_cli",  "model": "gpt-5.6-sol", "vision": True, "transport_mode": "safe_live"},
     "Codex-6.1-Sol":   {"provider": "codex_cli",  "model": "gpt-6.1-sol", "vision": True, "transport_mode": "safe_live"},
     "Codex-6.3-Astra": {"provider": "codex_cli",  "model": "gpt-6.3-astra", "vision": True, "audio": True, "transport_mode": "safe_live"},
@@ -487,7 +496,8 @@ def replace_antigravity_models(models: dict, *, persist: bool = False) -> None:
         temporary.write_text(json.dumps(models, ensure_ascii=False, indent=2), encoding="utf-8")
         temporary.replace(ANTIGRAVITY_MODELS_PATH)
     models = {key: {**value, "vision": antigravity_model_supports_vision(value.get("model", "")),
-                   "audio": antigravity_model_supports_audio(value.get("model", ""))}
+                   "audio": antigravity_model_supports_audio(value.get("model", "")),
+                   "video": antigravity_model_supports_video(value.get("model", ""))}
               for key, value in models.items()
               if value.get("model") in ANTIGRAVITY_CATALOG_MODELS}
     for key in _antigravity_routes():

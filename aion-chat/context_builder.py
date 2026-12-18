@@ -39,6 +39,7 @@ from memory import (
 from game_invites import GAME_COMMAND_PATTERN
 from chat_ambience import AMBIENCE_COMMAND_PATTERN
 from desktop_presence import DESKTOP_PRESENCE_CMD_PATTERN
+from agy_handoff import AGY_HANDOFF_CMD_PATTERN, strip_handoff_commands
 from message_reactions import (
     NO_REPLY_CMD_PATTERN,
     REACTION_CMD_PATTERN,
@@ -87,6 +88,7 @@ _ALL_CMD_PATTERNS = [
     APP_COMMAND_PATTERN, MEMORY_SEARCH_CMD_PATTERN, PAT_COMMAND_PATTERN, RPS_COMMAND_PATTERN, GAME_COMMAND_PATTERN,
     AMBIENCE_COMMAND_PATTERN,
     DESKTOP_PRESENCE_CMD_PATTERN,
+    AGY_HANDOFF_CMD_PATTERN,
     REACTION_CMD_PATTERN, NO_REPLY_CMD_PATTERN,
     KITCHEN_MENU_CMD_PATTERN, KITCHEN_CMD_PATTERN,
 ]
@@ -106,6 +108,7 @@ def strip_tool_commands(text: str) -> str:
         from peer_dm import extract_peer_dm
         text, _ = extract_peer_dm(text)
     text = strip_drawings(text)
+    text = strip_handoff_commands(text)
     for pat in _ALL_CMD_PATTERNS:
         text = pat.sub("", text)
     if VIDEO_CALL_CMD in text:
@@ -156,7 +159,7 @@ async def build_health_summary() -> str:
             mi_band = await build_mi_band_summary(db)
             heart_cfg = await get_heart_config(db)
             cur = await db.execute(
-                "SELECT weight_kg FROM health_weight_entries ORDER BY date DESC LIMIT 1"
+                "SELECT weight_kg, note FROM health_weight_entries ORDER BY date DESC LIMIT 1"
             )
             weight_row = await cur.fetchone()
             cur = await db.execute(
@@ -219,7 +222,11 @@ async def build_health_summary() -> str:
                 parts.append(" | ".join(sleep_stage_parts))
 
         if weight_row:
-            parts.append(f"体重:{weight_row['weight_kg']}kg")
+            note = str(weight_row["note"] or "").strip()
+            if note:
+                parts.append(f"体重:{weight_row['weight_kg']}kg({note})")
+            else:
+                parts.append(f"体重:{weight_row['weight_kg']}kg")
 
         if period_row:
             start = period_row["start_date"]
@@ -289,6 +296,12 @@ async def build_ability_block(
         desktop_ctx = desktop_presence_mgr.recent_context_text()
         if desktop_ctx:
             parts.append(desktop_ctx)
+
+    if "antigravity_handoff" not in excluded and is_capability_enabled("antigravity_handoff"):
+        from agy_handoff import agy_handoff_mgr
+        handoff_ctx = agy_handoff_mgr.recent_context_text(actor=who)
+        if handoff_ctx:
+            parts.append(handoff_ctx)
 
     if "svakom" not in excluded:
         import svakom_ai

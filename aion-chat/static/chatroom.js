@@ -4600,7 +4600,9 @@ async function regenerateChatroomMsg(msgId) {
   isSending = true;
   crShowGenerationStop();
   const row = document.querySelector(`[data-msg-id="${msgId}"]`);
-  removeRowsAfter(row, true);
+  delete crMessagesById[msgId];
+  crMessageRevision++;
+  row?.remove?.();
   try {
     const resp = await _crControl.fetch(generation, `${API}/messages/${msgId}/regenerate`, {
       method: 'POST',

@@ -493,6 +493,15 @@ body[data-theme="dark"] .sleep-session-item { background: rgba(31, 39, 101, 0.4)
           <div class="weight-stat"><span>最高</span><strong id="weightStatMax">--</strong></div>
         </div>
         <button class="primary-btn" type="button" onclick="openWeightModal()"><span aria-hidden="true">＋</span>记录体重</button>
+        <details class="heart-history heart-history-fold" id="weightReadingsFold">
+          <summary class="heart-history-head">
+            <div class="section-title">电子秤称重明细</div>
+            <span class="muted" id="weightReadingsMeta">0 条</span>
+          </summary>
+          <div class="heart-history-list" id="weightReadingsList">
+            <div class="heart-history-empty">暂无自动称重记录</div>
+          </div>
+        </details>
       </section>
 
       <section class="section insight-card" id="weightInsightCard">
@@ -1104,7 +1113,7 @@ let reassemblyData = null, reassemblyFlag = false;
 let healthAccumulator = {};
 let pendingResponses = {};
 let historyData = {};
-let healthState = { weights: [], periods: [], sleeps: [], ring: null, miBand: null, heartRates: [], heartConfig: null, heartEvents: [], location: null };
+let healthState = { weights: [], weightReadings: [], scaleStatus: null, periods: [], sleeps: [], ring: null, miBand: null, heartRates: [], heartConfig: null, heartEvents: [], location: null };
 let calendarDate = new Date();
 let ringCandidates = [];
 let syncing = false;
@@ -2918,7 +2927,58 @@ function renderBodySummary() {
   }
 
   renderWeightInsights(view, latest, dayDelta);
+  renderWeightReadings();
   renderPeriodSummary();
+}
+
+function formatWeightPeriodLabel(period) {
+  if (period === 'morning') return '早重';
+  if (period === 'evening') return '晚重';
+  return '补充称重';
+}
+
+function renderWeightReadings() {
+  const list = $('weightReadingsList');
+  const meta = $('weightReadingsMeta');
+  const items = (healthState.weightReadings || []).slice(0, 30);
+  const status = healthState.scaleStatus;
+  if (meta) {
+    if (status && status.last_error) meta.textContent = `监听异常 · ${items.length} 条`;
+    else if (status && status.running) meta.textContent = `监听中 · ${items.length} 条`;
+    else meta.textContent = `${items.length} 条`;
+  }
+  if (!list) return;
+  if (!items.length) {
+    const hint = (status && status.running && !status.last_error)
+      ? ` · 已开启自动监听（${Number(status.min_weight_kg || 50)}–${Number(status.max_weight_kg || 70)} kg），站上秤后自动同步`
+      : '';
+    list.innerHTML = `<div class="heart-history-empty">暂无自动称重记录${escHtml(hint)}</div>`;
+    return;
+  }
+  list.innerHTML = items.map(item => {
+    const periodLabel = formatWeightPeriodLabel(item.period);
+    const timeLabel = `${fmtDate(item.date)} ${fmtClockFromTs(item.measured_at)}`;
+    const devicePart = item.device_name ? ` · ${item.device_name}` : '';
+    return `<div class="heart-history-item">
+      <div>
+        <div class="heart-history-time">${escHtml(timeLabel)}</div>
+        <div class="heart-history-meta">${escHtml(periodLabel + devicePart)}</div>
+      </div>
+      <div class="heart-history-bpm">${fmtWeight(item.weight_kg)} kg</div>
+    </div>`;
+  }).join('');
+}
+
+async function refreshWeightReadings() {
+  try {
+    const [readingList, scaleStatus] = await Promise.all([
+      api('GET', '/api/health/weights/readings?limit=30').catch(() => null),
+      api('GET', '/api/health/scale/status').catch(() => null)
+    ]);
+    if (readingList && Array.isArray(readingList.items)) healthState.weightReadings = readingList.items;
+    if (scaleStatus && typeof scaleStatus === 'object') healthState.scaleStatus = scaleStatus;
+    renderWeightReadings();
+  } catch (e) {}
 }
 
 const SLEEP_RANGE_KEY = 'aion_health_sleep_range';
@@ -3487,9 +3547,11 @@ function handleHealthWs(msg) {
 }
 
 async function loadHealth() {
-  const [data, weightList, periodList, sleepList] = await Promise.all([
+  const [data, weightList, weightReadingList, scaleStatus, periodList, sleepList] = await Promise.all([
     api('GET', '/api/health/summary'),
     api('GET', '/api/health/weights?limit=1000').catch(() => null),
+    api('GET', '/api/health/weights/readings?limit=30').catch(() => null),
+    api('GET', '/api/health/scale/status').catch(() => null),
     api('GET', '/api/health/periods?limit=200').catch(() => null),
     api('GET', '/api/health/sleeps?limit=1000').catch(() => null)
   ]);
@@ -3500,6 +3562,8 @@ async function loadHealth() {
     heartConfig: data.heartConfig || healthState.heartConfig,
     heartEvents: data.heartEvents || [],
     weights: (weightList && weightList.items) || data.weights || [],
+    weightReadings: (weightReadingList && weightReadingList.items) || [],
+    scaleStatus: scaleStatus || null,
     periods: (periodList && periodList.items) || data.periods || [],
     sleeps: (sleepList && sleepList.items) || data.sleeps || [],
     location: healthState.location
@@ -3520,12 +3584,14 @@ function upsertWeightLocal(item) {
   healthState.weights.unshift(item);
   renderBodySummary();
   renderCalendar();
+  refreshWeightReadings();
 }
 
 function removeWeightLocal(date) {
   healthState.weights = (healthState.weights || []).filter(w => w.date !== date);
   renderBodySummary();
   renderCalendar();
+  refreshWeightReadings();
 }
 
 function upsertPeriodLocal(item) {

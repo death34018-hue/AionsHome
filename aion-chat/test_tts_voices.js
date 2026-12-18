@@ -38,3 +38,14 @@ test('removing a free favorite clears the selection without choosing a paid voic
   assert.equal(populate(select, [voices[0]], voices[2].uri), '');
   assert.equal(select.options.length, 2);
 });
+
+test('renamed siliconflow voice shows custom alias while preserving selected uri', () => {
+  const select = selectElement();
+  const renamed = [
+    { uri: 'speech:existing', customName: '温柔男声', originalName: 'speech:existing', alias: '温柔男声' },
+    voices[1],
+  ];
+  assert.equal(populate(select, renamed, 'speech:existing'), 'speech:existing');
+  assert.equal(select.options[0].value, 'speech:existing');
+  assert.equal(select.options[0].textContent, '硅基流动 · 温柔男声');
+});

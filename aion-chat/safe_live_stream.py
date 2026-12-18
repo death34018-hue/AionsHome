@@ -60,7 +60,7 @@ def _is_paragraph_loop(text: str) -> bool:
                for match in _PARAGRAPH_LOOP.finditer(text))
 
 _BRACKET_COMMAND_PREFIXES = tuple(value.upper() for value in (
-    "[语音", "[猜拳", "[小游戏", "[小家氛围", "[桌面互动",
+    "[语音", "[猜拳", "[小游戏", "[小家氛围", "[桌面互动", "[桌面托付",
     "[WEB_SEARCH", "[WEB_EXTRACT", "[LOUNGE_VISIT", "[MUSIC", "[MOMENT",
     "[MEMORY", "[许愿", "[查看动态", "[SELFIE", "[DRAW", "[SONG", "[COMPOSE",
     "[POI_SEARCH", "[TOY", "[SVAKOM", "[ANKNI", "[PET", "[HOME", "[BAND_VIBRATE", "[BAND_NOTE",
@@ -70,11 +70,14 @@ _BRACKET_COMMAND_PREFIXES = tuple(value.upper() for value in (
     "[DATE_", "[APP_", "[DEVICE_", "[COME_HOME", "[LOOK_AT_ME", "[PAT:", "[PAT：",
     "[贴表情", "[不回复",
 ))
-_FULLWIDTH_COMMAND_PREFIXES = ("【小组件", "【横幅", "【贴表情", "【不回复")
+_FULLWIDTH_COMMAND_PREFIXES = ("【小组件", "【横幅", "【贴表情", "【不回复", "【桌面托付")
+_FULLWIDTH_SQUARE_COMMAND_PREFIXES = ("［桌面托付",)
+_HANDOFF_NEST_OPEN = {"[": "]", "［": "］", "【": "】"}
+_HANDOFF_NEST_CLOSE = frozenset(_HANDOFF_NEST_OPEN.values())
 _ANGLE_COMMAND_PREFIXES = ("<META", "<AUTONOMY_STATE")
 
 _LONG_FORM_BRACKET_PREFIXES = (
-    "[语音", "[桌面互动",
+    "[语音", "[桌面互动", "[桌面托付", "【桌面托付", "［桌面托付",
     "[WEB_SEARCH", "[WEB_EXTRACT", "[LOUNGE_VISIT", "[MUSIC", "[MOMENT",
     "[MEMORY", "[许愿", "[SELFIE", "[DRAW", "[POI_SEARCH", "[BAND_NOTE",
     "[LUCKIN", "[悄悄话", "[伙伴私聊", "[WECHAT", "[ALARM", "[REMINDER", "[MONITOR",
@@ -200,6 +203,9 @@ class KnownCommandStreamFilter:
         self._preserve_private_whispers = preserve_private_whispers
         self._preserved_command: str | None = None
         self._any_close_bracket = False
+        self._nest_handoff = False
+        self._nest_stack: list[str] = []
+        self._nest_fallback_seen = False
         self._active_chars = 0
         self._active_tail = ""
         self._active_limit = SAFE_LIVE_MAX_PENDING_COMMAND_CHARS
@@ -211,6 +217,8 @@ class KnownCommandStreamFilter:
             return _BRACKET_COMMAND_PREFIXES
         if char == "【":
             return _FULLWIDTH_COMMAND_PREFIXES
+        if char == "［":
+            return _FULLWIDTH_SQUARE_COMMAND_PREFIXES
         if char == "<":
             return _ANGLE_COMMAND_PREFIXES
         return ()
@@ -245,6 +253,14 @@ class KnownCommandStreamFilter:
         memory_prefix = re.fullmatch(r"[\[［【]\s*([A-Za-z_]*)\s*", candidate)
         if memory_prefix and "MEMORY_SEARCH".startswith(memory_prefix.group(1).upper()):
             return False, True
+        if re.match(r"^[\[［【]\s*[：:]*\s*PAT\s*[：:]", candidate, re.I):
+            self._any_close_bracket = True
+            self._close_token = "]"
+            self._active_limit = SAFE_LIVE_MAX_PENDING_COMMAND_CHARS
+            return True, False
+        pat_prefix = re.fullmatch(r"[\[［【]\s*[：:]*\s*([A-Za-z]*)\s*", candidate)
+        if pat_prefix and "PAT".startswith(pat_prefix.group(1).upper()):
+            return False, True
         upper = candidate.upper()
         prefixes = self._prefixes_for(candidate[0])
         matched_prefix = next((prefix for prefix in prefixes if upper.startswith(prefix)), "")
@@ -259,15 +275,22 @@ class KnownCommandStreamFilter:
                 self._close_token = "[/COMPOSE]"
             elif candidate[0] == "【":
                 self._close_token = "】"
+            elif candidate[0] == "［":
+                self._close_token = "］"
             elif candidate[0] == "<":
                 self._close_token = "</META>" if upper.startswith("<META") else "</AUTONOMY_STATE>"
             else:
                 self._close_token = "]"
+            if matched_prefix in ("[桌面托付", "【桌面托付", "［桌面托付"):
+                self._nest_handoff = True
+                self._nest_stack = []
+                self._nest_fallback_seen = False
             if matched_prefix in ("[SONG", "[COMPOSE"):
                 self._active_limit = SAFE_LIVE_MAX_SCORE_CHARS
             elif (
                 matched_prefix in _LONG_FORM_BRACKET_PREFIXES
                 or matched_prefix in _FULLWIDTH_COMMAND_PREFIXES
+                or matched_prefix in _FULLWIDTH_SQUARE_COMMAND_PREFIXES
                 or matched_prefix in _ANGLE_COMMAND_PREFIXES
             ):
                 self._active_limit = SAFE_LIVE_MAX_LONG_COMMAND_CHARS
@@ -284,6 +307,38 @@ class KnownCommandStreamFilter:
 
         while buf:
             if self._close_token:
+                if self._nest_handoff:
+                    end = -1
+                    for idx, ch in enumerate(buf):
+                        if ch in _HANDOFF_NEST_OPEN:
+                            self._nest_stack.append(_HANDOFF_NEST_OPEN[ch])
+                        elif ch in _HANDOFF_NEST_CLOSE:
+                            if self._nest_stack and ch == self._nest_stack[-1]:
+                                self._nest_stack.pop()
+                                if not self._nest_stack:
+                                    end = idx
+                                    break
+                            elif len(self._nest_stack) == 1:
+                                self._nest_fallback_seen = True
+                    if end < 0:
+                        self._active_chars += len(buf)
+                        if self._active_chars > self._active_limit:
+                            self.stop_reason = "quality"
+                        return "".join(out)
+                    consumed = end + 1
+                    if self._active_chars + consumed > self._active_limit:
+                        self.stop_reason = "quality"
+                        return "".join(out)
+                    buf = buf[consumed:]
+                    self._close_token = ""
+                    self._nest_handoff = False
+                    self._nest_stack = []
+                    self._nest_fallback_seen = False
+                    self._any_close_bracket = False
+                    self._active_chars = 0
+                    self._active_tail = ""
+                    self._active_limit = SAFE_LIVE_MAX_PENDING_COMMAND_CHARS
+                    continue
                 active_buf = self._active_tail + buf
                 upper = active_buf.upper()
                 if self._any_close_bracket:
@@ -342,6 +397,12 @@ class KnownCommandStreamFilter:
         if self.stop_reason:
             return "", self.stop_reason
         if self._close_token:
+            if self._nest_handoff and len(self._nest_stack) == 1 and self._nest_fallback_seen:
+                self._close_token = ""
+                self._nest_handoff = False
+                self._nest_stack = []
+                self._nest_fallback_seen = False
+                return "", None
             self.stop_reason = "quality"
             return "", self.stop_reason
         pending = self._pending

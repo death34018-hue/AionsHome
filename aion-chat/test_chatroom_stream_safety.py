@@ -158,7 +158,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 patch.object(chatroom_routes, "_get_or_create_connor_private_room", new=AsyncMock(return_value="private")),
                 patch.object(chatroom_routes, "broadcast_synced", new=AsyncMock()),
                 patch.object(chatroom_routes, "connor_1v1_on_message"),
-                patch.object(chatroom_routes, "_with_link_previews", new=AsyncMock(side_effect=lambda text, atts: atts)),
+                patch.object(chatroom_routes, "_with_link_previews", new=AsyncMock(side_effect=lambda text, atts, **_: atts)),
                 patch.object(chatroom_routes, "with_band_vibration_attachment", new=AsyncMock(side_effect=lambda msg_id, atts: atts)),
                 patch.object(chatroom_routes, "_chatroom_auto_tts_voice", return_value="voice"),
                 patch.object(chatroom_routes, "synthesize_message_tts_later") as synthesize,
@@ -262,7 +262,7 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
                 patch.object(chatroom_routes, "get_db", get_db),
                 patch.object(chatroom_routes, "broadcast_synced", new=AsyncMock()),
                 patch.object(chatroom_routes, "connor_1v1_on_message"),
-                patch.object(chatroom_routes, "_with_link_previews", new=AsyncMock(side_effect=lambda text, atts: atts)),
+                patch.object(chatroom_routes, "_with_link_previews", new=AsyncMock(side_effect=lambda text, atts, **_: atts)),
                 patch.object(chatroom_routes, "with_band_vibration_attachment", new=AsyncMock(side_effect=lambda msg_id, atts: atts)),
                 patch.object(chatroom_routes, "synthesize_message_tts_later") as synthesize,
                 patch.object(chatroom_routes, "_reply_aion", new=AsyncMock()) as aion,
@@ -524,6 +524,75 @@ class ChatroomStreamSafetyTest(unittest.IsolatedAsyncioTestCase):
             events.append(await queue.get())
         self.assertFalse(outcome.used_fallback)
         self.assertNotIn({"type": "aion_reset"}, events)
+
+    async def test_regenerate_ai_message_preserves_later_messages_and_targets_same_ai(self):
+        async with aiosqlite.connect(":memory:") as db:
+            await db.executescript("""
+                CREATE TABLE chatroom_rooms (id TEXT, type TEXT, updated_at REAL);
+                CREATE TABLE chatroom_messages (
+                    id TEXT, room_id TEXT, sender TEXT, content TEXT,
+                    attachments TEXT, reasoning_content TEXT, created_at REAL
+                );
+                INSERT INTO chatroom_rooms VALUES ('room', 'group', 0);
+                INSERT INTO chatroom_messages VALUES ('u1', 'room', 'user', 'hello', '[]', '', 1);
+                INSERT INTO chatroom_messages VALUES ('a1', 'room', 'aion', '[Vertex错误]', '[]', '', 2);
+                INSERT INTO chatroom_messages VALUES ('c1', 'room', 'connor', '正常回复', '[]', '', 3);
+            """)
+
+            @asynccontextmanager
+            async def get_db():
+                yield db
+
+            broadcast_mock = AsyncMock()
+            with (
+                patch.object(chatroom_routes, "get_db", get_db),
+                patch.object(chatroom_routes, "broadcast_synced", new=broadcast_mock),
+                patch.object(chatroom_routes, "_reply_aion", new=AsyncMock()) as aion,
+                patch.object(chatroom_routes, "_reply_connor", new=AsyncMock()) as connor,
+            ):
+                response = await chatroom_routes.regenerate_chatroom_message.__wrapped__(
+                    "a1", chatroom_routes.MsgRegenerate(),
+                )
+                async for _ in response.body_iterator:
+                    pass
+
+                remaining = await chatroom_routes.list_messages("room", limit=50, before=None)
+                self.assertEqual([msg["id"] for msg in remaining], ["u1", "c1"])
+                aion.assert_awaited_once()
+                connor.assert_not_awaited()
+                self.assertEqual([msg["id"] for msg in aion.call_args.args[1]], ["u1", "c1"])
+                deleted_ids = [
+                    call.args[1]["data"]["id"]
+                    for call in broadcast_mock.await_args_list
+                    if call.args[1].get("type") == "chatroom_msg_deleted"
+                ]
+                self.assertEqual(deleted_ids, ["a1"])
+
+    async def test_regenerate_non_ai_messages_returns_error_without_deleting(self):
+        async with aiosqlite.connect(":memory:") as db:
+            await db.executescript("""
+                CREATE TABLE chatroom_rooms (id TEXT, type TEXT, updated_at REAL);
+                CREATE TABLE chatroom_messages (
+                    id TEXT, room_id TEXT, sender TEXT, content TEXT,
+                    attachments TEXT, reasoning_content TEXT, created_at REAL
+                );
+                INSERT INTO chatroom_rooms VALUES ('room', 'group', 0);
+                INSERT INTO chatroom_messages VALUES ('u1', 'room', 'user', 'hello', '[]', '', 1);
+                INSERT INTO chatroom_messages VALUES ('s1', 'room', 'system', 'notice', '[]', '', 2);
+            """)
+
+            @asynccontextmanager
+            async def get_db():
+                yield db
+
+            with patch.object(chatroom_routes, "get_db", get_db):
+                for target_id in ("u1", "s1"):
+                    result = await chatroom_routes.regenerate_chatroom_message.__wrapped__(
+                        target_id, chatroom_routes.MsgRegenerate(),
+                    )
+                    self.assertEqual(result, {"error": "only AI messages can be regenerated"})
+                remaining = await chatroom_routes.list_messages("room", limit=50, before=None)
+                self.assertEqual([msg["id"] for msg in remaining], ["u1", "s1"])
 
 
 if __name__ == "__main__":

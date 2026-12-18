@@ -97,6 +97,7 @@ from capabilities import process_pat_commands
 from game_invites import process_game_invites
 from chat_ambience import process_ambience_commands
 from desktop_presence import process_desktop_commands, maybe_play_desktop_music
+from agy_handoff import process_agy_handoff_commands
 from compositions import process_compositions
 from rps import process_rps_commands, notification_message, attach_to_message, validate_send, reply_round_id
 from app_supervision_ai import (
@@ -1813,6 +1814,16 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                     conv_id, text, after_msg_id=ai_msg_id
                 ),
             )
+            full_text = await process_agy_handoff_commands(
+                full_text,
+                sender="aion",
+                source_type="private",
+                source_id=conv_id,
+                source_msg_id=ai_msg_id,
+                save_system_message=lambda text: _desktop_presence_sys_msg(
+                    conv_id, text, after_msg_id=ai_msg_id
+                ),
+            )
             full_text = await process_compositions(
                 full_text, source_type="private", source_id=conv_id,
                 sender="aion", source_msg_id=ai_msg_id,
@@ -2577,6 +2588,16 @@ async def send_message(conv_id: str, body: MsgCreate):
             full_text = await process_desktop_commands(
                 full_text,
                 sender="aion",
+                save_system_message=lambda text: _desktop_presence_sys_msg(
+                    conv_id, text, after_msg_id=ai_msg_id
+                ),
+            )
+            full_text = await process_agy_handoff_commands(
+                full_text,
+                sender="aion",
+                source_type="private",
+                source_id=conv_id,
+                source_msg_id=ai_msg_id,
                 save_system_message=lambda text: _desktop_presence_sys_msg(
                     conv_id, text, after_msg_id=ai_msg_id
                 ),
@@ -4128,6 +4149,16 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                     conv_id, text, after_msg_id=ai_msg_id
                 ),
             )
+            full_text = await process_agy_handoff_commands(
+                full_text,
+                sender="aion",
+                source_type="private",
+                source_id=conv_id,
+                source_msg_id=ai_msg_id,
+                save_system_message=lambda text: _desktop_presence_sys_msg(
+                    conv_id, text, after_msg_id=ai_msg_id
+                ),
+            )
             full_text = await process_compositions(
                 full_text, source_type="private", source_id=conv_id,
                 sender="aion", source_msg_id=ai_msg_id,
@@ -4681,6 +4712,16 @@ async def stamp_private_message_read(msg_id: str, body: UserReadStampRequest):
             full_text = await process_desktop_commands(
                 full_text,
                 sender="aion",
+                save_system_message=lambda text: _desktop_presence_sys_msg(
+                    conv_id, text, after_msg_id=ai_msg_id
+                ),
+            )
+            full_text = await process_agy_handoff_commands(
+                full_text,
+                sender="aion",
+                source_type="private",
+                source_id=conv_id,
+                source_msg_id=ai_msg_id,
                 save_system_message=lambda text: _desktop_presence_sys_msg(
                     conv_id, text, after_msg_id=ai_msg_id
                 ),

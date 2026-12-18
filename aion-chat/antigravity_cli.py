@@ -19,9 +19,11 @@ from antigravity_image_hook import is_allowed_attachment_read
 
 AGENT_NAME = 'home-companion'
 VISION_AGENT_NAME = 'home-companion-vision'
+STANDARD_AGENT_NAME = 'home-companion-standard'
 CHAT_WORKSPACE = Path(__file__).parent / 'data' / 'antigravity-login'
 PROFILE_SOURCE = Path(__file__).parent / 'prompts' / 'antigravity_companion.md'
 VISION_PROFILE_SOURCE = PROFILE_SOURCE.with_name('antigravity_companion_vision.md')
+STANDARD_PROFILE_SOURCE = PROFILE_SOURCE.with_name('antigravity_companion_standard.md')
 CLI_SETTINGS = Path.home() / '.gemini' / 'antigravity-cli' / 'settings.json'
 CHAT_DENIALS = ('write_file(*)', 'command(*)', 'unsandboxed(*)', 'mcp(*)', 'execute_url(*)')
 MAX_SYSTEM_IDENTITY_CHARS = 1200
@@ -203,6 +205,26 @@ def _render_companion_profile(text: str, *, vision: bool, system_identity: str =
     return f'{text[:idx]}# System Prompt\n\n{identity}\n\n{rule}'
 
 
+def _write_hook_config(workspace: Path) -> Path:
+    hook_path = workspace / '.agents' / 'hooks.json'
+    hook_path.parent.mkdir(parents=True, exist_ok=True)
+    command_parts = [sys.executable, str(Path(__file__).with_name('antigravity_image_hook.py').resolve()),
+                     str((workspace / '.agents/image-input.json').resolve())]
+    if os.name == 'nt':
+        command = subprocess.list2cmdline(command_parts)
+    else:
+        command = shlex.join(command_parts)
+    hooks = json.loads(hook_path.read_text(encoding='utf-8')) if hook_path.exists() else {}
+    hooks['home-image-reader'] = {'PreToolUse': [{'matcher': '*', 'hooks': [
+        {'type': 'command', 'command': command, 'timeout': 10},
+    ]}]}
+    rendered = json.dumps(hooks, ensure_ascii=False, indent=2)
+    existing = hook_path.read_text(encoding='utf-8') if hook_path.is_file() else None
+    if existing != rendered:
+        hook_path.write_text(rendered, encoding='utf-8')
+    return hook_path
+
+
 def prepare_chat_workspace(workspace=CHAT_WORKSPACE, *, vision=False, system_identity=''):
     workspace = Path(workspace)
     source = VISION_PROFILE_SOURCE if vision else PROFILE_SOURCE
@@ -218,18 +240,22 @@ def prepare_chat_workspace(workspace=CHAT_WORKSPACE, *, vision=False, system_ide
     if existing != text:
         target.write_text(text, encoding='utf-8', newline='\n')
     if vision:
-        hook_path = workspace / '.agents' / 'hooks.json'
-        command_parts = [sys.executable, str(Path(__file__).with_name('antigravity_image_hook.py').resolve()),
-                         str((workspace / '.agents/image-input.json').resolve())]
-        if os.name == 'nt':
-            command = subprocess.list2cmdline(command_parts)
-        else:
-            command = shlex.join(command_parts)
-        hooks = json.loads(hook_path.read_text(encoding='utf-8')) if hook_path.exists() else {}
-        hooks['home-image-reader'] = {'PreToolUse': [{'matcher': '*', 'hooks': [
-            {'type': 'command', 'command': command, 'timeout': 10},
-        ]}]}
-        hook_path.write_text(json.dumps(hooks, ensure_ascii=False, indent=2), encoding='utf-8')
+        _write_hook_config(workspace)
+    return workspace
+
+
+def prepare_standard_chat_workspace(workspace=CHAT_WORKSPACE):
+    """Prepare static unstripped ACP companion profile without global plugin inheritance."""
+    workspace = Path(workspace)
+    text = STANDARD_PROFILE_SOURCE.read_text(encoding='utf-8').replace('\r\n', '\n')
+    hook_source = (workspace / '.agents/hooks.json').resolve().as_posix().replace("'", "''")
+    text = text.replace('hooks: [home-image-reader]', "hooks: ['" + hook_source + "']")
+    target = workspace / '.agents' / 'agents' / f'{STANDARD_AGENT_NAME}.md'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    existing = target.read_text(encoding='utf-8').replace('\r\n', '\n') if target.is_file() else None
+    if existing != text:
+        target.write_text(text, encoding='utf-8', newline='\n')
+    _write_hook_config(workspace)
     return workspace
 
 

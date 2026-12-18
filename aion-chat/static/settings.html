@@ -589,6 +589,169 @@ body[data-theme="light"] .danger-btn {
   padding: 0 10px;
   font-size: 12px;
 }
+.sf-voice-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.sf-voice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sf-voice-card {
+  border: 1px solid rgba(255,255,255,0.09);
+  border-radius: 14px;
+  padding: 12px;
+  background: rgba(0,0,0,0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sf-voice-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.sf-voice-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 28px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(139,92,246,0.35);
+  background: rgba(139,92,246,0.16);
+  color: #dcd0ff;
+  font-size: 11px;
+  font-weight: 700;
+}
+.sf-voice-code {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  color: rgba(255,255,255,0.72);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sf-voice-ref {
+  margin: 0;
+  font-size: 12px;
+  color: rgba(255,255,255,0.52);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sf-voice-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.sf-voice-controls .form-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sf-voice-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.sf-voice-btn {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255,255,255,0.16);
+  background: rgba(255,255,255,0.07);
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sf-voice-btn:hover:not(:disabled) {
+  background: rgba(255,255,255,0.12);
+}
+.sf-voice-btn.is-playing {
+  border-color: rgba(25,184,184,0.65);
+  background: rgba(25,184,184,0.2);
+  color: #bfffff;
+}
+.sf-voice-btn.save {
+  border-color: rgba(139,92,246,0.42);
+  background: rgba(139,92,246,0.2);
+}
+.sf-voice-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+body[data-theme="light"] .sf-voice-card {
+  border-color: rgba(70,92,140,0.14);
+  background: rgba(255,255,255,0.72);
+  box-shadow: 0 1px 2px rgba(31,42,68,0.05);
+}
+body[data-theme="light"] .sf-voice-index {
+  border-color: rgba(111,76,220,0.28);
+  background: rgba(111,76,220,0.1);
+  color: #5b3ec8;
+}
+body[data-theme="light"] .sf-voice-code {
+  color: rgba(31,42,68,0.78);
+}
+body[data-theme="light"] .sf-voice-ref {
+  color: rgba(31,42,68,0.56);
+}
+body[data-theme="light"] .sf-voice-btn {
+  border-color: rgba(70,92,140,0.2);
+  background: rgba(255,255,255,0.85);
+  color: #24304f;
+}
+body[data-theme="light"] .sf-voice-btn.is-playing {
+  border-color: rgba(25,184,184,0.55);
+  background: rgba(25,184,184,0.14);
+  color: #087979;
+}
+body[data-theme="light"] .sf-voice-btn.save {
+  border-color: rgba(111,76,220,0.34);
+  background: rgba(111,76,220,0.1);
+  color: #5b3ec8;
+}
+.minimax-extra-section {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255,255,255,0.08);
+}
+.minimax-extra-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.minimax-extra-row {
+  display: grid;
+  grid-template-columns: minmax(130px, 1fr) minmax(180px, 1.4fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.minimax-extra-empty {
+  margin: 0;
+  font-size: 12px;
+  color: rgba(255,255,255,0.48);
+}
+body[data-theme="light"] .minimax-extra-section {
+  border-top-color: rgba(70,92,140,0.14);
+}
+body[data-theme="light"] .minimax-extra-empty {
+  color: rgba(31,42,68,0.52);
+}
 body[data-theme="light"] .image-preset-pill {
   border-color: rgba(70,92,140,0.18);
   background: rgba(255,255,255,0.75);
@@ -659,6 +822,19 @@ body[data-theme="light"] .image-preset-badge {
     width: calc(100vw - 20px);
     bottom: 10px;
   }
+  .sf-voice-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .sf-voice-btn-group {
+    justify-content: flex-end;
+  }
+  .minimax-extra-row {
+    grid-template-columns: 1fr;
+  }
+  .minimax-extra-row .danger-btn {
+    justify-self: flex-end;
+  }
 }
 </style>
 </head>
@@ -676,10 +852,6 @@ body[data-theme="light"] .image-preset-badge {
       </div>
     </div>
 
-    <a class="settings-card" href="/tts-test" style="display:block;padding:20px;color:var(--text);text-decoration:none;margin-bottom:16px">
-      <strong>免费语音试听 →</strong>
-      <p class="hint">直接试听文字，把喜欢的声音加入聊天和小剧场候选。</p>
-    </a>
     <details class="settings-card" id="ttsLoudnessSection">
       <summary>
         <div class="summary-title">
@@ -700,11 +872,35 @@ body[data-theme="light"] .image-preset-badge {
       </div>
     </details>
 
+    <details class="settings-card" id="siliconflowVoicesSection">
+      <summary>
+        <div class="summary-title">
+          <strong>🎙 硅基流动语音命名</strong>
+          <span>给 API 里的硅基流动音色试听并起备注名，全局同步显示</span>
+        </div>
+        <span class="summary-chevron">›</span>
+      </summary>
+      <div class="card-body">
+        <p class="hint">起名后，私聊、群聊、小剧场等所有语音列表都会直接显示你的备注名，底层编码保持不变；留空保存可恢复原名。</p>
+        <div class="field" style="margin-bottom:10px">
+          <label class="form-label" for="sfVoicePreviewText">试听文字</label>
+          <input class="form-input" type="text" id="sfVoicePreviewText" maxlength="200" value="你好，这是当前硅基流动音色的试听效果。" placeholder="输入想用来分辨音色的文字…">
+        </div>
+        <div class="sf-voice-toolbar">
+          <button class="action-btn add" type="button" id="sfVoicesRefreshBtn" onclick="loadSiliconflowVoices()">刷新音色列表</button>
+          <button class="action-btn primary" type="button" id="sfVoicesSaveAllBtn" onclick="saveAllSiliconflowVoiceAliases()" disabled>保存全部命名</button>
+        </div>
+        <p class="hint" id="sfVoicesStatus" role="status">展开后点击“刷新音色列表”即可加载。</p>
+        <div id="sfVoicesList" class="sf-voice-list"></div>
+        <audio id="sfVoicePreviewAudio" preload="none" hidden></audio>
+      </div>
+    </details>
+
     <details class="settings-card">
       <summary>
         <div class="summary-title">
           <strong>🎙 MiniMax 克隆语音</strong>
-          <span>独立订阅 Key 与两个克隆音色，不影响硅基流动和 Edge</span>
+          <span>独立订阅 Key 与多个克隆音色，不影响硅基流动和 Edge</span>
         </div>
         <span class="summary-chevron">›</span>
       </summary>
@@ -731,6 +927,14 @@ body[data-theme="light"] .image-preset-badge {
           <div class="field">
             <label class="form-label" id="minimaxConnorVoiceLabel" for="minimaxConnorVoiceInput">第二 AI 的克隆音色 ID</label>
             <input class="form-input mono-input" type="text" id="minimaxConnorVoiceInput" placeholder="粘贴第二个 voice_id" autocomplete="off">
+          </div>
+        </div>
+        <div class="minimax-extra-section">
+          <p class="sub-title">更多自定义音色</p>
+          <p class="hint">想加几个就加几个（显示名称可选，留空直接显示 voice_id），保存后同步出现在所有音色列表。</p>
+          <div id="minimaxExtraVoicesList" class="minimax-extra-list"></div>
+          <div class="section-actions">
+            <button class="action-btn add" type="button" onclick="addMinimaxExtraVoice()">＋ 添加 MiniMax 音色</button>
           </div>
         </div>
       </div>
@@ -814,6 +1018,23 @@ body[data-theme="light"] .image-preset-badge {
       <div class="card-body">
         <p class="hint">所有线路（包括新增模型）自动使用实时流式。日常回复最多 3000 字符，小剧场使用独立额度；仅对明显异常或持续的大段重复自动停止，也可以随时手动停止。</p>
         <div id="modelTransportModeList" class="route-list"></div>
+      </div>
+    </details>
+
+    <details class="settings-card">
+      <summary>
+        <div class="summary-title">
+          <strong>AGY ACP 提示词模式</strong>
+          <span id="agyStripPromptSummary">标准官方模式（保留官方提示词与工具，推荐）</span>
+        </div>
+        <span class="summary-chevron">›</span>
+      </summary>
+      <div class="card-body">
+        <label class="check-field">
+          <input type="checkbox" id="agyStripPromptInput" onchange="updateAgyStripPromptSummary()">
+          开启精简去壳模式（剥离 AGY 官方默认提示词与内置工具）
+        </label>
+        <p class="hint">默认关闭：保留 AGY 官方完整系统提示词与原生工具（仅隔离本机开发插件/MCP，并用 Hook 拦截误触），更贴合官方条款；每轮多约 5k 输入 token。若感觉新模型语气偏差，可打开切回原精简模式。保存后下一轮对话自动热切换，无需重启，建议稳定使用勿频繁来回开关。</p>
       </div>
     </details>
 
@@ -1134,6 +1355,15 @@ function renderModelTransportModes() {
 
 function collectModelTransportModes() {
   return {}; // Retire historical per-model switches on the next settings save.
+}
+
+function updateAgyStripPromptSummary() {
+  var el = $("agyStripPromptSummary");
+  var input = $("agyStripPromptInput");
+  if (!el || !input) return;
+  el.textContent = input.checked
+    ? "精简去壳模式（剥离官方提示词，省约 5k token）"
+    : "标准官方模式（保留官方提示词与工具，推荐）";
 }
 
 function newCustomModel() {
@@ -1693,6 +1923,12 @@ function updateAsrProviderUi(usePreset) {
   $("minimaxConnorVoiceInput").value = s.minimax_connor_voice_id || "";
   $("minimaxAionVoiceLabel").textContent = (s.minimax_aion_name || "AI") + " 的克隆音色 ID";
   $("minimaxConnorVoiceLabel").textContent = (s.minimax_connor_name || "第二 AI") + " 的克隆音色 ID";
+  minimaxExtraVoices = Array.isArray(s.minimax_extra_voices)
+    ? s.minimax_extra_voices.map(function(item) {
+        return { name: String(item?.name || ""), voice_id: String(item?.voice_id || "") };
+      })
+    : [];
+  renderMinimaxExtraVoices();
   $("tavilyApiKeyInput").value = s.tavily_api_key || "";
   $("neteaseMusicUInput").value = s.netease_music_u || "";
   $("luckinMcpEnabledInput").checked = !!s.luckin_mcp_enabled;
@@ -1703,9 +1939,22 @@ function updateAsrProviderUi(usePreset) {
   customModelRoutes = normalizeRoutesForUi(s.custom_model_routes || []);
   renderCustomRoutes();
   renderModelTransportModes();
+  $("agyStripPromptInput").checked = !!s.agy_strip_prompt;
+  updateAgyStripPromptSummary();
   refreshPhoneScreenStatus();
   refreshFloatingChatStatus();
   refreshMediaCacheStatus();
+  var openSection = new URLSearchParams(location.search).get("section");
+  if (location.hash === "#siliconflowVoicesSection" || openSection === "siliconflow-voices") {
+    var sfSection = $("siliconflowVoicesSection");
+    if (sfSection) {
+      sfSection.open = true;
+      loadSiliconflowVoices();
+      setTimeout(function() {
+        try { sfSection.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (_) {}
+      }, 60);
+    }
+  }
 })();
 
 function elevenSettings() {
@@ -1770,8 +2019,16 @@ async function saveSettings() {
     showToast(err.message || "自定义模型线路填写不完整");
     return;
   }
+  var collectedMinimaxExtraVoices = [];
+  try {
+    collectedMinimaxExtraVoices = collectMinimaxExtraVoices();
+  } catch (err) {
+    showToast(err.message || "MiniMax 新增音色填写不完整");
+    return;
+  }
   var collapsedState = currentRouteCollapsedState();
   var imageUiState = currentImagePresetUiState();
+  var sfAliasesPayload = getLoadedSiliconflowAliasesPayload();
   var saveRes = await api("PUT", "/api/settings", {
     ...asrConfig,
     gemini_key: $("geminiKeyInput").value.trim(),
@@ -1788,11 +2045,13 @@ async function saveSettings() {
     image_gen_active_preset_id: collectedImagePresets.activeId,
     ...(imageGenProvider === "flowai" ? {flowai_image_model: flowModel} : {}),
     siliconflow_key: $("sfKeyInput").value.trim(),
+    ...(sfAliasesPayload ? {siliconflow_voice_aliases: sfAliasesPayload} : {}),
     minimax_tts_key: $("minimaxTtsKeyInput").value.trim(),
     ...elevenSettings(),
     minimax_tts_model: $("minimaxTtsModelInput").value,
     minimax_aion_voice_id: $("minimaxAionVoiceInput").value.trim(),
     minimax_connor_voice_id: $("minimaxConnorVoiceInput").value.trim(),
+    minimax_extra_voices: collectedMinimaxExtraVoices,
     tavily_api_key: $("tavilyApiKeyInput").value.trim(),
     netease_music_u: $("neteaseMusicUInput").value.trim(),
     luckin_mcp_enabled: $("luckinMcpEnabledInput").checked,
@@ -1801,7 +2060,8 @@ async function saveSettings() {
     luckin_default_latitude: $("luckinLatitudeInput").value.trim(),
     luckin_default_shop_keyword: $("luckinShopKeywordInput").value.trim(),
     custom_model_routes: customRoutes,
-    model_transport_modes: collectModelTransportModes()
+    model_transport_modes: collectModelTransportModes(),
+    agy_strip_prompt: $("agyStripPromptInput").checked
   });
   imageGenPresets = normalizeImagePresetsForUi(
     saveRes.image_gen_api_presets || collectedImagePresets.presets,
@@ -1811,6 +2071,9 @@ async function saveSettings() {
   renderImageGenPresets();
   customModelRoutes = normalizeRoutesForUi(customRoutes, collapsedState);
   renderCustomRoutes();
+  minimaxExtraVoices = collectedMinimaxExtraVoices;
+  renderMinimaxExtraVoices();
+  syncVoiceAliasCaches(sfAliasesPayload);
   showToast("✅ 已保存，模型列表刷新后可选择新模型");
 }
 
@@ -1943,6 +2206,385 @@ function setFloatingChatEnabled(enabled) {
 }
 document.addEventListener('visibilitychange', refreshFloatingChatStatus);
 window.addEventListener('focus', refreshFloatingChatStatus);
+</script>
+<script>
+var minimaxExtraVoices = [];
+
+function syncMinimaxExtraVoicesFromDom() {
+  var list = $("minimaxExtraVoicesList");
+  if (!list) return;
+  var rows = list.querySelectorAll(".minimax-extra-row");
+  if (!rows.length) return;
+  minimaxExtraVoices = Array.from(rows).map(function(row) {
+    return {
+      name: (row.querySelector(".minimax-extra-name")?.value || "").trim(),
+      voice_id: (row.querySelector(".minimax-extra-id")?.value || "").trim()
+    };
+  });
+}
+
+function renderMinimaxExtraVoices() {
+  var list = $("minimaxExtraVoicesList");
+  if (!list) return;
+  if (!minimaxExtraVoices.length) {
+    var empty = document.createElement("p");
+    empty.className = "minimax-extra-empty";
+    empty.textContent = "暂无额外音色，点击下方按钮即可随时添加。";
+    list.replaceChildren(empty);
+    return;
+  }
+  var frag = document.createDocumentFragment();
+  minimaxExtraVoices.forEach(function(item, idx) {
+    var row = document.createElement("div");
+    row.className = "minimax-extra-row";
+
+    var nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "form-input minimax-extra-name";
+    nameInput.maxLength = 80;
+    nameInput.value = item.name || "";
+    nameInput.placeholder = "显示名称（可选，如：旁白）";
+
+    var idInput = document.createElement("input");
+    idInput.type = "text";
+    idInput.className = "form-input mono-input minimax-extra-id";
+    idInput.autocomplete = "off";
+    idInput.value = item.voice_id || "";
+    idInput.placeholder = "粘贴 MiniMax voice_id";
+
+    var delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "ghost-btn danger-btn";
+    delBtn.textContent = "✕ 删除";
+    delBtn.addEventListener("click", function() {
+      removeMinimaxExtraVoice(idx);
+    });
+
+    row.append(nameInput, idInput, delBtn);
+    frag.appendChild(row);
+  });
+  list.replaceChildren(frag);
+}
+
+function addMinimaxExtraVoice() {
+  syncMinimaxExtraVoicesFromDom();
+  minimaxExtraVoices.push({ name: "", voice_id: "" });
+  renderMinimaxExtraVoices();
+  var inputs = document.querySelectorAll("#minimaxExtraVoicesList .minimax-extra-name");
+  if (inputs.length) inputs[inputs.length - 1].focus();
+}
+
+function removeMinimaxExtraVoice(index) {
+  syncMinimaxExtraVoicesFromDom();
+  minimaxExtraVoices.splice(index, 1);
+  renderMinimaxExtraVoices();
+}
+
+function collectMinimaxExtraVoices() {
+  syncMinimaxExtraVoicesFromDom();
+  var pattern = /^[A-Za-z][A-Za-z0-9_-]{7,255}$/;
+  var seen = new Set();
+  var result = [];
+  for (var i = 0; i < minimaxExtraVoices.length; i++) {
+    var name = String(minimaxExtraVoices[i].name || "").trim().slice(0, 80);
+    var voiceId = String(minimaxExtraVoices[i].voice_id || "").trim();
+    if (!name && !voiceId) continue;
+    if (!voiceId) {
+      throw new Error("请填写新增 MiniMax 音色的 voice_id，或删除空白行");
+    }
+    if (!pattern.test(voiceId)) {
+      throw new Error("新增 MiniMax 音色「" + (name || voiceId) + "」的 voice_id 格式不正确");
+    }
+    if (seen.has(voiceId)) continue;
+    seen.add(voiceId);
+    result.push({ name: name, voice_id: voiceId });
+  }
+  return result;
+}
+
+var sfVoices = [];
+var sfVoicesLoaded = false;
+var sfVoicePreviewCache = new Map();
+var sfVoicePreviewController = null;
+var sfVoicePreviewSerial = 0;
+var sfVoicePlayingId = "";
+
+function stopSiliconflowVoicePreview() {
+  sfVoicePreviewSerial += 1;
+  if (sfVoicePreviewController) {
+    sfVoicePreviewController.abort();
+    sfVoicePreviewController = null;
+  }
+  var audio = $("sfVoicePreviewAudio");
+  if (audio) {
+    audio.pause();
+    audio.removeAttribute("src");
+  }
+  sfVoicePlayingId = "";
+  updateSiliconflowPreviewButtons();
+}
+
+function updateSiliconflowPreviewButtons() {
+  document.querySelectorAll(".sf-voice-btn.preview").forEach(function(btn) {
+    var playing = btn.dataset.voiceId === sfVoicePlayingId && sfVoicePlayingId !== "";
+    btn.textContent = playing ? "停止" : "试听";
+    btn.classList.toggle("is-playing", playing);
+  });
+}
+
+function getLoadedSiliconflowAliasesPayload() {
+  if (!sfVoicesLoaded || !sfVoices.length) return null;
+  var payload = {};
+  document.querySelectorAll(".sf-voice-alias-input").forEach(function(input) {
+    var vid = input.dataset.voiceId || "";
+    if (vid) payload[vid] = input.value.trim();
+  });
+  return payload;
+}
+
+function syncVoiceAliasCaches(aliases) {
+  if (aliases && typeof aliases === "object") {
+    sfVoices.forEach(function(voice) {
+      var vid = voice.id || voice.uri || "";
+      if (!vid || !(vid in aliases)) return;
+      var alias = String(aliases[vid] || "").trim();
+      voice.alias = alias;
+      voice.customName = alias || voice.originalName || vid;
+    });
+  }
+  try { localStorage.removeItem("chatroom_tts_voices_v1"); } catch (_) {}
+  try {
+    if (window.parent && window.parent !== window && typeof window.parent.refreshTTSVoices === "function") {
+      window.parent.refreshTTSVoices();
+    }
+  } catch (_) {}
+}
+
+async function previewSiliconflowVoice(voice) {
+  var vid = voice.id || voice.uri || "";
+  if (!vid) return;
+  if (sfVoicePlayingId === vid) {
+    stopSiliconflowVoicePreview();
+    $("sfVoicesStatus").textContent = "已停止试听。";
+    return;
+  }
+  var sample = ($("sfVoicePreviewText")?.value || "").trim();
+  if (!sample) {
+    showToast("请先输入一段试听文字");
+    $("sfVoicePreviewText")?.focus();
+    return;
+  }
+  stopSiliconflowVoicePreview();
+  var reqId = sfVoicePreviewSerial;
+  sfVoicePreviewController = new AbortController();
+  var cacheKey = vid + "\n" + sample;
+  var label = voice.alias || voice.originalName || vid;
+  $("sfVoicesStatus").textContent = "正在生成「" + label + "」试听音频…";
+  try {
+    var audioUrl = sfVoicePreviewCache.get(cacheKey);
+    if (!audioUrl) {
+      var resp = await fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: sample, voice: vid }),
+        signal: sfVoicePreviewController.signal
+      });
+      if (!resp.ok) {
+        var errText = "试听失败";
+        try {
+          var errJson = await resp.json();
+          errText = errJson.error || errJson.detail || errText;
+        } catch (_) {}
+        throw new Error(errText);
+      }
+      var blob = await resp.blob();
+      if (reqId !== sfVoicePreviewSerial) return;
+      if (!blob.size) throw new Error("未收到音频数据");
+      audioUrl = URL.createObjectURL(blob);
+      sfVoicePreviewCache.set(cacheKey, audioUrl);
+    }
+    if (reqId !== sfVoicePreviewSerial) return;
+    var audio = $("sfVoicePreviewAudio");
+    audio.src = audioUrl;
+    sfVoicePlayingId = vid;
+    updateSiliconflowPreviewButtons();
+    $("sfVoicesStatus").textContent = "正在试听：" + label;
+    await audio.play();
+  } catch (err) {
+    if (reqId !== sfVoicePreviewSerial || err.name === "AbortError") return;
+    sfVoicePlayingId = "";
+    updateSiliconflowPreviewButtons();
+    $("sfVoicesStatus").textContent = "试听失败：" + (err.message || "未知错误");
+  } finally {
+    if (reqId === sfVoicePreviewSerial) sfVoicePreviewController = null;
+  }
+}
+
+async function saveSiliconflowVoiceAliases(aliasesMap, statusMsg) {
+  var saveAllBtn = $("sfVoicesSaveAllBtn");
+  if (saveAllBtn) saveAllBtn.disabled = true;
+  try {
+    var res = await api("PUT", "/api/tts/siliconflow-voices/aliases", { aliases: aliasesMap });
+    syncVoiceAliasCaches(aliasesMap);
+    renderSiliconflowVoices();
+    $("sfVoicesStatus").textContent = statusMsg || ("已保存命名（共 " + Object.keys(res.aliases || {}).length + " 个已备注音色）");
+    showToast("✅ 已保存音色名称");
+  } catch (err) {
+    showToast(err.message || "保存音色名称失败");
+  } finally {
+    if (saveAllBtn) saveAllBtn.disabled = !sfVoices.length;
+  }
+}
+
+async function saveAllSiliconflowVoiceAliases() {
+  var payload = getLoadedSiliconflowAliasesPayload();
+  if (!payload) return;
+  await saveSiliconflowVoiceAliases(payload, "已保存全部硅基流动音色命名。");
+}
+
+function renderSiliconflowVoices() {
+  var list = $("sfVoicesList");
+  if (!list) return;
+  var frag = document.createDocumentFragment();
+  sfVoices.forEach(function(voice, idx) {
+    var vid = voice.id || voice.uri || "";
+    var originalName = voice.originalName || voice.customName || voice.name || vid;
+    var card = document.createElement("div");
+    card.className = "sf-voice-card";
+
+    var meta = document.createElement("div");
+    meta.className = "sf-voice-meta";
+    var badge = document.createElement("span");
+    badge.className = "sf-voice-index";
+    badge.textContent = "#" + (idx + 1);
+    var code = document.createElement("span");
+    code.className = "sf-voice-code mono-input";
+    code.textContent = vid && originalName !== vid ? (originalName + " · " + vid) : (vid || originalName);
+    code.title = vid || originalName;
+    meta.append(badge, code);
+    card.appendChild(meta);
+
+    var refText = String(voice.text || "").trim();
+    if (refText) {
+      var ref = document.createElement("p");
+      ref.className = "sf-voice-ref";
+      ref.textContent = "参考文本：" + refText;
+      ref.title = refText;
+      card.appendChild(ref);
+    }
+
+    var controls = document.createElement("div");
+    controls.className = "sf-voice-controls";
+
+    var input = document.createElement("input");
+    input.type = "text";
+    input.className = "form-input sf-voice-alias-input";
+    input.maxLength = 80;
+    input.value = voice.alias || "";
+    input.dataset.voiceId = vid;
+    input.placeholder = "输入好记的名字（留空恢复原名）";
+    input.addEventListener("keydown", function(ev) {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        var single = {};
+        single[vid] = input.value.trim();
+        saveSiliconflowVoiceAliases(single, "已更新「" + (input.value.trim() || originalName) + "」。");
+      }
+    });
+
+    var btnGroup = document.createElement("div");
+    btnGroup.className = "sf-voice-btn-group";
+
+    var previewBtn = document.createElement("button");
+    previewBtn.type = "button";
+    previewBtn.className = "sf-voice-btn preview";
+    previewBtn.dataset.voiceId = vid;
+    previewBtn.textContent = sfVoicePlayingId === vid ? "停止" : "试听";
+    previewBtn.classList.toggle("is-playing", sfVoicePlayingId === vid);
+    previewBtn.addEventListener("click", function() {
+      previewSiliconflowVoice(voice);
+    });
+
+    var saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "sf-voice-btn save";
+    saveBtn.textContent = "保存";
+    saveBtn.addEventListener("click", function() {
+      var single = {};
+      single[vid] = input.value.trim();
+      saveSiliconflowVoiceAliases(single, "已保存「" + (input.value.trim() || originalName) + "」。");
+    });
+
+    btnGroup.append(previewBtn, saveBtn);
+    controls.append(input, btnGroup);
+    card.appendChild(controls);
+    frag.appendChild(card);
+  });
+  list.replaceChildren(frag);
+  if ($("sfVoicesSaveAllBtn")) $("sfVoicesSaveAllBtn").disabled = !sfVoices.length;
+}
+
+async function loadSiliconflowVoices() {
+  var statusEl = $("sfVoicesStatus");
+  var refreshBtn = $("sfVoicesRefreshBtn");
+  var saveAllBtn = $("sfVoicesSaveAllBtn");
+  if (refreshBtn) refreshBtn.disabled = true;
+  if (saveAllBtn) saveAllBtn.disabled = true;
+  if (statusEl) statusEl.textContent = "正在拉取硅基流动音色列表…";
+  try {
+    var data = await api("GET", "/api/tts/siliconflow-voices", undefined, { timeoutMs: 20000 });
+    sfVoices = Array.isArray(data.voices) ? data.voices : [];
+    sfVoicesLoaded = true;
+    renderSiliconflowVoices();
+    if (!data.has_key) {
+      statusEl.textContent = data.error || "请先配置硅基流动 API Key 并保存。";
+    } else if (data.error) {
+      statusEl.textContent = data.error;
+    } else if (!sfVoices.length) {
+      statusEl.textContent = "当前硅基流动账号下还没有自定义音色。";
+    } else {
+      var namedCount = sfVoices.filter(function(v) { return !!v.alias; }).length;
+      statusEl.textContent = "已加载 " + sfVoices.length + " 个音色（已命名 " + namedCount + " 个）。试听后填好名字保存即可。";
+    }
+  } catch (err) {
+    sfVoices = [];
+    renderSiliconflowVoices();
+    if (statusEl) statusEl.textContent = "加载失败：" + (err.message || "网络异常");
+  } finally {
+    if (refreshBtn) refreshBtn.disabled = false;
+    if (saveAllBtn) saveAllBtn.disabled = !sfVoices.length;
+  }
+}
+
+(function bindSiliconflowVoicesSection() {
+  var section = $("siliconflowVoicesSection");
+  if (section) {
+    section.addEventListener("toggle", function() {
+      if (section.open && !sfVoicesLoaded) {
+        loadSiliconflowVoices();
+      }
+    });
+  }
+  var audio = $("sfVoicePreviewAudio");
+  if (audio) {
+    audio.addEventListener("ended", function() {
+      sfVoicePlayingId = "";
+      updateSiliconflowPreviewButtons();
+      if ($("sfVoicesStatus")) $("sfVoicesStatus").textContent = "试听完成。";
+    });
+    audio.addEventListener("error", function() {
+      sfVoicePlayingId = "";
+      updateSiliconflowPreviewButtons();
+      if ($("sfVoicesStatus")) $("sfVoicesStatus").textContent = "音频播放失败，请重试。";
+    });
+  }
+  window.addEventListener("pagehide", stopSiliconflowVoicePreview);
+  var prevVisibilityHook = window.onAionSubPageVisibilityChanged;
+  window.onAionSubPageVisibilityChanged = function(visible) {
+    if (!visible) stopSiliconflowVoicePreview();
+    if (typeof prevVisibilityHook === "function") prevVisibilityHook(visible);
+  };
+})();
 </script>
 </body>
 </html>

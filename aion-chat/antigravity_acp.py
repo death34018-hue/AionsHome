@@ -29,8 +29,98 @@ IDLE_TIMEOUT = 30 * 60
 MAX_WORKER_TURNS = 40
 MAX_WORKER_AGE = 2 * 3600
 BACKGROUND_COOLDOWN = 1.5
+STANDARD_BACKGROUND_COOLDOWN = 6.0
 CANCEL_WAIT_TIMEOUT = 3.0
 SESSION_CLOSE_TIMEOUT = 3.0
+COLD_START_RETRY_DELAY = 2.0
+_COLD_START_CATALOG_ERROR = 'ACP 冷启动拉取模型列表失败（网络波动），请稍后重试'
+MAX_MEDIA_BYTES = 20 * 1024 * 1024
+
+_AUDIO_EXT_MIME = {
+    '.webm': 'audio/webm',
+    '.mp4': 'audio/mp4',
+    '.m4a': 'audio/mp4',
+    '.wav': 'audio/wav',
+    '.wave': 'audio/wav',
+    '.mp3': 'audio/mpeg',
+    '.ogg': 'audio/ogg',
+    '.opus': 'audio/ogg',
+    '.aac': 'audio/aac',
+    '.flac': 'audio/flac',
+}
+
+_VIDEO_EXT_MIME = {
+    '.mp4': 'video/mp4',
+    '.webm': 'video/webm',
+    '.mov': 'video/quicktime',
+}
+
+
+def _image_mime_type(path: Path) -> str:
+    return mimetypes.guess_type(path.name)[0] or 'image/jpeg'
+
+
+def _audio_mime_type(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix in _AUDIO_EXT_MIME:
+        return _AUDIO_EXT_MIME[suffix]
+    guessed = mimetypes.guess_type(path.name)[0] or 'audio/wav'
+    if guessed.startswith('video/'):
+        return 'audio/' + guessed[len('video/'):]
+    return guessed
+
+
+def _video_mime_type(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix in _VIDEO_EXT_MIME:
+        return _VIDEO_EXT_MIME[suffix]
+    return mimetypes.guess_type(path.name)[0] or 'video/mp4'
+
+
+def _read_media_bytes(path: Path, *, label: str) -> bytes:
+    if path.stat().st_size > MAX_MEDIA_BYTES:
+        raise agy.AntigravityError(f'{label}超过 ACP 20MB 上限，请压缩后再发送')
+    raw = path.read_bytes()
+    if len(raw) > MAX_MEDIA_BYTES:
+        raise agy.AntigravityError(f'{label}超过 ACP 20MB 上限，请压缩后再发送')
+    return raw
+
+
+class _ColdStartModelCatalogError(agy.AntigravityError):
+    """Raised when ACP cold-started without loading its upstream model catalog."""
+
+
+def _inspect_model_catalog(new_result) -> str:
+    """Return 'empty', 'populated', or 'unknown' for a session/new payload."""
+    if not isinstance(new_result, dict):
+        return 'unknown'
+    options = new_result.get('configOptions')
+    if not isinstance(options, list):
+        options = []
+    models_block = new_result.get('models')
+    available_models = (
+        models_block.get('availableModels')
+        if isinstance(models_block, dict) and isinstance(models_block.get('availableModels'), list)
+        else None
+    )
+    model_opt = next((o for o in options if isinstance(o, dict) and o.get('id') == 'model'), None)
+    model_choices = (
+        model_opt.get('options')
+        if isinstance(model_opt, dict) and isinstance(model_opt.get('options'), list)
+        else None
+    )
+    if (
+        (available_models is not None and len(available_models) == 0)
+        or model_opt is None
+        or (model_choices is not None and len(model_choices) == 0)
+    ):
+        return 'empty'
+    if (
+        (available_models is not None and len(available_models) > 0)
+        or (model_choices is not None and len(model_choices) > 0)
+    ):
+        return 'populated'
+    return 'unknown'
 
 
 class _PriorityGate:
@@ -93,13 +183,17 @@ _last_completed_loop = None
 
 class _Session:
     def __init__(self, process, attachments=(), *, next_id=0, initialized=False,
-                 supports_images=False, supports_close=False):
+                 supports_images=False, supports_audio=False,
+                 supports_embedded_context=False, supports_close=False, strict_companion=True):
         self.process = process
         self.id = None
         self.next_id = next_id
         self.initialized = initialized
         self.supports_images = supports_images
+        self.supports_audio = supports_audio
+        self.supports_embedded_context = supports_embedded_context
         self.supports_close = supports_close
+        self.strict_companion = strict_companion
         self.commands_checked = False
         self.early_commands = {}
         self.attachments = tuple(attachments)
@@ -112,13 +206,15 @@ class _Session:
         call = update.get('toolCallId')
         if is_allowed_attachment_read('read_file', update.get('rawInput'), self.attachments):
             self.reads.add(call)
-        if call not in self.reads:
+        if call in self.reads:
+            if update.get('status') == 'failed':
+                raise agy.AntigravityError('AGY 语音附件读取失败')
+            return
+        if self.strict_companion:
             raise agy.AntigravityError('ACP 陪伴模式出现原生工具调用，已停止')
-        if update.get('status') == 'failed':
-            raise agy.AntigravityError('AGY 语音附件读取失败')
 
     def check_commands(self, commands):
-        if any(command['name'] not in _COMPANION_COMMANDS for command in commands):
+        if self.strict_companion and any(command['name'] not in _COMPANION_COMMANDS for command in commands):
             raise agy.AntigravityError('ACP 未加载精简陪伴配置，已停止调用')
         self.commands_checked = True
 
@@ -174,27 +270,40 @@ class _Session:
         if init.get('protocolVersion') != 1:
             raise agy.AntigravityError('ACP 协议版本不兼容')
         caps = init.get('agentCapabilities') or {}
-        self.supports_images = bool((caps.get('promptCapabilities') or {}).get('image'))
+        prompt_caps = caps.get('promptCapabilities') or {}
+        self.supports_images = bool(prompt_caps.get('image'))
+        self.supports_audio = bool(prompt_caps.get('audio'))
+        self.supports_embedded_context = bool(prompt_caps.get('embeddedContext'))
         session_caps = caps.get('sessionCapabilities') or caps.get('session_capabilities') or {}
         self.supports_close = isinstance(session_caps.get('close'), dict)
         self.initialized = True
         return init
 
-    async def configure(self, workspace, model, has_images):
+    async def configure(self, workspace, model, has_images, has_videos=False):
         if not self.initialized:
             await self.initialize()
         if has_images and not self.supports_images:
             raise agy.AntigravityError('当前 ACP 服务不支持图片')
+        if has_videos and not self.supports_embedded_context:
+            raise agy.AntigravityError('当前 ACP 服务不支持视频附件，请升级 agy CLI 至 1.5.27 及以上')
         new = await self.request('session/new', {'cwd': str(workspace), 'mcpServers': []})
         self.id = new['sessionId']
         if self.id in self.early_commands:
             self.check_commands(self.early_commands.pop(self.id))
+        catalog_state = _inspect_model_catalog(new)
+        if catalog_state == 'empty':
+            raise _ColdStartModelCatalogError(_COLD_START_CATALOG_ERROR)
         family, level = model.rsplit('-', 1)
         options = new['configOptions']
         for key, desired in [('model', family), ('thought_level', level)]:
             if next((o.get('currentValue') for o in options if o['id'] == key), None) != desired:
-                response = await self.request('session/set_config_option', {
-                    'sessionId': self.id, 'configId': key, 'value': desired})
+                try:
+                    response = await self.request('session/set_config_option', {
+                        'sessionId': self.id, 'configId': key, 'value': desired})
+                except agy.AntigravityError as exc:
+                    if key == 'model' and catalog_state != 'populated' and 'unknown model id' in str(exc).lower():
+                        raise _ColdStartModelCatalogError(_COLD_START_CATALOG_ERROR) from exc
+                    raise
                 options = response['configOptions']
         selected = {o['id']: o.get('currentValue') for o in options}
         if selected.get('model') != family or selected.get('thought_level') != level:
@@ -202,12 +311,28 @@ class _Session:
         while not self.commands_checked:
             await self.read()
 
-    async def reply(self, prompt, image_paths):
+    async def reply(self, prompt, image_paths, audio_paths=(), video_paths=()):
         blocks = [{'type': 'text', 'text': prompt}]
         for filename in image_paths:
             path = Path(filename)
-            blocks.append({'type': 'image', 'mimeType': mimetypes.guess_type(path.name)[0],
+            blocks.append({'type': 'image', 'mimeType': _image_mime_type(path),
                            'data': base64.b64encode(path.read_bytes()).decode('ascii')})
+        for filename in audio_paths:
+            path = Path(filename)
+            raw = _read_media_bytes(path, label='音频附件')
+            blocks.append({'type': 'audio', 'mimeType': _audio_mime_type(path),
+                           'data': base64.b64encode(raw).decode('ascii')})
+        for filename in video_paths:
+            path = Path(filename)
+            raw = _read_media_bytes(path, label='视频附件')
+            blocks.append({
+                'type': 'resource',
+                'resource': {
+                    'uri': path.resolve().as_uri(),
+                    'mimeType': _video_mime_type(path),
+                    'blob': base64.b64encode(raw).decode('ascii'),
+                },
+            })
         self.active_prompt_id = await self.send_request('session/prompt', {'sessionId': self.id, 'prompt': blocks})
         self.prompt_done = False
         has_text = False
@@ -269,28 +394,32 @@ class _Session:
 
 
 class _Worker:
-    def __init__(self, binary, workspace, agent, process, stderr_task, loop, profile_hash=''):
+    def __init__(self, binary, workspace, agent, process, stderr_task, loop, profile_hash='', *, strip_prompt=False):
         self.binary = binary
         self.workspace = workspace
         self.agent = agent
         self.profile_hash = profile_hash
+        self.strip_prompt = strip_prompt
         self.process = process
         self.stderr_task = stderr_task
         self.loop = loop
         self.next_id = 0
         self.supports_images = False
+        self.supports_audio = False
+        self.supports_embedded_context = False
         self.supports_close = False
         self.idle_handle = None
         self.idle_token = 0
         self.started_at = time.monotonic()
         self.turns = 0
 
-    def matches(self, binary, workspace, agent, profile_hash=''):
+    def matches(self, binary, workspace, agent, profile_hash='', *, strip_prompt=False):
         return (
             self.binary == binary
             and self.workspace == workspace
             and self.agent == agent
             and self.profile_hash == profile_hash
+            and self.strip_prompt == strip_prompt
         )
 
     def needs_rotation(self):
@@ -363,13 +492,13 @@ async def _close_worker():
         await worker.close()
 
 
-async def _acquire_worker(binary, workspace, agent, profile_hash=''):
+async def _acquire_worker(binary, workspace, agent, profile_hash='', *, strip_prompt=False):
     global _worker, _worker_loop
     loop = asyncio.get_running_loop()
     if _worker is not None:
         if (
-            agent == agy.AGENT_NAME
-            and _worker.matches(binary, workspace, agent, profile_hash)
+            agent in (agy.AGENT_NAME, agy.STANDARD_AGENT_NAME)
+            and _worker.matches(binary, workspace, agent, profile_hash, strip_prompt=strip_prompt)
             and _worker.is_alive()
             and not _worker.needs_rotation()
         ):
@@ -377,20 +506,30 @@ async def _acquire_worker(binary, workspace, agent, profile_hash=''):
             return _worker, True
         await _close_worker()
 
+    cmd = (
+        [binary, 'acp', '--stdio', '--disable-telemetry', '--agent', agent,
+         '--include-default-customizations=false']
+        if strip_prompt
+        else [binary, 'acp', '--stdio', '--agent', agent]
+    )
     process = await asyncio.create_subprocess_exec(
-        binary, 'acp', '--stdio', '--disable-telemetry', '--agent', agent,
-        '--include-default-customizations=false',
+        *cmd,
         cwd=workspace, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE, limit=8 * 1024 * 1024, **agy._process_options(),
     )
     stderr_task = asyncio.create_task(agy._read_stderr(process.stderr))
-    worker = _Worker(binary, workspace, agent, process, stderr_task, loop, profile_hash=profile_hash)
+    worker = _Worker(
+        binary, workspace, agent, process, stderr_task, loop,
+        profile_hash=profile_hash, strip_prompt=strip_prompt,
+    )
     try:
         init_session = _Session(process)
         async with asyncio.timeout(45):
             await init_session.initialize()
         worker.next_id = init_session.next_id
         worker.supports_images = init_session.supports_images
+        worker.supports_audio = init_session.supports_audio
+        worker.supports_embedded_context = init_session.supports_embedded_context
         worker.supports_close = init_session.supports_close
     except TimeoutError as exc:
         await worker.close()
@@ -440,75 +579,132 @@ def _stage_audio(stack, workspace, audio_paths):
     return tuple(staged)
 
 
-async def stream(prompt, model, image_paths=(), audio_paths=(), *, timeout=600, system_identity=''):
+async def stream(prompt, model, image_paths=(), audio_paths=(), video_paths=(), *, timeout=600, system_identity='', strip_prompt=None):
     binary = agy.find_binary()
     if not binary:
         raise agy.AntigravityError('未找到 agy CLI')
     agy.require_chat_permissions()
+    image_paths = tuple(image_paths)
+    audio_paths = tuple(audio_paths)
+    video_paths = tuple(video_paths)
+    if strip_prompt is None:
+        from config import is_agy_strip_prompt_enabled
+        strip_prompt = is_agy_strip_prompt_enabled()
+    else:
+        strip_prompt = bool(strip_prompt)
     priority = 0 if current_generation() is not None else 1
+    cooldown = BACKGROUND_COOLDOWN if strip_prompt else STANDARD_BACKGROUND_COOLDOWN
     async with _gate.hold(priority), contextlib.AsyncExitStack() as stack:
         loop = asyncio.get_running_loop()
         if priority and _last_completed_at > 0 and _last_completed_loop is loop:
-            delay = BACKGROUND_COOLDOWN - (time.monotonic() - _last_completed_at)
+            delay = cooldown - (time.monotonic() - _last_completed_at)
             if delay > 0:
                 await asyncio.sleep(delay)
-        if system_identity:
-            workspace = agy.prepare_chat_workspace(
-                vision=bool(audio_paths), system_identity=system_identity
-            ).resolve()
+        if strip_prompt:
+            if system_identity:
+                workspace = agy.prepare_chat_workspace(
+                    vision=False, system_identity=system_identity
+                ).resolve()
+            else:
+                workspace = agy.prepare_chat_workspace(vision=False).resolve()
+            agent = agy.AGENT_NAME
         else:
-            workspace = agy.prepare_chat_workspace(vision=bool(audio_paths)).resolve()
-        agent, staged = agy.AGENT_NAME, ()
-        if audio_paths:
-            staged = _stage_audio(stack, workspace, audio_paths)
-            agent = agy.VISION_AGENT_NAME
-            prompt = (_AUDIO_INSTRUCTION + ''.join(f'音频{index}：{path}\n' for index, path in enumerate(staged, 1))
-                      + '\n' + prompt)
+            workspace = agy.prepare_standard_chat_workspace().resolve()
+            agent = agy.STANDARD_AGENT_NAME
         profile_path = workspace / '.agents' / 'agents' / f'{agent}.md'
         profile_hash = hashlib.sha256(profile_path.read_bytes()).hexdigest() if profile_path.is_file() else ''
+        worker, reused = await _acquire_worker(
+            binary, workspace, agent, profile_hash=profile_hash, strip_prompt=strip_prompt,
+        )
+        inline_audio_paths = ()
+        staged = ()
+        if audio_paths:
+            if worker.supports_audio:
+                inline_audio_paths = audio_paths
+            else:
+                if strip_prompt:
+                    if system_identity:
+                        workspace = agy.prepare_chat_workspace(
+                            vision=True, system_identity=system_identity
+                        ).resolve()
+                    else:
+                        workspace = agy.prepare_chat_workspace(vision=True).resolve()
+                    agent = agy.VISION_AGENT_NAME
+                    profile_path = workspace / '.agents' / 'agents' / f'{agent}.md'
+                    profile_hash = hashlib.sha256(profile_path.read_bytes()).hexdigest() if profile_path.is_file() else ''
+                    staged = _stage_audio(stack, workspace, audio_paths)
+                    worker, reused = await _acquire_worker(
+                        binary, workspace, agent, profile_hash=profile_hash, strip_prompt=strip_prompt,
+                    )
+                else:
+                    staged = _stage_audio(stack, workspace, audio_paths)
+                prompt = (_AUDIO_INSTRUCTION + ''.join(f'音频{index}：{path}\n' for index, path in enumerate(staged, 1))
+                          + '\n' + prompt)
         from system_logs import record_cli_prompt
         await record_cli_prompt(prompt, instructions_file=profile_path,
-                                images=(*image_paths, *audio_paths))
-        worker, reused = await _acquire_worker(binary, workspace, agent, profile_hash=profile_hash)
+                                images=(*image_paths, *audio_paths, *video_paths))
         session = _Session(
             worker.process, staged,
             next_id=worker.next_id, initialized=True,
-            supports_images=worker.supports_images, supports_close=worker.supports_close,
+            supports_images=worker.supports_images,
+            supports_audio=worker.supports_audio,
+            supports_embedded_context=worker.supports_embedded_context,
+            supports_close=worker.supports_close,
+            strict_companion=strip_prompt,
         )
         keep_worker = False
         try:
-            async with asyncio.timeout(45):
-                try:
-                    await session.configure(workspace, model, bool(image_paths))
-                except (agy.AntigravityError, OSError) as exc:
-                    if not (
-                        reused
-                        and session.id is None
-                        and (isinstance(exc, OSError) or 'ACP 连接已关闭' in str(exc))
-                    ):
-                        raise
-                    await _close_worker()
-                    worker, _ = await _acquire_worker(binary, workspace, agent, profile_hash=profile_hash)
-                    session = _Session(
-                        worker.process, staged,
-                        next_id=worker.next_id, initialized=True,
-                        supports_images=worker.supports_images, supports_close=worker.supports_close,
-                    )
-                    await session.configure(workspace, model, bool(image_paths))
+            try:
+                async with asyncio.timeout(45):
+                    await session.configure(workspace, model, bool(image_paths), bool(video_paths))
+            except (agy.AntigravityError, OSError) as exc:
+                is_dead_reused = (
+                    reused
+                    and session.id is None
+                    and (isinstance(exc, OSError) or 'ACP 连接已关闭' in str(exc))
+                )
+                is_cold_catalog_failure = isinstance(exc, _ColdStartModelCatalogError)
+                if not (is_dead_reused or is_cold_catalog_failure):
+                    raise
+                await _close_worker()
+                if is_cold_catalog_failure and COLD_START_RETRY_DELAY > 0:
+                    await asyncio.sleep(COLD_START_RETRY_DELAY)
+                worker, _ = await _acquire_worker(
+                    binary, workspace, agent, profile_hash=profile_hash, strip_prompt=strip_prompt,
+                )
+                if inline_audio_paths and not worker.supports_audio:
+                    raise agy.AntigravityError('当前 ACP 服务不支持原生音频') from exc
+                session = _Session(
+                    worker.process, staged,
+                    next_id=worker.next_id, initialized=True,
+                    supports_images=worker.supports_images,
+                    supports_audio=worker.supports_audio,
+                    supports_embedded_context=worker.supports_embedded_context,
+                    supports_close=worker.supports_close,
+                    strict_companion=strip_prompt,
+                )
+                async with asyncio.timeout(45):
+                    await session.configure(workspace, model, bool(image_paths), bool(video_paths))
             async with asyncio.timeout(timeout):
-                async for event in session.reply(prompt, image_paths):
+                async for event in session.reply(prompt, image_paths, inline_audio_paths, video_paths):
                     yield event
             worker.next_id = session.next_id
             worker.turns += 1
             closed = await session.close_session()
             worker.next_id = session.next_id
-            keep_worker = (agent == agy.AGENT_NAME and closed and worker.is_alive() and not worker.needs_rotation())
+            keep_worker = (
+                (not strip_prompt or agent == agy.AGENT_NAME)
+                and closed and worker.is_alive() and not worker.needs_rotation()
+            )
         except (asyncio.CancelledError, GeneratorExit):
             if await session.cancel():
                 worker.turns += 1
                 closed = await session.close_session()
                 worker.next_id = session.next_id
-                keep_worker = (agent == agy.AGENT_NAME and closed and worker.is_alive() and not worker.needs_rotation())
+                keep_worker = (
+                    (not strip_prompt or agent == agy.AGENT_NAME)
+                    and closed and worker.is_alive() and not worker.needs_rotation()
+                )
             raise
         except TimeoutError as exc:
             raise agy.AntigravityError('ACP 握手或回复超时') from exc

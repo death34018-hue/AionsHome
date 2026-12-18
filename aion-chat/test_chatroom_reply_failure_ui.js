@@ -214,3 +214,49 @@ test('confirmed stop allows editing and resending with automatic TTS unchanged',
   await ctx.saveChatroomEdit('user');
   assert.deepEqual(calls, ['stop', 'begin', 'fetch']);
 });
+
+test('user message menu only includes edit action (no regenerate button)', () => {
+  const ctx = harness();
+  vm.runInContext(extract('crMsgMenuHtml', 'function crCanRateAiMsg'), ctx);
+  const html = ctx.crMsgMenuHtml('user', 'u1');
+  assert.match(html, /editChatroomMsg\('u1'\)/);
+  assert.doesNotMatch(html, /regenerateChatroomMsg/);
+});
+
+test('regenerating AI message deletes only itself and keeps later messages', async () => {
+  const ctx = harness();
+  const calls = [];
+  let removedSelf = false;
+  Object.assign(ctx, {
+    currentRoom: { id: 'room' }, API: '/api/chatroom',
+    chatroomModel: 'model', chatroomConnorModel: 'companion',
+    crTtsAionVoice: 'voice', crTtsConnorVoice: 'voice2', crWhisperMode: false,
+    crShowGenerationStop() {}, consumeChatroomSSE: async () => {},
+    removeRowsAfter(row, includeSelf) { calls.push(['removeRowsAfter', includeSelf]); },
+  });
+  ctx.crMessagesById = {
+    u1: { id: 'u1', sender: 'user', content: 'hi' },
+    a1: { id: 'a1', sender: 'aion', content: 'err' },
+    c1: { id: 'c1', sender: 'connor', content: 'ok' },
+  };
+  ctx.crIsAiSender = sender => sender === 'aion' || sender === 'connor';
+  ctx.isSending = false;
+  ctx.isAiChatting = false;
+  ctx._crControl.active = null;
+  ctx._crControl.begin = () => ({});
+  ctx._crControl.isCurrent = () => false;
+  ctx._crControl.fetch = async (_, url) => { calls.push(['fetch', url]); return {}; };
+  ctx.document.querySelector = () => ({ remove() { removedSelf = true; } });
+  vm.runInContext('async ' + extract('regenerateChatroomMsg', '// 点击空白处关闭下拉菜单'), ctx);
+
+  await ctx.regenerateChatroomMsg('u1');
+  assert.equal(removedSelf, false);
+  assert.deepEqual(calls, []);
+
+  await ctx.regenerateChatroomMsg('a1');
+  assert.equal(removedSelf, true);
+  assert.equal(ctx.crMessagesById.a1, undefined);
+  assert.ok(ctx.crMessagesById.u1);
+  assert.ok(ctx.crMessagesById.c1);
+  assert.deepEqual(calls, [['fetch', '/api/chatroom/messages/a1/regenerate']]);
+});

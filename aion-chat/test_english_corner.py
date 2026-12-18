@@ -335,8 +335,8 @@ class EnglishCornerGenerationTests(unittest.IsolatedAsyncioTestCase):
             '"aion": {"name": "Configured Main", "persona": "warm and playful"}',
             '"connor": {"name": "Configured Second", "persona": "dry humor and practical care"}',
             '"cards"',
-            "恰好 3 张卡片",
-            "2 或 3 句对话",
+            "恰好 3 张",
+            "6 到 8 句",
             '"speaker"',
             '"english"',
             '"translation"',
@@ -345,14 +345,15 @@ class EnglishCornerGenerationTests(unittest.IsolatedAsyncioTestCase):
             '"part_of_speech"',
             '"meaning"',
             "CET-4",
-            "自然、可复用的日常英语",
+            "B1-B2",
             "生活气和趣味性",
             "调侃",
             "小意外",
             "亲密互动",
-            "三张卡片使用不同的趣味机制",
+            "各自独立、使用不同桥段",
             "禁止写成英语教材",
-            "禁止把三个人写成互相客套的陌生人",
+            "禁止写成",
+            "互相客套的陌生人",
             "各自独立",
             "灵感",
             "自由改编",
@@ -3338,3 +3339,441 @@ class EnglishCornerCapabilityTests(unittest.IsolatedAsyncioTestCase):
             settings["ai_prompt_capabilities"]["english_corner_reminder"]
         )
         save.assert_called_once_with(settings)
+
+
+class EnglishCornerV2FeaturesTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp_dir = TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "v2.sqlite3"
+        self.audio_dir = Path(self.temp_dir.name) / "audio"
+        async with aiosqlite.connect(self.db_path) as db:
+            await english_corner.ensure_english_corner_tables(db)
+            await db.execute(
+                "CREATE TABLE conversations (id TEXT PRIMARY KEY, model TEXT NOT NULL, updated_at REAL NOT NULL)"
+            )
+            await db.execute(
+                "INSERT INTO conversations VALUES ('c1', 'Test-Model', 100.0)"
+            )
+            await db.commit()
+
+        self.open_db_patch = patch.object(
+            english_corner,
+            "_open_english_corner_db",
+            new=lambda db_path=None: aiosqlite.connect(self.db_path),
+        )
+        self.open_db_patch.start()
+
+    async def asyncTearDown(self):
+        self.open_db_patch.stop()
+        self.temp_dir.cleanup()
+
+    def _build_v2_pack_payload(self):
+        def make_card(idx):
+            return {
+                "title": f"Scene {idx}",
+                "scene_summary": f"第 {idx} 幕的日常拌嘴背景",
+                "utterances": [
+                    {"speaker": "aion", "english": f"Line {idx}-1?", "translation": f"台词 {idx}-1？"},
+                    {"speaker": "user", "english": f"I'm totally drained today.", "translation": "我今天彻底累瘫了。"},
+                    {"speaker": "connor", "english": f"Let's call it a day then.", "translation": "那今天就到这儿吧。"},
+                    {"speaker": "aion", "english": f"Good call, grab some snacks.", "translation": "好主意，拿点零食。"},
+                    {"speaker": "user", "english": f"Deal, I owe you one.", "translation": "成交，算我欠你一次。"},
+                    {"speaker": "connor", "english": f"Make it iced coffee next time.", "translation": "下次换成冰美式。"},
+                ],
+                "vocabulary": [
+                    {
+                        "term": "call it a day",
+                        "ipa": "/kɔːl ɪt ə deɪ/",
+                        "part_of_speech": "phrase",
+                        "meaning": "今天就到这儿，收工",
+                    }
+                ],
+                "chinglish_tips": [
+                    {
+                        "chinglish": "I am very tired.",
+                        "native": "I'm completely drained.",
+                        "why": "drained 更地道地表达精力被掏空。",
+                    }
+                ],
+                "pattern": {
+                    "template": "Let's call it a + [time/day].",
+                    "meaning": "提议就此打住或收工",
+                    "examples": [
+                        {"english": "Let's call it a night.", "translation": "今晚就到这儿吧。"}
+                    ],
+                },
+                "quiz": {
+                    "prompt_zh": "选出表示“今天就到这儿/收工”的短语：",
+                    "sentence_with_blank": "I'm exhausted, let's ____.",
+                    "answer": "call it a day",
+                    "options": ["call it a day", "make a mess", "take a rain check", "sleep on it"],
+                    "explanation": "call it a day 表示结束一天的工作或活动。",
+                },
+                "roleplay_starter": {
+                    "scenario_zh": "加班完在客厅瘫着点夜宵",
+                    "mission_zh": "用上 call it a day 劝大家早点休息",
+                    "target_phrases": ["call it a day", "drained"],
+                    "opening_speaker": "aion",
+                    "opening_english": "Still staring at your screen? Come sit down.",
+                    "opening_translation": "还在盯屏幕？过来坐下。",
+                    "hints": ["I'm completely drained, let's call it a day.", "Just wrapping up one last thing."],
+                },
+            }
+
+        return {"cards": [make_card(1), make_card(2), make_card(3)]}
+
+    async def test_v2_generation_payload_role_voices_and_privacy_stripping(self):
+        import json
+        from routes.english_corner import serialize_public_english_corner_payload
+
+        raw = json.dumps(self._build_v2_pack_payload(), ensure_ascii=False)
+        parsed = english_corner.parse_generation_payload(raw)
+        self.assertEqual(len(parsed["cards"][0]["utterances"]), 6)
+        self.assertIn("chinglish_tips", parsed["cards"][0]["notes"])
+        self.assertIn("roleplay_starter", parsed["cards"][0]["notes"])
+
+        saved = await english_corner.save_learning_pack(
+            parsed,
+            request_id="v2-pack-1",
+            generator="aion",
+            tts_voice="edge:en-US-AvaMultilingualNeural",
+            theme="coffee_food",
+            style="banter",
+            custom_topic="深夜夜宵",
+            role_voices={
+                "aion": "edge:en-US-AndrewMultilingualNeural",
+                "connor": "edge:en-GB-RyanNeural",
+                "user": "edge:en-US-EmmaMultilingualNeural",
+            },
+            context_meta={"model_key": "Test-Model", "context_total": 0, "context_limit": 0},
+            db_path=self.db_path,
+        )
+
+        # Verify per-role voice assignment persisted on audio rows
+        first_card = saved["cards"][0]
+        voices_by_speaker = {
+            u["speaker"]: u["audio"]["voice"]
+            for u in first_card["utterances"]
+        }
+        self.assertEqual(voices_by_speaker["aion"], "edge:en-US-AndrewMultilingualNeural")
+        self.assertEqual(voices_by_speaker["connor"], "edge:en-GB-RyanNeural")
+        self.assertEqual(voices_by_speaker["user"], "edge:en-US-EmmaMultilingualNeural")
+
+        # Verify public serialization strips role_voices & model_key
+        public_payload = serialize_public_english_corner_payload(saved)
+        self.assertNotIn("role_voices", public_payload)
+        self.assertNotIn("model_key", public_payload)
+        self.assertNotIn("tts_voice", public_payload)
+        self.assertEqual(public_payload["cards"][0]["notes"]["quiz"]["answer"], "call it a day")
+
+    def test_parse_youdao_lookup_payload_handles_inflection_phrase_and_suggest(self):
+        word_data = {
+            "ec": {
+                "exam_type": ["CET4", "CET6"],
+                "word": {
+                    "return-phrase": "drained",
+                    "usphone": "dreɪnd",
+                    "ukphone": "dreɪnd",
+                    "prototype": "drain",
+                    "trs": [
+                        {"pos": "v.", "tran": "耗尽（drain 的过去式）"},
+                        {"pos": "adj.", "tran": "精疲力竭的"},
+                    ],
+                },
+            },
+            "blng_sents_part": {
+                "sentence-pair": [
+                    {"sentence": "I feel drained.", "sentence-translation": "我感觉累瘫了。"}
+                ]
+            },
+        }
+        parsed = english_corner.parse_youdao_lookup_payload(word_data, "drained")
+        self.assertEqual(parsed["usphone"], "dreɪnd")
+        self.assertEqual(parsed["prototype"], "drain")
+        self.assertEqual(parsed["exam_tags"], ["CET4", "CET6"])
+        self.assertEqual(len(parsed["definitions"]), 2)
+        self.assertEqual(parsed["example_en"], "I feel drained.")
+
+        suggest_data = {
+            "data": {"entries": [{"entry": "call it a day", "explain": "今天就到这儿，收工"}]}
+        }
+        sug = english_corner.parse_youdao_lookup_payload(suggest_data, "call it a day")
+        self.assertEqual(sug["meaning"], "今天就到这儿，收工")
+
+    async def test_word_lookup_cache_wordbook_and_srs_review(self):
+        ai_guard = AsyncMock()
+        youdao_mock = AsyncMock(
+            return_value={
+                "term": "drained",
+                "ipa": "/dreɪnd/",
+                "usphone": "dreɪnd",
+                "ukphone": "dreɪnd",
+                "prototype": "drain",
+                "part_of_speech": "adj.",
+                "meaning": "adj. 精疲力竭的",
+                "definitions": [{"pos": "adj.", "tran": "精疲力竭的"}],
+                "exam_tags": ["CET4", "CET6"],
+                "example_en": "I feel drained.",
+                "example_zh": "我累瘫了。",
+            }
+        )
+        with (
+            patch.object(english_corner, "_call_generation_actor", new=ai_guard),
+            patch.object(english_corner, "_fetch_youdao_dictionary", new=youdao_mock),
+        ):
+            first = await english_corner.lookup_word_in_context(
+                "drained!",
+                sentence_en="I'm totally drained today.",
+                sentence_zh="我今天彻底累瘫了。",
+                db_path=self.db_path,
+            )
+            second = await english_corner.lookup_word_in_context(
+                "drained",
+                sentence_en="I'm totally drained today.",
+                sentence_zh="我今天彻底累瘫了。",
+                db_path=self.db_path,
+            )
+
+        ai_guard.assert_not_awaited()
+        self.assertEqual(youdao_mock.await_count, 1)
+        self.assertTrue(first["found"])
+        self.assertFalse(first["cached"])
+        self.assertTrue(second["cached"])
+        self.assertEqual(second["source"], "youdao")
+        self.assertEqual(second["exam_tags"], ["CET4", "CET6"])
+
+        # Saving with blank meaning enriches from cached Youdao with 0 AI & 0 extra network calls
+        with (
+            patch.object(english_corner, "_call_generation_actor", new=ai_guard),
+            patch.object(english_corner, "_fetch_youdao_dictionary", new=youdao_mock),
+        ):
+            entry = await english_corner.save_vocab_entry(
+                term="drained",
+                meaning="",
+                example_en="I'm totally drained today.",
+                example_zh="我今天彻底累瘫了。",
+                db_path=self.db_path,
+            )
+        ai_guard.assert_not_awaited()
+        self.assertEqual(youdao_mock.await_count, 1)
+        self.assertEqual(entry["meaning"], "adj. 精疲力竭的")
+        self.assertEqual(entry["ipa"], "/dreɪnd/")
+        self.assertEqual(entry["mastery"], "new")
+
+        # When Youdao misses, saving with blank meaning still works cleanly (0 AI calls)
+        miss_mock = AsyncMock(return_value=None)
+        with (
+            patch.object(english_corner, "_call_generation_actor", new=ai_guard),
+            patch.object(english_corner, "_fetch_youdao_dictionary", new=miss_mock),
+        ):
+            blank_entry = await english_corner.save_vocab_entry(
+                term="unfamiliarword",
+                meaning="",
+                db_path=self.db_path,
+            )
+        self.assertEqual(blank_entry["meaning"], "")
+        await english_corner.delete_vocab_entry(blank_entry["id"], db_path=self.db_path)
+
+        # Lookup now reports in_wordbook=True
+        with (
+            patch.object(english_corner, "_call_generation_actor", new=ai_guard),
+            patch.object(english_corner, "_fetch_youdao_dictionary", new=youdao_mock),
+        ):
+            hit = await english_corner.lookup_word_in_context(
+                "drained",
+                sentence_en="I'm totally drained today.",
+                db_path=self.db_path,
+            )
+        self.assertTrue(hit["in_wordbook"])
+        self.assertEqual(hit["wordbook_id"], entry["id"])
+
+        # SRS progression: good -> 1 day -> good -> 3 days -> easy -> mastered
+        now_ts = 1_700_000_000.0
+        r1 = await english_corner.review_vocab_entry(entry["id"], "good", now=now_ts, db_path=self.db_path)
+        self.assertEqual(r1["interval_days"], 1.0)
+        self.assertEqual(r1["mastery"], "learning")
+
+        r2 = await english_corner.review_vocab_entry(entry["id"], "good", now=now_ts + 90000, db_path=self.db_path)
+        self.assertEqual(r2["interval_days"], 3.0)
+
+        r3 = await english_corner.review_vocab_entry(entry["id"], "easy", now=now_ts + 400000, db_path=self.db_path)
+        self.assertEqual(r3["mastery"], "mastered")
+        self.assertGreaterEqual(r3["interval_days"], 7.0)
+
+        # Listed due count excludes future entries
+        listing = await english_corner.list_vocab_book(mastery="due", now=now_ts + 400001, db_path=self.db_path)
+        self.assertEqual(listing["total"], 0)
+        deleted = await english_corner.delete_vocab_entry(entry["id"], db_path=self.db_path)
+        self.assertTrue(deleted["deleted"])
+
+    async def test_card_practice_zero_token_quiz_and_roleplay_lifecycle(self):
+        parsed = english_corner.parse_generation_payload(
+            __import__("json").dumps(self._build_v2_pack_payload(), ensure_ascii=False)
+        )
+        saved = await english_corner.save_learning_pack(
+            parsed,
+            request_id="v2-pack-rp",
+            generator="aion",
+            tts_voice="edge:en-US-AvaMultilingualNeural",
+            context_meta={"model_key": "Test-Model", "context_total": 0, "context_limit": 0},
+            db_path=self.db_path,
+        )
+        card = saved["cards"][0]
+
+        # 0-token fill_blank quiz
+        ai_guard = AsyncMock()
+        with patch.object(english_corner, "_call_generation_actor", new=ai_guard):
+            ok_rec = await english_corner.submit_card_practice(
+                card["id"],
+                kind="fill_blank",
+                user_answer="Call It A Day",
+                db_path=self.db_path,
+            )
+            bad_rec = await english_corner.submit_card_practice(
+                card["id"],
+                kind="fill_blank",
+                user_answer="make a mess",
+                db_path=self.db_path,
+            )
+        ai_guard.assert_not_awaited()
+        self.assertTrue(ok_rec["is_correct"])
+        self.assertFalse(bad_rec["is_correct"])
+
+        # Roleplay started from card starter uses 0 AI calls
+        with patch.object(english_corner, "_call_generation_actor", new=ai_guard):
+            session = await english_corner.start_roleplay_session(
+                actor="aion",
+                card_id=card["id"],
+                max_rounds=2,
+                db_path=self.db_path,
+            )
+        ai_guard.assert_not_awaited()
+        self.assertEqual(session["status"], "active")
+        self.assertEqual(session["max_rounds"], 2)
+        self.assertEqual(len(session["turns"]), 1)
+        self.assertEqual(len(session["turns"][0]["hints"]), 2)
+
+        # Round 1 & Round 2 (final)
+        rp_mock = AsyncMock(
+            side_effect=[
+                '{"feedback":{"natural_rewrite":"I am so drained, let us call it a day.","tip":"加个 so 语气更自然"},"reply_english":"Deal, grab some water first.","reply_translation":"成交，先喝口水。","hints":["Thanks, good night!"]}',
+                '{"feedback":{"natural_rewrite":"Good night, catch you tomorrow.","tip":"catch you tomorrow 很口语"},"reply_english":"Sweet dreams.","reply_translation":"好梦。","summary":{"comment":"配合超默契！","highlights":["call it a day","drained"],"next_tip":"下次试着多加语气词"}}',
+            ]
+        )
+        with (
+            patch.object(english_corner, "_call_generation_actor", new=rp_mock),
+            patch.object(english_corner, "_resolve_model_key_for_actor", new=AsyncMock(return_value="Test-Model")),
+            patch.object(english_corner, "_load_generation_role_config", return_value={"aion": {"name": "Aion", "persona": "calm"}, "user": {"name": "User", "persona": ""}}),
+        ):
+            s1 = await english_corner.submit_roleplay_turn(session["id"], "I am drained, let's call it a day.", db_path=self.db_path)
+            self.assertEqual(s1["current_round"], 1)
+            self.assertEqual(s1["status"], "active")
+
+            s2 = await english_corner.submit_roleplay_turn(session["id"], "Good night!", db_path=self.db_path)
+            self.assertEqual(s2["current_round"], 2)
+            self.assertEqual(s2["status"], "completed")
+            self.assertEqual(s2["summary"]["comment"], "配合超默契！")
+
+        # Reject extra turns after max_rounds reached
+        with self.assertRaises(english_corner.EnglishCornerValidationError):
+            await english_corner.submit_roleplay_turn(session["id"], "One more?", db_path=self.db_path)
+
+        # Early finish on another session costs 0 AI calls
+        with patch.object(english_corner, "_call_generation_actor", new=ai_guard):
+            s_early = await english_corner.start_roleplay_session(
+                actor="aion", card_id=card["id"], max_rounds=4, db_path=self.db_path
+            )
+            finished = await english_corner.finish_roleplay_session(s_early["id"], db_path=self.db_path)
+        ai_guard.assert_not_awaited()
+        self.assertEqual(finished["status"], "completed")
+
+        history = await english_corner.list_roleplay_sessions(db_path=self.db_path)
+        self.assertEqual(history["total"], 2)
+
+    async def test_v2_api_routes_work_end_to_end(self):
+        from fastapi import FastAPI
+        from routes import english_corner as ec_routes
+
+        app = FastAPI()
+        app.include_router(ec_routes.router)
+        app.dependency_overrides[ec_routes.get_english_corner_db_path] = lambda: self.db_path
+        app.dependency_overrides[ec_routes.get_english_corner_audio_dir] = lambda: self.audio_dir
+
+        from routes import settings as settings_routes
+
+        fake_voices = {
+            "voices": [
+                {"uri": "minimax:AionMiniNew", "customName": "Aion", "provider": "minimax"},
+                {"uri": "edge:zh-CN-XiaoxiaoNeural", "customName": "Edge 晓晓", "provider": "edge"},
+            ],
+            "error": "",
+        }
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            with patch.object(settings_routes, "tts_voice_list", new=AsyncMock(return_value=fake_voices)):
+                voices_resp = await client.get("/api/english-corner/voices")
+            self.assertEqual(voices_resp.status_code, 200)
+            uris = {v["uri"] for v in voices_resp.json()["voices"]}
+            self.assertEqual(uris, {"minimax:AionMiniNew"})
+
+            ov = await client.get("/api/english-corner/overview")
+            self.assertEqual(ov.status_code, 200)
+            self.assertIn("vocab_counts", ov.json())
+            self.assertIn("themes", ov.json())
+
+            add_resp = await client.post(
+                "/api/english-corner/wordbook",
+                json={"term": "spot on", "meaning": "太准了", "auto_enrich": False},
+            )
+            self.assertEqual(add_resp.status_code, 200)
+            entry_id = add_resp.json()["id"]
+
+            list_resp = await client.get("/api/english-corner/wordbook", params={"q": "spot"})
+            self.assertEqual(list_resp.status_code, 200)
+            self.assertEqual(list_resp.json()["total"], 1)
+
+            rev_resp = await client.post(
+                f"/api/english-corner/wordbook/{entry_id}/review",
+                json={"rating": "good"},
+            )
+            self.assertEqual(rev_resp.status_code, 200)
+            self.assertEqual(rev_resp.json()["mastery"], "learning")
+
+            del_resp = await client.delete(f"/api/english-corner/wordbook/{entry_id}")
+            self.assertEqual(del_resp.status_code, 200)
+
+    async def test_word_audio_uses_free_youdao_and_disk_cache(self):
+        import tts
+
+        tts_guard = AsyncMock()
+        youdao_audio_mock = AsyncMock(return_value=b"ID3" + b"\x00" * 300)
+
+        with (
+            patch.object(tts, "synthesize_text_to_mp3", new=tts_guard),
+            patch.object(english_corner, "_download_youdao_word_audio", new=youdao_audio_mock),
+        ):
+            us_path = await english_corner.get_or_create_word_audio(
+                "hello",
+                accent="us",
+                audio_dir=self.audio_dir,
+                db_path=self.db_path,
+            )
+            us_cached_path = await english_corner.get_or_create_word_audio(
+                "hello",
+                accent="us",
+                audio_dir=self.audio_dir,
+                db_path=self.db_path,
+            )
+            uk_path = await english_corner.get_or_create_word_audio(
+                "hello",
+                accent="uk",
+                audio_dir=self.audio_dir,
+                db_path=self.db_path,
+            )
+
+        tts_guard.assert_not_awaited()
+        self.assertEqual(youdao_audio_mock.await_count, 2)
+        self.assertEqual(us_path, us_cached_path)
+        self.assertNotEqual(us_path, uk_path)
+        self.assertTrue(us_path.is_file())
+        self.assertTrue(uk_path.is_file())

@@ -73,6 +73,21 @@ class ScheduleCommandToleranceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(visible, "已经取消。")
         self.assertEqual(row, ("cancelled",))
 
+    async def test_schedule_prompt_omits_reminder_instruction(self):
+        import capabilities
+
+        with patch.object(
+            capabilities,
+            "is_capability_enabled",
+            side_effect=lambda key: key == "schedule",
+        ):
+            items = await capabilities.build_capability_prompt_items("Ithil")
+
+        joined = "\n".join(items)
+        self.assertIn("[ALARM:", joined)
+        self.assertIn("[Monitor:", joined)
+        self.assertNotIn("[REMINDER:", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

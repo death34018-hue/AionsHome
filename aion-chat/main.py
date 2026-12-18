@@ -123,6 +123,7 @@ from visitor_lounge.board_patrol import board_patrol_mgr
 from persona_evolution import main_ai_persona_evolution_loop, connor_persona_evolution_loop
 from asset_manifest import get_client_asset_manifest
 from home_assistant_events import ha_event_listener
+from ble_scale import ble_scale_listener
 from wechat_openclaw_runtime import openclaw_weixin_runtime
 from wechat_mode_dispatcher import wechat_mode_dispatcher
 from qq_social_process import supervise as supervise_qq_social
@@ -245,6 +246,7 @@ async def lifespan(app: FastAPI):
     idle_autonomy_mgr.start()
     board_patrol_mgr.start()
     ha_event_listener.start()
+    ble_scale_listener.start()
     wechat_mode_dispatcher.start()
     openclaw_weixin_runtime.start()
     qq_social_task = asyncio.create_task(supervise_qq_social())
@@ -277,6 +279,7 @@ async def lifespan(app: FastAPI):
             await openclaw_weixin_runtime.stop()
             await wechat_mode_dispatcher.stop()
             await ha_event_listener.stop()
+            await ble_scale_listener.stop()
             idle_autonomy_mgr.stop()
             await board_patrol_mgr.stop()
             connor_persona_evolution_task.cancel()
@@ -401,6 +404,8 @@ app.include_router(chatroom_routes.router)
 app.include_router(pat_router)
 app.include_router(chat_ambience_router)
 app.include_router(desktop_presence_routes.router)
+from routes import agy_handoff as agy_handoff_routes
+app.include_router(agy_handoff_routes.router)
 app.include_router(rps_router)
 app.include_router(doudizhu_routes.router)
 app.include_router(table_games_routes.router)

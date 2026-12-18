@@ -91,6 +91,14 @@ CAPABILITY_DEFS: list[CapabilityDef] = [
         runtime_note="需要桌面互动程序（启动桌面互动.bat）已启动并在线。",
     ),
     CapabilityDef(
+        "antigravity_handoff",
+        "桌面端 Antigravity 托付",
+        "life",
+        "允许两位 AI 在聊天和自主巡逻中，将创意惊喜（仅限 surprises/ 目录内新增）或打开网页等非破坏性桌面协助异步托付给桌面端 Antigravity 执行，支持看图验收与返工；不可修改小家服务器或个人文件。关闭后停止注入提示词、停用巡逻入口并拦截新托付。",
+        default_enabled=True,
+        runtime_note="需要桌面端 Antigravity 已启用「小家桌面端桥接（Antigravity）」自动化（Sidecar）。",
+    ),
+    CapabilityDef(
         "widget_control_prompt",
         "自动提示桌面小组件能力",
         "life",
@@ -173,7 +181,10 @@ def build_pat_ability_text(user_name: str) -> str:
     )
 
 
-PAT_COMMAND_PATTERN = re.compile(r"\[PAT\s*[：:]\s*([^\]]*)\]", re.IGNORECASE)
+PAT_COMMAND_PATTERN = re.compile(
+    r"[\[［【]\s*[：:]*\s*PAT\s*[：:]+\s*([^\]］】]*)[\]］】]",
+    re.IGNORECASE,
+)
 pat_router = APIRouter(prefix="/api/pat", tags=["pat"])
 
 
@@ -331,7 +342,7 @@ async def process_pat_commands(
         return cleaned
     for match, position in zip(matches, positions):
         phrase = match.group(1).strip()
-        if "[" in phrase:
+        if any(ch in phrase for ch in "[［【"):
             continue
         try:
             body = PatTextRequest(scope=source_type, source_id=source_id, text=phrase)
@@ -427,6 +438,14 @@ def _is_desktop_presence_available() -> bool:
         return False
 
 
+def _is_agy_handoff_available() -> bool:
+    try:
+        from agy_handoff import agy_handoff_mgr
+        return bool(agy_handoff_mgr.is_bridge_online())
+    except Exception:
+        return False
+
+
 def capability_available(key: str) -> tuple[bool, str]:
     checks: dict[str, Callable[[], bool]] = {
         "activity_check": is_activity_tracking_enabled,
@@ -434,6 +453,7 @@ def capability_available(key: str) -> tuple[bool, str]:
         "poi_search": _is_outside_location,
         "pet_action": _is_pet_available,
         "desktop_presence": _is_desktop_presence_available,
+        "antigravity_handoff": _is_agy_handoff_available,
         "luckin": _is_luckin_available,
         "web_search": _is_web_search_available,
     }
@@ -443,6 +463,7 @@ def capability_available(key: str) -> tuple[bool, str]:
         "poi_search": "位置未开启或当前不在户外",
         "pet_action": "桌宠未开启或不在线",
         "desktop_presence": "桌面互动程序未启动或不在线",
+        "antigravity_handoff": "桌面端 Antigravity 桥接未启动或不在线",
         "luckin": "瑞幸 MCP 未开启",
         "web_search": "Tavily API key 未配置",
     }
@@ -635,7 +656,6 @@ async def build_capability_prompt_items(
     if is_capability_enabled("schedule"):
         abilities.extend([
             "[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。",
-            "[REMINDER:YYYY-MM-DD|内容] — 设置日程提醒（不闹铃），你在合适时机自然提起即可。",
             (
                 f"[Monitor:YYYY-MM-DDTHH:MM|内容] — 设置定时监督查看。到时间后系统自动截取摄像头画面发送给你，"
                 f"你可以查看{user_name}的状态。例如检查{user_name}是否去运动了、是否关灯睡觉了、"
@@ -844,6 +864,14 @@ async def build_capability_prompt_items(
     ):
         from desktop_presence import build_desktop_presence_prompt
         abilities.append(build_desktop_presence_prompt(user_name))
+
+    if (
+        "antigravity_handoff" not in excluded_capabilities
+        and is_capability_enabled("antigravity_handoff")
+        and _is_agy_handoff_available()
+    ):
+        from agy_handoff import build_agy_handoff_prompt
+        abilities.append(build_agy_handoff_prompt(user_name))
 
     proactive_text = proactive_ability_text(who)
     if proactive_text:

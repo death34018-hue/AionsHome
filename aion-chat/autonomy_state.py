@@ -40,8 +40,9 @@ ACTION_IDS = (
     "doodle_board",
     "seeky_interaction",
     "wish_pool",
+    "desktop_handoff",
 )
-DEFAULT_OFF_ACTIONS = {"album_browse", "book_read", "board_check", "board_visit", "billiards_play"}
+DEFAULT_OFF_ACTIONS = {"album_browse", "book_read", "board_check", "board_visit", "billiards_play", "desktop_handoff"}
 
 _AUTONOMY_WAKE_ACTOR = ContextVar("autonomy_wake_actor", default="")
 

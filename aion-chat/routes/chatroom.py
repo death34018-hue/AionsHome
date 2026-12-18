@@ -100,6 +100,7 @@ from capabilities import process_pat_commands
 from game_invites import process_game_invites
 from chat_ambience import process_ambience_commands
 from desktop_presence import process_desktop_commands, maybe_play_desktop_music
+from agy_handoff import process_agy_handoff_commands
 from compositions import process_compositions
 from rps import process_rps_commands, notification_message, attach_to_message, validate_send, reply_round_id
 from app_supervision_ai import (
@@ -951,6 +952,16 @@ async def _process_chatroom_commands(
     full_text = await process_desktop_commands(
         full_text,
         sender=who_identity,
+        save_system_message=lambda text: _chatroom_sys_msg(
+            room_id, text, _q, after_msg_id=msg_id
+        ),
+    )
+    full_text = await process_agy_handoff_commands(
+        full_text,
+        sender=who_identity,
+        source_type="chatroom",
+        source_id=room_id,
+        source_msg_id=msg_id,
         save_system_message=lambda text: _chatroom_sys_msg(
             room_id, text, _q, after_msg_id=msg_id
         ),
@@ -4018,32 +4029,31 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
 @router.post("/messages/{msg_id}/regenerate")
 @cancellable("chatroom", _save_cancelled_reply)
 async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
-    """重新生成一条 AI 消息：删除该消息及其后的消息，再让同一位 AI 重答。"""
+    """重新生成一条 AI 消息：仅删除该条 AI 消息，保留其后的其他消息，再让同一位 AI 单人重答。"""
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM chatroom_messages WHERE id=?", (msg_id,))
         target = await cur.fetchone()
         if not target:
             return {"error": "message not found"}
-        if target["sender"] not in ("aion", "connor"):
+        sender = str(target["sender"] or "").strip().lower()
+        if sender not in ("aion", "connor"):
             return {"error": "only AI messages can be regenerated"}
         room_id = target["room_id"]
-        msg_created_at = target["created_at"]
-        cur2 = await db.execute(
-            "SELECT id FROM chatroom_messages WHERE room_id=? AND created_at>=?",
-            (room_id, msg_created_at),
-        )
-        later_msgs = await cur2.fetchall()
-        await db.execute("DELETE FROM chatroom_messages WHERE room_id=? AND created_at>=?", (room_id, msg_created_at))
+        await db.execute("DELETE FROM chatroom_messages WHERE id=?", (msg_id,))
+        await clear_message_reactions_and_reads(db, "chatroom", [msg_id])
         await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (time.time(), room_id))
         await db.commit()
 
-    for lm in later_msgs:
-        await broadcast_synced(manager, {"type": "chatroom_msg_deleted", "data": {"id": lm["id"], "room_id": room_id}})
+    await broadcast_synced(manager, {"type": "chatroom_msg_deleted", "data": {"id": msg_id, "room_id": room_id}})
 
     room, msgs = await _load_room_and_messages(room_id)
     if not room:
         return {"error": "房间不存在"}
+
+    room_type = room["type"]
+    if room_type == "group":
+        cam.reset_patrol_timer()
 
     context_limit = room.get("context_minutes", 30)
     query_text = msgs[-1]["content"] if msgs else ""
@@ -4053,7 +4063,17 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
 
     async def _bg_generate():
         try:
-            if target["sender"] == "aion":
+            if room_type == "connor_1v1":
+                await _generate_connor_reply(
+                    room_id, room, msgs, _q, context_limit,
+                    connor_model_key=connor_model_key,
+                    tts_enabled=body.tts_enabled,
+                    tts_connor_voice=body.tts_connor_voice,
+                    whisper_mode=body.whisper_mode,
+                    random_pool=connor_from_pool,
+                    allow_no_reply_override=False,
+                )
+            elif sender == "aion":
                 await _reply_aion(
                     room_id, msgs, context_limit, query_text, model_key, _q,
                     tts_enabled=body.tts_enabled,

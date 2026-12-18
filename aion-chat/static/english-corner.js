@@ -7,6 +7,23 @@
     connor: '/public/codexicon.png',
   };
 
+  const DEFAULT_THEMES = [
+    { id: 'daily_life', label: '今日生活改编' },
+    { id: 'coffee_food', label: '点餐吃喝' },
+    { id: 'travel', label: '出行旅行' },
+    { id: 'social_vent', label: '吐槽八卦' },
+    { id: 'emotions', label: '拌嘴哄人' },
+    { id: 'movie_slang', label: '美剧口语' },
+    { id: 'custom', label: '自定义脑洞' },
+  ];
+
+  const DEFAULT_STYLES = [
+    { id: 'casual', label: '轻松日常' },
+    { id: 'banter', label: '毒舌拌嘴' },
+    { id: 'sweet', label: '亲密调情' },
+    { id: 'drama', label: '美剧抓马' },
+  ];
+
   function buildContextOptions(total) {
     const normalized = Math.max(0, Math.floor(Number(total) || 0));
     if (normalized === 0) {
@@ -355,6 +372,16 @@
     'aionshome.learningCorner.pendingGeneration.v2'
   );
 
+  function normalizeRoleVoicesMap(raw) {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const out = {};
+    ['aion', 'connor', 'user'].forEach((role) => {
+      const val = String(raw[role] || '').trim();
+      if (val) out[role] = val;
+    });
+    return Object.keys(out).length ? out : undefined;
+  }
+
   function normalizePendingGeneration(value) {
     if (!value || typeof value !== 'object') return null;
     const requestId = String(value.requestId || '').trim();
@@ -383,12 +410,20 @@
     ) {
       return null;
     }
+    const theme = String(value.theme || '').trim();
+    const style = String(value.style || '').trim();
+    const customTopic = String(value.customTopic || '').trim();
+    const roleVoices = normalizeRoleVoicesMap(value.roleVoices);
     return {
       requestId,
       actor,
       contextLimit,
       ttsVoice,
       ...(hasSnapshotEnd ? { snapshotEnd } : {}),
+      ...(theme ? { theme } : {}),
+      ...(style ? { style } : {}),
+      ...(customTopic ? { customTopic } : {}),
+      ...(roleVoices ? { roleVoices } : {}),
     };
   }
 
@@ -399,6 +434,7 @@
     createRequestId,
     snapshotEnd,
     ttsVoice,
+    extra = {},
   ) {
     const normalizedPending = normalizePendingGeneration(pending);
     const requestedActor = String(actor || '').trim();
@@ -422,6 +458,10 @@
       ...(Number.isFinite(Number(snapshotEnd)) && Number(snapshotEnd) > 0
         ? { snapshotEnd: Number(snapshotEnd) }
         : {}),
+      ...(extra && extra.theme ? { theme: extra.theme } : {}),
+      ...(extra && extra.style ? { style: extra.style } : {}),
+      ...(extra && extra.customTopic ? { customTopic: extra.customTopic } : {}),
+      ...(extra && extra.roleVoices ? { roleVoices: extra.roleVoices } : {}),
     });
     if (!request) {
       return { status: 'invalid', request: null };
@@ -440,6 +480,10 @@
       ...(normalized.snapshotEnd
         ? { learning_day_end: normalized.snapshotEnd }
         : {}),
+      ...(normalized.theme ? { theme: normalized.theme } : {}),
+      ...(normalized.style ? { style: normalized.style } : {}),
+      ...(normalized.customTopic ? { custom_topic: normalized.customTopic } : {}),
+      ...(normalized.roleVoices ? { role_voices: normalized.roleVoices } : {}),
     };
   }
 
@@ -583,6 +627,107 @@
     return button;
   }
 
+  function tokenizeEnglishText(text) {
+    const source = String(text || '');
+    if (!source) return [];
+    const tokens = [];
+    const regex = /([A-Za-z]+(?:['’-][A-Za-z]+)*)/g;
+    let lastIndex = 0;
+    let match;
+    while ((match = regex.exec(source)) !== null) {
+      if (match.index > lastIndex) {
+        tokens.push({
+          text: source.slice(lastIndex, match.index),
+          isWord: false,
+          term: '',
+        });
+      }
+      const rawWord = match[1];
+      tokens.push({
+        text: rawWord,
+        isWord: true,
+        term: rawWord.replace(/’/g, "'"),
+      });
+      lastIndex = regex.lastIndex;
+    }
+    if (lastIndex < source.length) {
+      tokens.push({
+        text: source.slice(lastIndex),
+        isWord: false,
+        term: '',
+      });
+    }
+    return tokens;
+  }
+
+  function normalizeGenerationVoicePayload(defaultVoice, roleVoices) {
+    const ttsVoice = String(defaultVoice || '').trim();
+    const cleaned = normalizeRoleVoicesMap(roleVoices);
+    return {
+      tts_voice: ttsVoice,
+      ...(cleaned ? { role_voices: cleaned } : {}),
+    };
+  }
+
+  function filterVocabEntries(items, mastery = 'all', query = '', nowSec = null) {
+    const list = Array.isArray(items) ? items : [];
+    const q = String(query || '').trim().toLowerCase();
+    const nowTs = Number.isFinite(Number(nowSec)) ? Number(nowSec) : Date.now() / 1000;
+    return list.filter((item) => {
+      if (!item) return false;
+      if (mastery === 'due') {
+        if (Number(item.next_review_at) > nowTs) return false;
+      } else if (mastery && mastery !== 'all') {
+        if (item.mastery !== mastery) return false;
+      }
+      if (q) {
+        const hay = `${item.term || ''} ${item.meaning || ''} ${item.example_en || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function buildVocabClozePrompt(entry) {
+    if (!entry || !entry.example_en || !entry.term) return '';
+    const escaped = String(entry.term).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!escaped) return '';
+    const regex = new RegExp(`\\b${escaped}\\b`, 'i');
+    if (!regex.test(entry.example_en)) return '';
+    return entry.example_en.replace(regex, '____');
+  }
+
+  function roleplaySessionProgress(session) {
+    if (!session) {
+      return {
+        currentRound: 0,
+        maxRounds: 4,
+        isCompleted: false,
+        canReply: false,
+        latestHints: [],
+      };
+    }
+    const currentRound = Math.max(0, Number(session.current_round) || 0);
+    const maxRounds = Math.max(1, Number(session.max_rounds) || 4);
+    const isCompleted = session.status === 'completed' || currentRound >= maxRounds;
+    const turns = Array.isArray(session.turns) ? session.turns : [];
+    let latestHints = [];
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const turn = turns[i];
+      if (turn && Array.isArray(turn.hints) && turn.hints.length) {
+        latestHints = turn.hints;
+        break;
+      }
+    }
+    return {
+      currentRound,
+      maxRounds,
+      isCompleted,
+      canReply: !isCompleted,
+      latestHints,
+    };
+  }
+
   function createPlaybackController(createAudio) {
     let current = null;
     let tokenCounter = 0;
@@ -595,11 +740,14 @@
       previous.resolve({ status: 'superseded' });
     }
 
-    function play(url) {
+    function play(url, options) {
       supersedeCurrent();
       const token = tokenCounter + 1;
       tokenCounter = token;
       const audio = createAudio(url);
+      if (options && Number.isFinite(Number(options.rate))) {
+        audio.playbackRate = Number(options.rate);
+      }
       return new Promise((resolve, reject) => {
         const entry = { audio, token, resolve, reject };
         current = entry;
@@ -632,6 +780,12 @@
       });
     }
 
+    function setRate(rate) {
+      if (current && current.audio && Number.isFinite(Number(rate))) {
+        current.audio.playbackRate = Number(rate);
+      }
+    }
+
     function stop() {
       supersedeCurrent();
     }
@@ -642,7 +796,7 @@
         : null;
     }
 
-    return { play, stop, getSnapshot };
+    return { play, setRate, stop, getSnapshot };
   }
 
   function replaceUtteranceAudio(card, utteranceId, audio) {
@@ -779,6 +933,11 @@
     applyTranslationDisclosure,
     cardMotionClass,
     applyAudioHitTarget,
+    tokenizeEnglishText,
+    normalizeGenerationVoicePayload,
+    filterVocabEntries,
+    buildVocabClozePrompt,
+    roleplaySessionProgress,
     createPlaybackController,
     reduceUIState,
   };
@@ -799,20 +958,59 @@
   }
   let pendingGeneration = loadPendingGeneration(pendingGenerationStorage);
   const VOICE_STORAGE_KEY = 'aionshome.learningCorner.ttsVoice.v1';
+  const ROLE_VOICES_STORAGE_KEY = 'aionshome.learningCorner.roleVoices.v1';
   const elements = {};
   let state = {
-    overview: { counts: { learning: 0, learned: 0 }, actors: [] },
+    mode: 'theater',
+    overview: {
+      counts: { learning: 0, learned: 0 },
+      vocab_counts: { total: 0, due: 0, new: 0, learning: 0, mastered: 0 },
+      roleplay_count: 0,
+      themes: DEFAULT_THEMES,
+      styles: DEFAULT_STYLES,
+      actors: [],
+    },
     learning: [],
     learned: [],
     expandedTranslations: {},
+    blindListening: false,
+    revealedBlind: {},
+    playbackRate: 1.0,
+    playingUtteranceId: null,
+    playingSequenceCardId: null,
+    selectedQuizChoice: {},
+    quizFeedback: {},
+    quickTranslateBusy: {},
     undo: null,
     index: 0,
     loading: true,
     busyCardId: null,
     generating: false,
     generationNeedsRefresh: false,
+    selectedTheme: 'daily_life',
+    selectedStyle: 'casual',
     archiveTab: 'learning',
     voicesReady: false,
+    voiceOptions: [],
+    roleVoices: { aion: '', connor: '', user: '' },
+    wordbook: [],
+    wordbookCounts: { total: 0, due: 0, new: 0, learning: 0, mastered: 0 },
+    wordbookFilter: 'all',
+    wordbookSearch: '',
+    wordbookLoaded: false,
+    savedTermSet: new Set(),
+    reviewQueue: [],
+    reviewIndex: 0,
+    reviewRevealed: false,
+    reviewing: false,
+    roleplaySessions: [],
+    roleplayLoaded: false,
+    activeRoleplaySession: null,
+    roleplaySetupCardId: '',
+    roleplaySetupOpen: true,
+    roleplayHintsOpen: false,
+    roleplayBusy: false,
+    roleplayDraft: '',
   };
   let undoTimer = null;
   let generationNotice = null;
@@ -871,7 +1069,7 @@
         },
         ...options,
       });
-    } catch (error) {
+    } catch (_error) {
       const offline = !navigator.onLine;
       const requestError = new Error(
         offline
@@ -939,8 +1137,51 @@
         String(voice || '').trim(),
       );
     } catch (_error) {
-      // Voice selection still works for this page session.
+      // ignore
     }
+  }
+
+  function loadRememberedRoleVoices() {
+    try {
+      const raw = pendingGenerationStorage?.getItem(ROLE_VOICES_STORAGE_KEY);
+      if (!raw) return { aion: '', connor: '', user: '' };
+      const parsed = JSON.parse(raw);
+      return {
+        aion: String(parsed?.aion || ''),
+        connor: String(parsed?.connor || ''),
+        user: String(parsed?.user || ''),
+      };
+    } catch (_error) {
+      return { aion: '', connor: '', user: '' };
+    }
+  }
+
+  function saveRememberedRoleVoices(roleVoices) {
+    state.roleVoices = { ...roleVoices };
+    try {
+      pendingGenerationStorage?.setItem(
+        ROLE_VOICES_STORAGE_KEY,
+        JSON.stringify(state.roleVoices),
+      );
+    } catch (_error) {
+      // ignore
+    }
+  }
+
+  function populateRoleVoiceSelect(selectEl, options, currentVal) {
+    if (!selectEl) return;
+    selectEl.replaceChildren();
+    const inheritOpt = document.createElement('option');
+    inheritOpt.value = '';
+    inheritOpt.textContent = '跟随默认音色';
+    selectEl.append(inheritOpt);
+    options.forEach((voice) => {
+      const opt = document.createElement('option');
+      opt.value = voice.uri;
+      opt.textContent = voice.label;
+      selectEl.append(opt);
+    });
+    selectEl.value = options.some((v) => v.uri === currentVal) ? currentVal : '';
   }
 
   function renderVoiceOptions(normalized, fallbackVoice = '') {
@@ -955,6 +1196,7 @@
         label: '上次待确认请求的音色',
       });
     }
+    state.voiceOptions = options;
     elements.voiceSelect.replaceChildren();
     options.forEach((voice) => {
       const option = document.createElement('option');
@@ -969,12 +1211,21 @@
     elements.voiceSelect.disabled = !selected;
     state.voicesReady = Boolean(selected);
     elements.voiceMeta.textContent = selected
-      ? '三个人的全部英文都会使用这个音色。'
-      : '没有可用音色，请先配置硅基流动音色。';
+      ? '未单独指定音色的角色都会使用此音色。'
+      : '没有可用音色，请检查语音配置。';
     if (selected) rememberVoice(selected);
     if (!state.generating) {
       elements.generateSubmit.disabled = !state.voicesReady;
     }
+
+    const rememberedRoles = loadRememberedRoleVoices();
+    state.roleVoices = rememberedRoles;
+    elements.aionVoiceLabel.textContent = actorMeta('aion').name;
+    elements.connorVoiceLabel.textContent = actorMeta('connor').name;
+    elements.userVoiceLabel.textContent = actorMeta('user').name;
+    populateRoleVoiceSelect(elements.aionVoiceSelect, options, rememberedRoles.aion);
+    populateRoleVoiceSelect(elements.connorVoiceSelect, options, rememberedRoles.connor);
+    populateRoleVoiceSelect(elements.userVoiceSelect, options, rememberedRoles.user);
   }
 
   async function loadVoiceOptions() {
@@ -982,7 +1233,7 @@
     elements.voiceMeta.textContent = '正在读取可用音色…';
     const preferred = rememberedVoice();
     try {
-      const payload = await requestJson('/api/tts/voices');
+      const payload = await requestJson(`${API_ROOT}/voices`);
       renderVoiceOptions(
         normalizeVoiceOptions(payload, preferred),
         pendingGeneration?.ttsVoice || '',
@@ -1000,6 +1251,40 @@
         renderVoiceOptions({ options: [], selected: '' });
         elements.voiceMeta.textContent = error.message;
       }
+    }
+  }
+
+  async function loadWordbook(quiet = false) {
+    try {
+      const payload = await requestJson(`${API_ROOT}/wordbook?limit=200`);
+      state.wordbook = Array.isArray(payload.items) ? payload.items : [];
+      state.wordbookCounts = payload.counts || state.wordbookCounts;
+      state.wordbookLoaded = true;
+      state.savedTermSet = new Set(
+        state.wordbook.map((item) => String(item.normalized_term || item.term || '').toLowerCase()),
+      );
+      updateModeBadges();
+      if (state.mode === 'wordbook') renderWordbookView();
+      if (state.mode === 'theater' && !quiet) renderStage();
+    } catch (error) {
+      if (!quiet) setBanner(error.message, 'error', true);
+    }
+  }
+
+  async function loadRoleplaySessions(quiet = false) {
+    try {
+      const payload = await requestJson(`${API_ROOT}/roleplay/sessions?limit=50`);
+      state.roleplaySessions = Array.isArray(payload.items) ? payload.items : [];
+      state.roleplayLoaded = true;
+      state.overview = {
+        ...state.overview,
+        roleplay_count: Number(payload.total) || state.roleplaySessions.length,
+      };
+      updateModeBadges();
+      if (state.mode === 'roleplay') renderRoleplayView();
+      if (elements.archiveDialog.open) renderArchive();
+    } catch (error) {
+      if (!quiet) setBanner(error.message, 'error', true);
     }
   }
 
@@ -1025,6 +1310,9 @@
         learned,
         loading: false,
       };
+      if (overview.vocab_counts) {
+        state.wordbookCounts = overview.vocab_counts;
+      }
       const pendingBeforeReload = pendingGeneration;
       const settledPending = settlePendingGeneration(
         pendingBeforeReload,
@@ -1048,6 +1336,8 @@
         : Math.min(state.index, Math.max(0, learning.length - 1));
       setBanner('', 'info', false);
       render();
+      loadWordbook(true);
+      loadRoleplaySessions(true);
       return { ok: true, confirmedRequestId };
     } catch (error) {
       state.loading = false;
@@ -1067,9 +1357,43 @@
     };
   }
 
+  function updateModeBadges() {
+    const dueCount = Number(state.wordbookCounts?.due) || 0;
+    elements.vocabDueBadge.hidden = dueCount <= 0;
+    elements.vocabDueBadge.textContent = String(dueCount);
+
+    const rpCount = Number(state.overview?.roleplay_count) || state.roleplaySessions.length || 0;
+    elements.roleplayCountBadge.hidden = rpCount <= 0;
+    elements.roleplayCountBadge.textContent = String(rpCount);
+  }
+
+  function switchMode(mode) {
+    if (!['theater', 'roleplay', 'wordbook'].includes(mode)) return;
+    stopSequencePlayback();
+    state.mode = mode;
+    render();
+    if (mode === 'roleplay' && !state.roleplayLoaded) {
+      loadRoleplaySessions();
+    }
+    if (mode === 'wordbook' && !state.wordbookLoaded) {
+      loadWordbook();
+    }
+  }
+
   function render() {
     renderHeader();
-    renderStage();
+    elements.theaterView.hidden = state.mode !== 'theater';
+    elements.roleplayView.hidden = state.mode !== 'roleplay';
+    elements.wordbookView.hidden = state.mode !== 'wordbook';
+    elements.swipeHint.hidden = state.mode !== 'theater';
+
+    if (state.mode === 'theater') {
+      renderStage();
+    } else if (state.mode === 'roleplay') {
+      renderRoleplayView();
+    } else {
+      renderWordbookView();
+    }
     renderArchive();
   }
 
@@ -1078,6 +1402,34 @@
       ? Number(state.overview.counts.learning) || 0
       : state.learning.length;
     elements.learningCount.textContent = String(learningCount);
+
+    elements.modeTheaterTab.classList.toggle('is-active', state.mode === 'theater');
+    elements.modeRoleplayTab.classList.toggle('is-active', state.mode === 'roleplay');
+    elements.modeWordbookTab.classList.toggle('is-active', state.mode === 'wordbook');
+    elements.modeTheaterTab.setAttribute('aria-selected', String(state.mode === 'theater'));
+    elements.modeRoleplayTab.setAttribute('aria-selected', String(state.mode === 'roleplay'));
+    elements.modeWordbookTab.setAttribute('aria-selected', String(state.mode === 'wordbook'));
+    updateModeBadges();
+
+    if (state.mode === 'roleplay') {
+      elements.pageTitleHeading.textContent = '下场对戏实战';
+      elements.progressText.textContent = state.activeRoleplaySession
+        ? `第 ${state.activeRoleplaySession.current_round} / ${state.activeRoleplaySession.max_rounds} 轮`
+        : `共留存 ${state.roleplaySessions.length} 场对戏记录`;
+      elements.progressDots.replaceChildren();
+      return;
+    }
+
+    if (state.mode === 'wordbook') {
+      elements.pageTitleHeading.textContent = '我的单词本';
+      const total = Number(state.wordbookCounts?.total) || state.wordbook.length;
+      const due = Number(state.wordbookCounts?.due) || 0;
+      elements.progressText.textContent = `已收 ${total} 个词 · 待复习 ${due}`;
+      elements.progressDots.replaceChildren();
+      return;
+    }
+
+    elements.pageTitleHeading.textContent = '今晚的小剧场';
     const header = learningHeaderPresentation(
       state.learning[state.index],
       state.index,
@@ -1096,6 +1448,24 @@
       if (index === activeDot) dot.classList.add('is-active');
       elements.progressDots.append(dot);
     }
+  }
+
+  function renderClickableEnglish(container, text, contextEn, contextZh) {
+    container.replaceChildren();
+    tokenizeEnglishText(text).forEach((tok) => {
+      if (!tok.isWord) {
+        container.append(document.createTextNode(tok.text));
+        return;
+      }
+      const btn = node('button', 'word-token', tok.text);
+      btn.type = 'button';
+      btn.title = `查词：${tok.term}`;
+      btn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        openWordLookup(tok.term, contextEn, contextZh);
+      });
+      container.append(btn);
+    });
   }
 
   function renderStage({
@@ -1142,11 +1512,24 @@
     article.setAttribute('aria-labelledby', `card-title-${card.id}`);
 
     const heading = node('header', 'scene-heading');
-    const eyebrow = node('span', 'scene-eyebrow', 'TONIGHT’S LITTLE SCENE');
+    const packMeta = card.pack || {};
+    const themeObj = (state.overview.themes || DEFAULT_THEMES).find((t) => t.id === packMeta.theme);
+    const styleObj = (state.overview.styles || DEFAULT_STYLES).find((s) => s.id === packMeta.style);
+    const eyebrowText = [
+      'TONIGHT’S LITTLE SCENE',
+      themeObj ? themeObj.label : '',
+      styleObj ? styleObj.label : '',
+    ].filter(Boolean).join(' · ');
+    const eyebrow = node('span', 'scene-eyebrow', eyebrowText);
     const title = node('h2', 'scene-title', card.title || 'A little scene');
     title.id = `card-title-${card.id}`;
     heading.append(eyebrow, title);
+    if (card.scene_summary) {
+      heading.append(node('p', 'scene-summary', card.scene_summary));
+    }
     article.append(heading);
+
+    article.append(renderAudioToolbar(card));
 
     const dialogue = node('div', 'dialogue');
     (card.utterances || []).forEach((utterance) => {
@@ -1155,21 +1538,96 @@
     article.append(dialogue);
 
     if (Array.isArray(card.vocabulary) && card.vocabulary.length) {
-      article.append(renderVocabulary(card.vocabulary));
+      article.append(renderVocabulary(card.vocabulary, card));
     }
+
+    const notes = card.notes || {};
+    if ((Array.isArray(notes.chinglish_tips) && notes.chinglish_tips.length) || notes.pattern) {
+      article.append(renderNotesSection(notes));
+    }
+
+    article.append(renderPracticeSection(card));
+
+    const footerActions = node('div', 'card-footer-actions');
+    const rpBtn = node('button', 'secondary-pill-button', '🎭 用这一幕下场对戏');
+    rpBtn.type = 'button';
+    rpBtn.addEventListener('click', () => {
+      state.roleplaySetupCardId = String(card.id);
+      state.activeRoleplaySession = null;
+      state.roleplaySetupOpen = true;
+      switchMode('roleplay');
+    });
 
     const action = node('button', 'learn-action', '✓ 这一幕我学会啦');
     action.type = 'button';
     action.disabled = state.busyCardId === card.id;
     if (action.disabled) action.textContent = '正在收好这一幕…';
     action.addEventListener('click', () => learnCard(card, article));
-    article.append(action);
+    footerActions.append(rpBtn, action);
+    article.append(footerActions);
     return article;
+  }
+
+  function renderAudioToolbar(card) {
+    const bar = node('div', 'card-audio-bar');
+    const controls = node('div', 'card-audio-controls');
+
+    const isPlayingThis = Number(state.playingSequenceCardId) === Number(card.id);
+    const playAllBtn = node(
+      'button',
+      `audio-chip ${isPlayingThis ? 'is-active' : ''}`,
+      isPlayingThis ? '⏹ 停止连播' : '▶ 连播整幕',
+    );
+    playAllBtn.type = 'button';
+    playAllBtn.addEventListener('click', () => {
+      if (isPlayingThis) {
+        stopSequencePlayback();
+      } else {
+        playCardSequence(card);
+      }
+    });
+
+    const blindBtn = node(
+      'button',
+      `audio-chip ${state.blindListening ? 'is-active' : ''}`,
+      state.blindListening ? '👁 关闭盲听' : '🎧 盲听模式',
+    );
+    blindBtn.type = 'button';
+    blindBtn.addEventListener('click', () => {
+      state.blindListening = !state.blindListening;
+      if (!state.blindListening) state.revealedBlind = {};
+      renderStage();
+    });
+
+    controls.append(playAllBtn, blindBtn);
+
+    const speedSelect = document.createElement('select');
+    speedSelect.className = 'speed-select';
+    speedSelect.setAttribute('aria-label', '朗读语速');
+    [
+      { value: '0.8', label: '0.8x 慢速' },
+      { value: '1', label: '1.0x 正常' },
+      { value: '1.15', label: '1.15x 流畅' },
+    ].forEach((optData) => {
+      const opt = document.createElement('option');
+      opt.value = optData.value;
+      opt.textContent = optData.label;
+      if (Number(optData.value) === Number(state.playbackRate)) opt.selected = true;
+      speedSelect.append(opt);
+    });
+    speedSelect.addEventListener('change', () => {
+      state.playbackRate = Number(speedSelect.value) || 1.0;
+      playbackController.setRate(state.playbackRate);
+    });
+
+    bar.append(controls, speedSelect);
+    return bar;
   }
 
   function renderUtterance(card, utterance) {
     const isUser = utterance.speaker === 'user';
-    const turn = node('section', `turn ${isUser ? 'turn--user' : 'turn--ai'}`);
+    const isPlaying = Number(state.playingUtteranceId) === Number(utterance.id);
+    const turn = node('section', `turn ${isUser ? 'turn--user' : 'turn--ai'} ${isPlaying ? 'is-playing' : ''}`);
     const meta = actorMeta(utterance.speaker);
     const identity = node('div', 'identity');
     const avatar = node('img', 'avatar');
@@ -1188,19 +1646,39 @@
       identity.append(renderSingleAudioButton(audioAction, meta));
     }
 
-    const sentence = node('button', 'sentence-button');
-    sentence.type = 'button';
-    sentence.id = translationToggleId(utterance.id);
+    const row = node('div', 'sentence-row');
+    const wordsBox = node('div', 'sentence-words');
+    const isBlurred = state.blindListening && !state.revealedBlind[String(utterance.id)];
+    if (isBlurred) {
+      wordsBox.classList.add('is-blind');
+      wordsBox.title = '盲听中：点击揭晓这一句英文';
+      wordsBox.textContent = utterance.english || '';
+      wordsBox.addEventListener('click', () => {
+        state.revealedBlind[String(utterance.id)] = true;
+        renderStage();
+      });
+    } else {
+      renderClickableEnglish(
+        wordsBox,
+        utterance.english || '',
+        utterance.english || '',
+        utterance.translation || '',
+      );
+    }
+
+    const toggleBtn = node('button', 'sentence-toggle-btn', '译');
+    toggleBtn.type = 'button';
+    toggleBtn.id = translationToggleId(utterance.id);
     const expanded = Boolean(
       state.expandedTranslations[String(utterance.id)],
     );
-    sentence.setAttribute('aria-expanded', String(expanded));
-    sentence.setAttribute(
+    toggleBtn.setAttribute('aria-expanded', String(expanded));
+    toggleBtn.setAttribute(
       'aria-controls',
       `translation-${utterance.id}`,
     );
-    sentence.textContent = utterance.english || '';
-    sentence.addEventListener('click', () => {
+    toggleBtn.setAttribute('aria-label', '显示或隐藏中文翻译');
+    toggleBtn.addEventListener('click', () => {
       state = reduceUIState(state, {
         type: 'toggle-translation',
         utteranceId: utterance.id,
@@ -1211,6 +1689,7 @@
         Boolean(state.expandedTranslations[String(utterance.id)]),
       );
     });
+    row.append(wordsBox, toggleBtn);
 
     const translation = node(
       'p',
@@ -1219,7 +1698,7 @@
     );
     translation.id = `translation-${utterance.id}`;
     translation.hidden = !expanded;
-    turn.append(identity, sentence, translation);
+    turn.append(identity, row, translation);
     return turn;
   }
 
@@ -1233,10 +1712,16 @@
       button.setAttribute('aria-label', `播放 ${meta.name} 的这一句英文`);
       button.title = '播放这一句英文';
       button.addEventListener('click', async () => {
+        stopSequencePlayback(false);
+        state.playingUtteranceId = audioAction.utteranceId;
+        renderStage();
         try {
           await playAudioFile(audioAction.url);
+          state.playingUtteranceId = null;
           setBanner('', 'info', false);
+          renderStage();
         } catch (_error) {
+          state.playingUtteranceId = null;
           markAudioPlaybackFailed(audioAction.utteranceId);
           render();
           setBanner(
@@ -1265,9 +1750,9 @@
     return button;
   }
 
-  function renderVocabulary(vocabulary) {
+  function renderVocabulary(vocabulary, card) {
     const section = node('section', 'vocabulary');
-    const heading = node('h3', 'vocabulary-title', '这一幕里，也许值得记住');
+    const heading = node('h3', 'vocabulary-title', '核心词块（点词查详情，或直接收进单词本）');
     section.append(heading);
     const list = node('dl', 'vocabulary-list');
     vocabulary.forEach((item) => {
@@ -1280,13 +1765,1172 @@
         [item.ipa, item.part_of_speech].filter(Boolean).join(' · '),
       );
       const meaning = node('dd', '', item.meaning || '');
-      termWrap.append(term, details);
-      row.append(termWrap, meaning);
+      termWrap.append(term, details, meaning);
+
+      const actions = node('div', 'vocab-actions');
+      const speakBtn = node('button', 'vocab-mini-btn', '🔊');
+      speakBtn.type = 'button';
+      speakBtn.title = `朗读 ${item.term}`;
+      speakBtn.addEventListener('click', () => playWordAudio(item.term));
+
+      const normKey = String(item.term || '').trim().toLowerCase();
+      const isSaved = state.savedTermSet.has(normKey);
+      const saveBtn = node(
+        'button',
+        `vocab-mini-btn ${isSaved ? 'is-saved' : ''}`,
+        isSaved ? '★ 已收' : '☆ 收藏',
+      );
+      saveBtn.type = 'button';
+      saveBtn.addEventListener('click', async () => {
+        const matchedUtt = (card?.utterances || []).find((u) =>
+          String(u.english || '').toLowerCase().includes(normKey),
+        );
+        await quickSaveToWordbook({
+          term: item.term,
+          ipa: item.ipa || '',
+          part_of_speech: item.part_of_speech || '',
+          meaning: item.meaning || '',
+          example_en: matchedUtt ? matchedUtt.english : '',
+          example_zh: matchedUtt ? matchedUtt.translation : '',
+          source_type: 'card',
+          source_id: card ? card.id : null,
+        });
+      });
+
+      actions.append(speakBtn, saveBtn);
+      row.append(termWrap, actions);
       list.append(row);
     });
     section.append(list);
     return section;
   }
+
+  function renderNotesSection(notes) {
+    const section = node('section', 'notes-panel');
+    section.append(node('h3', 'section-subhead', '四级升级 · 地道表达拆解'));
+
+    if (Array.isArray(notes.chinglish_tips) && notes.chinglish_tips.length) {
+      const list = node('div', 'chinglish-list');
+      notes.chinglish_tips.forEach((tip) => {
+        const item = node('div', 'chinglish-item');
+        const pair = node('div', 'chinglish-pair');
+        pair.append(
+          node('span', 'chinglish-bad', `少说：${tip.chinglish}`),
+          node('span', 'chinglish-good', `地道：${tip.native}`),
+        );
+        item.append(pair);
+        if (tip.why) item.append(node('p', 'chinglish-why', tip.why));
+        list.append(item);
+      });
+      section.append(list);
+    }
+
+    if (notes.pattern && notes.pattern.template) {
+      const box = node('div', 'pattern-box');
+      box.append(
+        node('p', 'pattern-template', `万能骨架：${notes.pattern.template}`),
+        node('p', 'pattern-meaning', notes.pattern.meaning || ''),
+      );
+      if (Array.isArray(notes.pattern.examples) && notes.pattern.examples.length) {
+        const ul = node('ul', 'pattern-examples');
+        notes.pattern.examples.forEach((ex) => {
+          const li = node('li', '');
+          li.append(document.createTextNode(ex.english || ''));
+          if (ex.translation) li.append(node('small', '', ex.translation));
+          ul.append(li);
+        });
+        box.append(ul);
+      }
+      section.append(box);
+    }
+    return section;
+  }
+
+  function renderPracticeSection(card) {
+    const section = node('section', 'quiz-box');
+    section.append(node('h3', 'section-subhead', '30 秒过关小练（都会记入卡片档案）'));
+
+    const quiz = (card.notes || {}).quiz;
+    if (quiz && quiz.sentence_with_blank) {
+      if (quiz.prompt_zh) {
+        section.append(node('p', 'workspace-muted', quiz.prompt_zh));
+      }
+      section.append(node('p', 'quiz-sentence', quiz.sentence_with_blank));
+
+      const opts = node('div', 'quiz-options');
+      const cardKey = String(card.id);
+      const chosen = state.selectedQuizChoice[cardKey] || '';
+      const fb = state.quizFeedback[cardKey] || null;
+      (quiz.options || []).forEach((optText) => {
+        const btn = node('button', 'quiz-option', optText);
+        btn.type = 'button';
+        if (fb && chosen === optText) {
+          btn.classList.add(fb.is_correct ? 'is-correct' : 'is-wrong');
+        } else if (fb && optText.toLowerCase() === String(quiz.answer || '').toLowerCase()) {
+          btn.classList.add('is-correct');
+        }
+        btn.addEventListener('click', () => submitFillBlankQuiz(card, quiz, optText));
+        opts.append(btn);
+      });
+      section.append(opts);
+
+      if (fb) {
+        const msg = fb.is_correct
+          ? `✓ 答对啦！${quiz.explanation || ''}`
+          : `✗ 正确答案是 “${quiz.answer}”。${quiz.explanation || ''}`;
+        section.append(node('p', 'quiz-feedback', msg));
+      }
+    }
+
+    const details = node('details', 'quick-translate-details');
+    details.append(node('summary', '', '✍️ 试着用自己的英文说一遍（可选 · 适配语音转文字）'));
+    const form = node('form', 'quick-translate-form');
+    const promptHint = card.scene_summary || (card.utterances?.[0]?.translation || card.title);
+    form.append(node('p', 'workspace-muted', `试着用英文表达：${promptHint}`));
+    const textarea = document.createElement('textarea');
+    textarea.placeholder = '输入英文（或用微信/系统语音输入法转文字）…';
+    textarea.maxLength = 600;
+    const submitBtn = node('button', 'secondary-pill-button', '提交给 AI 点评（耗 1 次调用）');
+    submitBtn.type = 'submit';
+    submitBtn.disabled = Boolean(state.quickTranslateBusy[String(card.id)]);
+    if (submitBtn.disabled) submitBtn.textContent = '正在看你的表达…';
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const text = textarea.value.trim();
+      if (!text) return;
+      await submitQuickTranslate(card, promptHint, text);
+      textarea.value = '';
+    });
+    form.append(textarea, submitBtn);
+    details.append(form);
+    section.append(details);
+
+    const records = Array.isArray(card.practice_records) ? card.practice_records : [];
+    if (records.length) {
+      const history = node('div', 'practice-history');
+      history.append(node('p', 'workspace-muted', `已留存 ${records.length} 条练习记录：`));
+      records.slice(0, 5).forEach((rec) => {
+        const row = node('div', 'practice-record');
+        const label = rec.kind === 'fill_blank' ? '填空' : '表达';
+        const status = rec.is_correct ? '✓' : '·';
+        row.append(
+          node('strong', '', `${status} [${label}] `),
+          document.createTextNode(rec.user_answer || ''),
+        );
+        if (rec.feedback && rec.feedback.natural_rewrite) {
+          row.append(node('div', 'workspace-muted', `地道说法：${rec.feedback.natural_rewrite}（${rec.feedback.tip || ''}）`));
+        }
+        history.append(row);
+      });
+      section.append(history);
+    }
+
+    return section;
+  }
+
+  async function submitFillBlankQuiz(card, quiz, optionText) {
+    const cardKey = String(card.id);
+    state.selectedQuizChoice[cardKey] = optionText;
+    try {
+      const record = await requestJson(`${API_ROOT}/cards/${card.id}/practice`, {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'fill_blank',
+          user_answer: optionText,
+          prompt: quiz.sentence_with_blank || '',
+          expected_answer: quiz.answer || '',
+        }),
+      });
+      state.quizFeedback[cardKey] = record;
+      card.practice_records = [record, ...(card.practice_records || [])];
+      renderStage();
+    } catch (error) {
+      setBanner(error.message, 'error', false);
+    }
+  }
+
+  async function submitQuickTranslate(card, promptText, answerText) {
+    const cardKey = String(card.id);
+    if (state.quickTranslateBusy[cardKey]) return;
+    state.quickTranslateBusy[cardKey] = true;
+    renderStage();
+    try {
+      const record = await requestJson(`${API_ROOT}/cards/${card.id}/practice`, {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'quick_translate',
+          user_answer: answerText,
+          prompt: promptText,
+          expected_answer: card.utterances?.[0]?.english || '',
+          actor: card.pack?.generator || 'aion',
+        }),
+      });
+      card.practice_records = [record, ...(card.practice_records || [])];
+      generationNotice.show('已点评并收进练习记录');
+    } catch (error) {
+      setBanner(error.message, 'error', false);
+    } finally {
+      state.quickTranslateBusy[cardKey] = false;
+      renderStage();
+    }
+  }
+
+  function stopSequencePlayback(shouldRender = true) {
+    const wasPlaying = Boolean(state.playingSequenceCardId || state.playingUtteranceId);
+    state.playingSequenceCardId = null;
+    state.playingUtteranceId = null;
+    playbackController.stop();
+    if (shouldRender && wasPlaying && state.mode === 'theater') renderStage();
+  }
+
+  async function playCardSequence(card) {
+    if (!card) return;
+    const utterances = (card.utterances || []).filter((u) =>
+      Boolean(publicAudioUrl(u.audio, window.location.origin)),
+    );
+    if (!utterances.length) {
+      setBanner('这一幕还没有准备好的音频，可点击单句重试图标生成。', 'error', false);
+      return;
+    }
+    state.playingSequenceCardId = card.id;
+    for (const utt of utterances) {
+      if (Number(state.playingSequenceCardId) !== Number(card.id)) return;
+      state.playingUtteranceId = utt.id;
+      renderStage();
+      const url = publicAudioUrl(utt.audio, window.location.origin);
+      try {
+        const res = await playbackController.play(url, { rate: state.playbackRate });
+        if (res && res.status === 'superseded') return;
+      } catch (_error) {
+        markAudioPlaybackFailed(utt.id);
+        state.playingSequenceCardId = null;
+        state.playingUtteranceId = null;
+        render();
+        setBanner('其中一句音频播放失败，已为你保留单独重试入口。', 'error', false);
+        return;
+      }
+    }
+    state.playingSequenceCardId = null;
+    state.playingUtteranceId = null;
+    renderStage();
+  }
+
+  function speakWithBrowserFallback(text, rate, accent = 'us') {
+    if (
+      typeof window === 'undefined'
+      || !window.speechSynthesis
+      || typeof window.SpeechSynthesisUtterance !== 'function'
+    ) {
+      return false;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new window.SpeechSynthesisUtterance(text);
+      utter.lang = accent === 'uk' ? 'en-GB' : 'en-US';
+      utter.rate = Number.isFinite(Number(rate)) ? Number(rate) : 1.0;
+      window.speechSynthesis.speak(utter);
+      return true;
+    } catch (_error) {
+      return false;
+    }
+  }
+
+  async function playWordAudio(term, accent = 'us') {
+    const clean = String(term || '').trim();
+    if (!clean) return;
+    const accentNorm = accent === 'uk' ? 'uk' : 'us';
+    try {
+      await playbackController.play(
+        `${API_ROOT}/word-audio?term=${encodeURIComponent(clean)}&accent=${accentNorm}`,
+        { rate: state.playbackRate },
+      );
+    } catch (_error) {
+      if (!speakWithBrowserFallback(clean, state.playbackRate, accentNorm)) {
+        setBanner('单词发音暂时不可用，请稍后再试。', 'info', false);
+      }
+    }
+  }
+
+  function findLocalWordMatch(term) {
+    const norm = String(term || '')
+      .trim()
+      .replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '')
+      .toLowerCase();
+    if (!norm) return null;
+    const wbHit = state.wordbook.find(
+      (entry) => String(entry.normalized_term || entry.term || '').toLowerCase() === norm,
+    );
+    if (wbHit) {
+      return {
+        term: wbHit.term,
+        normalized_term: norm,
+        found: true,
+        ipa: wbHit.ipa || '',
+        part_of_speech: wbHit.part_of_speech || '',
+        meaning: wbHit.meaning || '',
+        context_meaning: wbHit.meaning || '',
+        note: wbHit.note || '',
+        example_en: wbHit.example_en || '',
+        example_zh: wbHit.example_zh || '',
+        in_wordbook: true,
+      };
+    }
+    const allCards = [...state.learning, ...state.learned];
+    for (const card of allCards) {
+      const vocabHit = (card.vocabulary || []).find(
+        (v) => String(v.term || '').trim().toLowerCase() === norm,
+      );
+      if (vocabHit) {
+        return {
+          term: vocabHit.term,
+          normalized_term: norm,
+          found: true,
+          ipa: vocabHit.ipa || '',
+          part_of_speech: vocabHit.part_of_speech || '',
+          meaning: vocabHit.meaning || '',
+          context_meaning: vocabHit.meaning || '',
+          note: '',
+          example_en: '',
+          example_zh: '',
+          in_wordbook: state.savedTermSet.has(norm),
+        };
+      }
+    }
+    return null;
+  }
+
+  async function openWordLookup(term, sentenceEn = '', sentenceZh = '') {
+    elements.wordLookupTitle.textContent = term;
+    const localHit = findLocalWordMatch(term);
+    if (localHit) {
+      renderWordLookupBody({
+        ...localHit,
+        example_en: sentenceEn || localHit.example_en || '',
+        example_zh: sentenceZh || localHit.example_zh || '',
+      });
+    } else {
+      elements.wordLookupBody.replaceChildren(
+        node('p', 'workspace-muted', '正在查询免费有道词典…'),
+      );
+    }
+    elements.wordLookupDialog.showModal();
+    try {
+      const data = await requestJson(`${API_ROOT}/lookup`, {
+        method: 'POST',
+        body: JSON.stringify({
+          term,
+          sentence_en: sentenceEn,
+          sentence_zh: sentenceZh,
+          actor: state.learning[state.index]?.pack?.generator || 'aion',
+        }),
+      });
+      if (elements.wordLookupDialog.open) {
+        renderWordLookupBody(data);
+      }
+    } catch (_error) {
+      if (!localHit && elements.wordLookupDialog.open) {
+        renderWordLookupBody({
+          term,
+          normalized_term: String(term || '').toLowerCase(),
+          found: false,
+          ipa: '',
+          part_of_speech: '',
+          meaning: '',
+          context_meaning: '',
+          note: '',
+          example_en: sentenceEn,
+          example_zh: sentenceZh,
+          in_wordbook: state.savedTermSet.has(String(term || '').toLowerCase()),
+        });
+      }
+    }
+  }
+
+  function renderWordLookupBody(data) {
+    elements.wordLookupBody.replaceChildren();
+    const head = node('div', 'session-item-top');
+    const titleWrap = node('div');
+    titleWrap.append(node('strong', '', data.term || ''));
+    if (data.prototype && data.prototype.toLowerCase() !== String(data.term || '').toLowerCase()) {
+      titleWrap.append(node('span', 'vocabulary-details', `原形：${data.prototype}`));
+    }
+    head.append(titleWrap);
+    elements.wordLookupBody.append(head);
+
+    const phonetics = node('div', 'dict-phonetics');
+    const usLabel = data.usphone ? `美 /${data.usphone}/ 🔊` : '美音 🔊';
+    const usBtn = node('button', 'vocab-mini-btn', usLabel);
+    usBtn.type = 'button';
+    usBtn.addEventListener('click', () => playWordAudio(data.term, 'us'));
+    phonetics.append(usBtn);
+
+    const ukLabel = data.ukphone ? `英 /${data.ukphone}/ 🔊` : '英音 🔊';
+    const ukBtn = node('button', 'vocab-mini-btn', ukLabel);
+    ukBtn.type = 'button';
+    ukBtn.addEventListener('click', () => playWordAudio(data.term, 'uk'));
+    phonetics.append(ukBtn);
+    elements.wordLookupBody.append(phonetics);
+
+    if (Array.isArray(data.exam_tags) && data.exam_tags.length) {
+      const tagsWrap = node('div', 'dict-tags');
+      data.exam_tags.forEach((tag) => tagsWrap.append(node('span', 'phrase-badge', tag)));
+      elements.wordLookupBody.append(tagsWrap);
+    }
+
+    if (data.card_meaning) {
+      const ctxBox = node('div', 'pattern-box');
+      ctxBox.append(
+        node('p', 'pattern-template', `本幕释义：${data.card_meaning}`),
+      );
+      elements.wordLookupBody.append(ctxBox);
+    }
+
+    if (Array.isArray(data.definitions) && data.definitions.length) {
+      const defsList = node('div', 'dict-defs');
+      data.definitions.forEach((defItem) => {
+        const row = node('p', 'dict-def-row');
+        if (defItem.pos) {
+          row.append(node('strong', 'dict-pos', `${defItem.pos} `));
+        }
+        row.append(document.createTextNode(defItem.tran || ''));
+        defsList.append(row);
+      });
+      elements.wordLookupBody.append(defsList);
+    } else if (data.meaning) {
+      elements.wordLookupBody.append(node('p', '', `释义：${data.meaning}`));
+    } else {
+      elements.wordLookupBody.append(
+        node('p', 'workspace-muted', '有道暂未返回词条释义，可手动补一句中文或直接带原句存进单词本。'),
+      );
+    }
+
+    if (data.note) {
+      elements.wordLookupBody.append(node('p', 'workspace-muted', `记忆点：${data.note}`));
+    }
+    if (data.example_en) {
+      const exBox = node('div', 'chinglish-item');
+      exBox.append(
+        node('p', '', data.example_en),
+        node('p', 'workspace-muted', data.example_zh || ''),
+      );
+      elements.wordLookupBody.append(exBox);
+    }
+
+    const knownMeaning = data.card_meaning || data.context_meaning || data.meaning || '';
+    const meaningWrap = node('div', 'form-section');
+    const meaningInput = document.createElement('input');
+    meaningInput.type = 'text';
+    meaningInput.maxLength = 300;
+    meaningInput.value = knownMeaning;
+    meaningInput.placeholder = '收录到单词本的中文释义（可按本句语境微调）';
+    meaningWrap.append(meaningInput);
+    elements.wordLookupBody.append(meaningWrap);
+
+    const norm = String(data.normalized_term || data.term || '').toLowerCase();
+    const already = Boolean(data.in_wordbook || state.savedTermSet.has(norm));
+    const saveBtn = node(
+      'button',
+      'peach-button generate-submit',
+      already ? '★ 更新到单词本' : '☆ 收进单词本（带当前原句）',
+    );
+    saveBtn.type = 'button';
+    saveBtn.addEventListener('click', async () => {
+      saveBtn.disabled = true;
+      await quickSaveToWordbook({
+        term: data.term,
+        ipa: data.ipa || '',
+        part_of_speech: data.part_of_speech || '',
+        meaning: meaningInput.value.trim(),
+        example_en: data.example_en || '',
+        example_zh: data.example_zh || '',
+        note: data.note || '',
+        source_type: 'lookup',
+        auto_enrich: false,
+      });
+      elements.wordLookupDialog.close();
+    });
+    elements.wordLookupBody.append(saveBtn);
+  }
+
+  async function quickSaveToWordbook(entryPayload) {
+    try {
+      const saved = await requestJson(`${API_ROOT}/wordbook`, {
+        method: 'POST',
+        body: JSON.stringify(entryPayload),
+      });
+      state.savedTermSet.add(String(saved.normalized_term || saved.term || '').toLowerCase());
+      generationNotice.show(`已收进单词本：${saved.term}`);
+      loadWordbook(true);
+      if (state.mode === 'theater') renderStage();
+    } catch (error) {
+      setBanner(error.message, 'error', false);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Roleplay View (Optional, Token-Controlled, Full History)
+  // -------------------------------------------------------------------------
+
+  function renderRoleplayView() {
+    elements.roleplayView.replaceChildren();
+    if (state.activeRoleplaySession) {
+      elements.roleplayView.append(renderRoleplaySessionWorkspace(state.activeRoleplaySession));
+    } else {
+      elements.roleplayView.append(renderRoleplaySetupCard());
+    }
+    elements.roleplayView.append(renderRoleplayHistoryCard());
+  }
+
+  function renderRoleplaySetupCard() {
+    const card = node('section', 'workspace-card');
+    card.append(
+      node('h2', '', '下场对戏（手动开启 · 省 Token 控轮数）'),
+      node('p', 'workspace-muted', '不会自动开局。每轮只调用 1 次 AI，同时返还润色小纸条与接话灵感，可随时提前结束。'),
+    );
+
+    const form = node('form', 'roleplay-grid');
+    const actorField = node('div', 'roleplay-field');
+    actorField.append(node('label', '', '和谁对戏'));
+    const actorSelect = document.createElement('select');
+    generationActorOptions(state.overview).forEach((actor) => {
+      const opt = document.createElement('option');
+      opt.value = actor.id;
+      opt.textContent = actor.name || actorMeta(actor.id).name;
+      actorSelect.append(opt);
+    });
+    actorField.append(actorSelect);
+
+    const roundsField = node('div', 'roleplay-field');
+    roundsField.append(node('label', '', '轮数上限（控制 Token 开销）'));
+    const roundsSelect = document.createElement('select');
+    [
+      { val: '3', text: '3 轮（轻量速战 · 最多 3 次对话调用）' },
+      { val: '4', text: '4 轮（默认推荐 · 有起伏好收尾）' },
+      { val: '5', text: '5 轮（沉浸演完 · 适合多回合拉扯）' },
+    ].forEach((r) => {
+      const opt = document.createElement('option');
+      opt.value = r.val;
+      opt.textContent = r.text;
+      if (r.val === '4') opt.selected = true;
+      roundsSelect.append(opt);
+    });
+    roundsField.append(roundsSelect);
+
+    const cardField = node('div', 'roleplay-field');
+    cardField.append(node('label', '', '关联卡片剧本（选带剧本卡片开场 0 消耗）'));
+    const cardSelect = document.createElement('select');
+    const freeOpt = document.createElement('option');
+    freeOpt.value = '';
+    freeOpt.textContent = '不关联卡片 · 自由开场';
+    cardSelect.append(freeOpt);
+    [...state.learning, ...state.learned].forEach((c) => {
+      const opt = document.createElement('option');
+      opt.value = String(c.id);
+      const hasStarter = Boolean(c.notes && c.notes.roleplay_starter);
+      opt.textContent = `${c.title}${hasStarter ? '（带开场白 · 0 Token 开局）' : ''}`;
+      if (String(c.id) === String(state.roleplaySetupCardId)) opt.selected = true;
+      cardSelect.append(opt);
+    });
+    cardField.append(cardSelect);
+
+    const customField = node('div', 'roleplay-field');
+    customField.append(node('label', '', '自定义场景脑洞（可选，留空则用卡片剧本或随机生活趣事）'));
+    const customInput = document.createElement('textarea');
+    customInput.maxLength = 300;
+    customInput.placeholder = '例如：你在便利店买错冰美式，被我当场抓包还嘴硬';
+    customField.append(customInput);
+
+    const submit = node('button', 'peach-button', '开始这场对戏');
+    submit.type = 'submit';
+    submit.disabled = state.roleplayBusy;
+    if (state.roleplayBusy) submit.textContent = '正在搭好戏台…';
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (state.roleplayBusy) return;
+      state.roleplayBusy = true;
+      renderRoleplayView();
+      try {
+        const session = await requestJson(`${API_ROOT}/roleplay/sessions`, {
+          method: 'POST',
+          body: JSON.stringify({
+            actor: actorSelect.value,
+            max_rounds: Number(roundsSelect.value) || 4,
+            card_id: cardSelect.value ? Number(cardSelect.value) : null,
+            custom_scenario: customInput.value.trim(),
+          }),
+        });
+        state.activeRoleplaySession = session;
+        state.roleplayHintsOpen = false;
+        state.roleplayDraft = '';
+        await loadRoleplaySessions(true);
+      } catch (error) {
+        setBanner(error.message, 'error', false);
+      } finally {
+        state.roleplayBusy = false;
+        render();
+      }
+    });
+
+    form.append(actorField, roundsField, cardField, customField, submit);
+    card.append(form);
+    return card;
+  }
+
+  function renderRoleplaySessionWorkspace(session) {
+    const progress = roleplaySessionProgress(session);
+    const card = node('section', 'workspace-card');
+
+    const headerBar = node('div', 'roleplay-header-bar');
+    const titleBox = node('div');
+    titleBox.append(
+      node('h2', '', session.title || '英语小对戏'),
+      node(
+        'p',
+        'workspace-muted',
+        `${session.scenario_zh || ''}${session.mission_zh ? ` · 小目标：${session.mission_zh}` : ''}`,
+      ),
+    );
+    const topBtns = node('div', 'card-audio-controls');
+    const backBtn = node('button', 'audio-chip', '← 新建 / 列表');
+    backBtn.type = 'button';
+    backBtn.addEventListener('click', () => {
+      state.activeRoleplaySession = null;
+      render();
+    });
+    topBtns.append(backBtn);
+    if (!progress.isCompleted) {
+      const finishBtn = node('button', 'audio-chip', '提前结束');
+      finishBtn.type = 'button';
+      finishBtn.disabled = state.roleplayBusy;
+      finishBtn.addEventListener('click', () => finishActiveRoleplay(session.id));
+      topBtns.append(finishBtn);
+    }
+    headerBar.append(titleBox, topBtns);
+    card.append(headerBar);
+
+    if (Array.isArray(session.target_phrases) && session.target_phrases.length) {
+      const badges = node('div', 'roleplay-badges');
+      session.target_phrases.forEach((phrase) => {
+        const b = node('button', 'phrase-badge', `☆ ${phrase}`);
+        b.type = 'button';
+        b.style.border = '0';
+        b.style.cursor = 'pointer';
+        b.addEventListener('click', () => openWordLookup(phrase, '', ''));
+        badges.append(b);
+      });
+      card.append(badges);
+    }
+
+    const turnsList = node('div', 'roleplay-turns');
+    (session.turns || []).forEach((turn) => {
+      const isUser = turn.speaker === 'user';
+      const meta = actorMeta(turn.speaker);
+      const wrap = node('div', `turn ${isUser ? 'turn--user' : 'turn--ai'}`);
+      const idRow = node('div', 'identity');
+      const avatar = node('img', 'avatar');
+      avatar.src = meta.avatar;
+      avatar.alt = '';
+      idRow.append(avatar, node('span', 'speaker-name', meta.name));
+      wrap.append(idRow);
+
+      const sentenceRow = node('div', 'sentence-row');
+      const wordsBox = node('div', 'sentence-words');
+      renderClickableEnglish(wordsBox, turn.english || '', turn.english || '', turn.translation || '');
+      sentenceRow.append(wordsBox);
+
+      if (turn.translation) {
+        const tBtn = node('button', 'sentence-toggle-btn', '译');
+        tBtn.type = 'button';
+        const transP = node('p', 'translation', turn.translation);
+        transP.hidden = true;
+        tBtn.setAttribute('aria-expanded', 'false');
+        tBtn.addEventListener('click', () => {
+          transP.hidden = !transP.hidden;
+          tBtn.setAttribute('aria-expanded', String(!transP.hidden));
+        });
+        sentenceRow.append(tBtn);
+        wrap.append(sentenceRow, transP);
+      } else {
+        wrap.append(sentenceRow);
+      }
+
+      if (isUser && turn.feedback && (turn.feedback.natural_rewrite || turn.feedback.tip)) {
+        const fbDetails = node('details', 'feedback-note');
+        fbDetails.append(node('summary', '', '✨ 润色小纸条（点开看地道改写）'));
+        if (turn.feedback.natural_rewrite) {
+          fbDetails.append(node('p', '', `地道说法：${turn.feedback.natural_rewrite}`));
+        }
+        if (turn.feedback.tip) {
+          fbDetails.append(node('p', 'workspace-muted', turn.feedback.tip));
+        }
+        wrap.append(fbDetails);
+      }
+      turnsList.append(wrap);
+    });
+    card.append(turnsList);
+
+    if (progress.canReply) {
+      if (progress.latestHints.length && state.roleplayHintsOpen) {
+        const hintsBox = node('div', 'hints-box');
+        hintsBox.append(node('strong', '', '接话灵感（直接点选可填入输入框，不耗额外 Token）：'));
+        progress.latestHints.forEach((hint) => {
+          const btn = node('button', 'hint-pick-btn', hint);
+          btn.type = 'button';
+          btn.addEventListener('click', () => {
+            state.roleplayDraft = hint;
+            renderRoleplayView();
+          });
+          hintsBox.append(btn);
+        });
+        card.append(hintsBox);
+      }
+
+      const composer = node('form', 'roleplay-composer');
+      const textarea = document.createElement('textarea');
+      textarea.placeholder = `第 ${progress.currentRound + 1}/${progress.maxRounds} 轮：输入英文接话（可用微信/系统语音输入法转文字）…`;
+      textarea.maxLength = 600;
+      textarea.value = state.roleplayDraft;
+      textarea.addEventListener('input', () => {
+        state.roleplayDraft = textarea.value;
+      });
+      const actions = node('div', 'composer-actions');
+      const hintBtn = node('button', 'secondary-pill-button', '💡 给我灵感');
+      hintBtn.type = 'button';
+      hintBtn.disabled = !progress.latestHints.length;
+      hintBtn.addEventListener('click', () => {
+        state.roleplayHintsOpen = !state.roleplayHintsOpen;
+        renderRoleplayView();
+      });
+
+      const sendBtn = node(
+        'button',
+        'peach-button',
+        state.roleplayBusy ? '对方正在接话…' : `发送（${progress.currentRound + 1}/${progress.maxRounds}）`,
+      );
+      sendBtn.type = 'submit';
+      sendBtn.disabled = state.roleplayBusy;
+      composer.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const text = textarea.value.trim();
+        if (!text || state.roleplayBusy) return;
+        await sendRoleplayReply(session.id, text);
+      });
+      actions.append(hintBtn, sendBtn);
+      composer.append(textarea, actions);
+      card.append(composer);
+    } else if (session.summary && (session.summary.comment || (session.summary.highlights || []).length)) {
+      const sumBox = node('div', 'pattern-box');
+      sumBox.append(
+        node('p', 'pattern-template', '本场对戏已收官 🎉'),
+        node('p', 'pattern-meaning', session.summary.comment || ''),
+      );
+      if (Array.isArray(session.summary.highlights) && session.summary.highlights.length) {
+        const hlWrap = node('div', 'roleplay-badges');
+        session.summary.highlights.forEach((hl) => {
+          const btn = node('button', 'phrase-badge', `☆ 收藏：${hl}`);
+          btn.type = 'button';
+          btn.style.border = '0';
+          btn.style.cursor = 'pointer';
+          btn.addEventListener('click', () => openWordLookup(hl, '', ''));
+          hlWrap.append(btn);
+        });
+        sumBox.append(hlWrap);
+      }
+      if (session.summary.next_tip) {
+        sumBox.append(node('p', 'workspace-muted', session.summary.next_tip));
+      }
+      card.append(sumBox);
+    }
+
+    return card;
+  }
+
+  function renderRoleplayHistoryCard() {
+    const card = node('section', 'workspace-card');
+    card.append(
+      node('h3', '', `历史对戏档案（${state.roleplaySessions.length}）`),
+      node('p', 'workspace-muted', '每一场对话和润色小纸条都保留在这里，随时点开复盘。'),
+    );
+    const list = node('div', 'session-list');
+    if (!state.roleplaySessions.length) {
+      list.append(node('p', 'workspace-muted', '还没有对戏记录，想练口语时随时开一局。'));
+    } else {
+      state.roleplaySessions.forEach((sess) => {
+        const item = node('div', 'session-item');
+        const top = node('div', 'session-item-top');
+        const info = node('div');
+        info.append(
+          node('strong', '', sess.title || '英语小对戏'),
+          node(
+            'div',
+            'vocabulary-details',
+            `${actorMeta(sess.actor).name} · ${sess.current_round}/${sess.max_rounds} 轮 · ${formatPackDate(sess.updated_at)}`,
+          ),
+        );
+        const pill = node(
+          'span',
+          'mastery-pill',
+          sess.status === 'completed' ? '已收官' : '进行中',
+        );
+        pill.dataset.mastery = sess.status === 'completed' ? 'mastered' : 'learning';
+        top.append(info, pill);
+
+        const rowActions = node('div', 'card-audio-controls');
+        const openBtn = node('button', 'audio-chip', sess.status === 'completed' ? '回看记录' : '继续对戏');
+        openBtn.type = 'button';
+        openBtn.addEventListener('click', () => openRoleplaySession(sess.id));
+        const delBtn = node('button', 'audio-chip', '删除');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', () => removeRoleplaySession(sess.id));
+        rowActions.append(openBtn, delBtn);
+
+        item.append(top, node('p', 'workspace-muted', sess.scenario_zh || ''), rowActions);
+        list.append(item);
+      });
+    }
+    card.append(list);
+    return card;
+  }
+
+  async function openRoleplaySession(sessionId) {
+    try {
+      const session = await requestJson(`${API_ROOT}/roleplay/sessions/${sessionId}`);
+      state.activeRoleplaySession = session;
+      state.roleplayHintsOpen = false;
+      state.roleplayDraft = '';
+      switchMode('roleplay');
+    } catch (error) {
+      setBanner(error.message, 'error', false);
+    }
+  }
+
+  async function sendRoleplayReply(sessionId, englishText) {
+    state.roleplayBusy = true;
+    renderRoleplayView();
+    try {
+      const updated = await requestJson(`${API_ROOT}/roleplay/sessions/${sessionId}/turns`, {
+        method: 'POST',
+        body: JSON.stringify({ english: englishText }),
+      });
+      state.activeRoleplaySession = updated;
+      state.roleplayDraft = '';
+      state.roleplayHintsOpen = false;
+      await loadRoleplaySessions(true);
+    } catch (error) {
+      setBanner(error.message, 'error', false);
+    } finally {
+      state.roleplayBusy = false;
+      render();
+    }
+  }
+
+  async function finishActiveRoleplay(sessionId) {
+    state.roleplayBusy = true;
+    renderRoleplayView();
+    try {
+      const updated = await requestJson(`${API_ROOT}/roleplay/sessions/${sessionId}/finish`, {
+        method: 'POST',
+      });
+      state.activeRoleplaySession = updated;
+      await loadRoleplaySessions(true);
+    } catch (error) {
+      setBanner(error.message, 'error', false);
+    } finally {
+      state.roleplayBusy = false;
+      render();
+    }
+  }
+
+  async function removeRoleplaySession(sessionId) {
+    try {
+      await requestJson(`${API_ROOT}/roleplay/sessions/${sessionId}`, {
+        method: 'DELETE',
+      });
+      if (state.activeRoleplaySession && Number(state.activeRoleplaySession.id) === Number(sessionId)) {
+        state.activeRoleplaySession = null;
+      }
+      await loadRoleplaySessions(true);
+      render();
+    } catch (error) {
+      setBanner(error.message, 'error', false);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Wordbook & SRS Review View
+  // -------------------------------------------------------------------------
+
+  function renderWordbookView() {
+    elements.wordbookView.replaceChildren();
+    if (state.reviewing) {
+      elements.wordbookView.append(renderVocabReviewCard());
+      return;
+    }
+
+    const card = node('section', 'workspace-card');
+    const toolbar = node('div', 'wordbook-toolbar');
+
+    const topRow = node('div', 'wordbook-top-row');
+    const searchInput = document.createElement('input');
+    searchInput.type = 'search';
+    searchInput.placeholder = '搜索生词、中文释义或原句…';
+    searchInput.value = state.wordbookSearch;
+    searchInput.addEventListener('input', () => {
+      state.wordbookSearch = searchInput.value;
+      renderWordbookListOnly(listWrap);
+    });
+
+    const addBtn = node('button', 'secondary-pill-button', '+ 记一个词');
+    addBtn.type = 'button';
+    addBtn.addEventListener('click', () => {
+      elements.addWordError.hidden = true;
+      elements.addWordForm.reset();
+      elements.addWordDialog.showModal();
+    });
+
+    const reviewBtn = node('button', 'peach-button', '开始刷词复习');
+    reviewBtn.type = 'button';
+    reviewBtn.addEventListener('click', startVocabReview);
+
+    topRow.append(searchInput, addBtn, reviewBtn);
+    toolbar.append(topRow);
+
+    const filterRow = node('div', 'chip-grid');
+    [
+      { id: 'all', label: `全部 ${state.wordbookCounts.total || state.wordbook.length}` },
+      { id: 'due', label: `待复习 ${state.wordbookCounts.due || 0}` },
+      { id: 'new', label: `新词 ${state.wordbookCounts.new || 0}` },
+      { id: 'learning', label: `学习中 ${state.wordbookCounts.learning || 0}` },
+      { id: 'mastered', label: `已拿下 ${state.wordbookCounts.mastered || 0}` },
+    ].forEach((tab) => {
+      const chip = node(
+        'button',
+        `choice-chip ${state.wordbookFilter === tab.id ? 'is-selected' : ''}`,
+        tab.label,
+      );
+      chip.type = 'button';
+      chip.addEventListener('click', () => {
+        state.wordbookFilter = tab.id;
+        renderWordbookView();
+      });
+      filterRow.append(chip);
+    });
+    toolbar.append(filterRow);
+    card.append(toolbar);
+
+    const listWrap = node('div', 'wordbook-list');
+    renderWordbookListOnly(listWrap);
+    card.append(listWrap);
+    elements.wordbookView.append(card);
+  }
+
+  function renderWordbookListOnly(listWrap) {
+    listWrap.replaceChildren();
+    const filtered = filterVocabEntries(
+      state.wordbook,
+      state.wordbookFilter,
+      state.wordbookSearch,
+    );
+    if (!filtered.length) {
+      listWrap.append(node('p', 'archive-empty', '这里还没有符合条件的生词。点剧场里的任意英文单词即可收进来。'));
+      return;
+    }
+    const masteryLabel = { new: '新词', learning: '学习中', mastered: '已拿下' };
+    filtered.forEach((entry) => {
+      const item = node('div', 'wordbook-item');
+      const top = node('div', 'wordbook-item-top');
+      const left = node('div');
+      left.append(
+        node('strong', '', entry.term),
+        node('span', 'vocabulary-details', [entry.ipa, entry.part_of_speech].filter(Boolean).join(' · ')),
+      );
+      const right = node('div', 'vocab-actions');
+      const pill = node('span', 'mastery-pill', masteryLabel[entry.mastery] || entry.mastery);
+      pill.dataset.mastery = entry.mastery;
+      const speakBtn = node('button', 'vocab-mini-btn', '🔊');
+      speakBtn.type = 'button';
+      speakBtn.addEventListener('click', () => playWordAudio(entry.term));
+      const delBtn = node('button', 'vocab-mini-btn', '删');
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', () => removeWordbookEntry(entry.id));
+      right.append(pill, speakBtn, delBtn);
+      top.append(left, right);
+
+      item.append(top, node('p', '', entry.meaning || ''));
+      if (entry.example_en) {
+        const ex = node('div', 'chinglish-item');
+        ex.append(
+          node('p', '', entry.example_en),
+          node('p', 'workspace-muted', entry.example_zh || ''),
+        );
+        item.append(ex);
+      }
+      if (entry.note) {
+        item.append(node('p', 'workspace-muted', `备注：${entry.note}`));
+      }
+      listWrap.append(item);
+    });
+  }
+
+  function startVocabReview() {
+    const due = filterVocabEntries(state.wordbook, 'due', '');
+    const pool = due.length ? due : [...state.wordbook];
+    if (!pool.length) {
+      setBanner('单词本还是空的，先去小剧场收几个顺眼的词吧。', 'info', false);
+      return;
+    }
+    state.reviewQueue = pool.slice(0, 15);
+    state.reviewIndex = 0;
+    state.reviewRevealed = false;
+    state.reviewing = true;
+    renderWordbookView();
+  }
+
+  function renderVocabReviewCard() {
+    const card = node('section', 'workspace-card');
+    const entry = state.reviewQueue[state.reviewIndex];
+    if (!entry) {
+      card.append(
+        node('h2', '', '这一轮刷完啦 🎉'),
+        node('p', 'workspace-muted', '刚才复习的词都已经按记忆曲线排好了下次出现时间。'),
+      );
+      const backBtn = node('button', 'peach-button generate-submit', '回到单词本');
+      backBtn.type = 'button';
+      backBtn.addEventListener('click', () => {
+        state.reviewing = false;
+        renderWordbookView();
+      });
+      card.append(backBtn);
+      return card;
+    }
+
+    const header = node('div', 'roleplay-header-bar');
+    header.append(
+      node('strong', '', `刷词复习 · ${state.reviewIndex + 1} / ${state.reviewQueue.length}`),
+    );
+    const exitBtn = node('button', 'audio-chip', '退出复习');
+    exitBtn.type = 'button';
+    exitBtn.addEventListener('click', () => {
+      state.reviewing = false;
+      renderWordbookView();
+    });
+    header.append(exitBtn);
+    card.append(header);
+
+    const reviewBox = node('div', 'review-card');
+    const cloze = buildVocabClozePrompt(entry);
+    reviewBox.append(node('div', 'review-term', entry.term));
+    if (entry.ipa) reviewBox.append(node('div', 'vocabulary-details', entry.ipa));
+    if (cloze) {
+      reviewBox.append(node('p', 'quiz-sentence', cloze));
+    }
+    const speakBtn = node('button', 'secondary-pill-button', '🔊 听发音');
+    speakBtn.type = 'button';
+    speakBtn.addEventListener('click', () => playWordAudio(entry.term));
+    reviewBox.append(speakBtn);
+
+    if (!state.reviewRevealed) {
+      const revealBtn = node('button', 'peach-button', '显示释义与原句');
+      revealBtn.type = 'button';
+      revealBtn.addEventListener('click', () => {
+        state.reviewRevealed = true;
+        renderWordbookView();
+      });
+      reviewBox.append(revealBtn);
+    } else {
+      reviewBox.append(node('p', '', entry.meaning || ''));
+      if (entry.example_en) {
+        const ex = node('div', 'chinglish-item');
+        ex.append(
+          node('p', '', entry.example_en),
+          node('p', 'workspace-muted', entry.example_zh || ''),
+        );
+        reviewBox.append(ex);
+      }
+      if (entry.note) reviewBox.append(node('p', 'workspace-muted', entry.note));
+
+      const ratings = node('div', 'review-ratings');
+      [
+        { id: 'again', label: '忘了 (12h)' },
+        { id: 'hard', label: '模糊 (1天)' },
+        { id: 'good', label: '记牢了' },
+        { id: 'easy', label: '太简单' },
+      ].forEach((r) => {
+        const btn = node('button', 'quiz-option', r.label);
+        btn.type = 'button';
+        btn.addEventListener('click', () => submitVocabReview(entry.id, r.id));
+        ratings.append(btn);
+      });
+      reviewBox.append(ratings);
+    }
+
+    card.append(reviewBox);
+    return card;
+  }
+
+  async function submitVocabReview(entryId, rating) {
+    try {
+      await requestJson(`${API_ROOT}/wordbook/${entryId}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ rating }),
+      });
+      state.reviewIndex += 1;
+      state.reviewRevealed = false;
+      await loadWordbook(true);
+      renderWordbookView();
+    } catch (error) {
+      setBanner(error.message, 'error', false);
+    }
+  }
+
+  async function removeWordbookEntry(entryId) {
+    try {
+      await requestJson(`${API_ROOT}/wordbook/${entryId}`, { method: 'DELETE' });
+      await loadWordbook(true);
+      renderWordbookView();
+    } catch (error) {
+      setBanner(error.message, 'error', false);
+    }
+  }
+
+  async function submitAddWordForm(event) {
+    event.preventDefault();
+    const term = elements.addWordTerm.value.trim();
+    if (!term) return;
+    elements.addWordSubmit.disabled = true;
+    elements.addWordError.hidden = true;
+    elements.addWordSubmit.textContent = elements.addWordMeaning.value.trim()
+      ? '正在保存…'
+      : '正在从有道补全释义…';
+    try {
+      await requestJson(`${API_ROOT}/wordbook`, {
+        method: 'POST',
+        body: JSON.stringify({
+          term,
+          meaning: elements.addWordMeaning.value.trim(),
+          example_en: elements.addWordExample.value.trim(),
+          note: elements.addWordNote.value.trim(),
+          source_type: 'manual',
+          auto_enrich: false,
+        }),
+      });
+      elements.addWordDialog.close();
+      await loadWordbook(true);
+      renderWordbookView();
+      generationNotice.show(`已收录：${term}`);
+    } catch (error) {
+      elements.addWordError.textContent = error.message;
+      elements.addWordError.hidden = false;
+    } finally {
+      elements.addWordSubmit.disabled = false;
+      elements.addWordSubmit.textContent = '收进单词本';
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Audio Helpers & Card Status
+  // -------------------------------------------------------------------------
 
   function markAudioPlaybackFailed(utteranceId) {
     state = reduceUIState(state, {
@@ -1300,27 +2944,8 @@
     });
   }
 
-  async function playSpeakerAudioItems(items) {
-    for (const item of items) {
-      try {
-        const result = await playAudioFile(item.url);
-        if (result && result.status === 'superseded') return;
-      } catch (_error) {
-        markAudioPlaybackFailed(item.utteranceId);
-        render();
-        setBanner(
-          '这句音频暂时无法播放，已经为它显示单独重试入口。',
-          'error',
-          false,
-        );
-        return;
-      }
-    }
-    setBanner('', 'info', false);
-  }
-
   function playAudioFile(url) {
-    return playbackController.play(url);
+    return playbackController.play(url, { rate: state.playbackRate });
   }
 
   async function retryAudio(utteranceId) {
@@ -1356,8 +2981,9 @@
     render();
   }
 
-  async function learnCard(card, article) {
+  async function learnCard(card) {
     if (state.busyCardId) return;
+    stopSequencePlayback(false);
     state.busyCardId = card.id;
     renderStage();
     try {
@@ -1436,6 +3062,7 @@
 
   function changeCard(delta) {
     if (state.learning.length < 2 || state.busyCardId) return;
+    stopSequencePlayback(false);
     state.index = nextLearningIndex(
       state.index,
       state.learning.length,
@@ -1449,30 +3076,52 @@
     elements.cardRegion.focus({ preventScroll: true });
   }
 
+  // -------------------------------------------------------------------------
+  // Archive Drawer
+  // -------------------------------------------------------------------------
+
   function renderArchive() {
     if (!elements.archiveDialog.open) return;
+    elements.archiveLearningTab.classList.toggle('is-active', state.archiveTab === 'learning');
+    elements.archiveLearnedTab.classList.toggle('is-active', state.archiveTab === 'learned');
+    elements.archiveRoleplayTab.classList.toggle('is-active', state.archiveTab === 'roleplay');
+    elements.archiveLearningTab.setAttribute('aria-selected', String(state.archiveTab === 'learning'));
+    elements.archiveLearnedTab.setAttribute('aria-selected', String(state.archiveTab === 'learned'));
+    elements.archiveRoleplayTab.setAttribute('aria-selected', String(state.archiveTab === 'roleplay'));
+    elements.archiveLearningTab.textContent = `正在学 ${state.learning.length}`;
+    elements.archiveLearnedTab.textContent = `已学会 ${state.learned.length}`;
+    elements.archiveRoleplayTab.textContent = `对戏记录 ${state.roleplaySessions.length}`;
+    elements.archiveList.replaceChildren();
+
+    if (state.archiveTab === 'roleplay') {
+      if (!state.roleplaySessions.length) {
+        elements.archiveList.append(node('p', 'archive-empty', '还没有保存的对戏记录。'));
+        return;
+      }
+      state.roleplaySessions.forEach((sess) => {
+        const box = node('div', 'archive-card');
+        const body = node('div', 'archive-summary');
+        const copy = node('span');
+        copy.append(
+          node('strong', '', sess.title || '英语小对戏'),
+          node('small', '', `${actorMeta(sess.actor).name} · ${sess.current_round}/${sess.max_rounds} 轮 · ${sess.status === 'completed' ? '已收官' : '进行中'}`),
+        );
+        const btn = node('button', 'audio-chip', '打开');
+        btn.type = 'button';
+        btn.addEventListener('click', () => {
+          elements.archiveDialog.close();
+          openRoleplaySession(sess.id);
+        });
+        body.append(copy, btn);
+        box.append(body);
+        elements.archiveList.append(box);
+      });
+      return;
+    }
+
     const activeItems = state.archiveTab === 'learning'
       ? state.learning
       : state.learned;
-    elements.archiveLearningTab.classList.toggle(
-      'is-active',
-      state.archiveTab === 'learning',
-    );
-    elements.archiveLearnedTab.classList.toggle(
-      'is-active',
-      state.archiveTab === 'learned',
-    );
-    elements.archiveLearningTab.setAttribute(
-      'aria-selected',
-      String(state.archiveTab === 'learning'),
-    );
-    elements.archiveLearnedTab.setAttribute(
-      'aria-selected',
-      String(state.archiveTab === 'learned'),
-    );
-    elements.archiveLearningTab.textContent = `正在学 ${state.learning.length}`;
-    elements.archiveLearnedTab.textContent = `已学会 ${state.learned.length}`;
-    elements.archiveList.replaceChildren();
     if (!activeItems.length) {
       elements.archiveList.append(node(
         'p',
@@ -1511,15 +3160,17 @@
       if (row.audioAction) {
         lineHeading.append(renderArchiveAudioButton(row.audioAction, meta));
       }
+      const pEn = node('p', '');
+      renderClickableEnglish(pEn, utterance.english || '', utterance.english || '', utterance.translation || '');
       line.append(
         lineHeading,
-        node('p', '', utterance.english || ''),
+        pEn,
         node('small', '', utterance.translation || ''),
       );
       body.append(line);
     });
     if (card.vocabulary && card.vocabulary.length) {
-      body.append(renderVocabulary(card.vocabulary));
+      body.append(renderVocabulary(card.vocabulary, card));
     }
     const action = node(
       'button',
@@ -1534,7 +3185,7 @@
         );
         if (index >= 0) state.index = index;
         elements.archiveDialog.close();
-        render();
+        switchMode('theater');
         elements.cardRegion.focus();
       });
     } else {
@@ -1572,11 +3223,52 @@
   function openArchive() {
     state.archiveTab = 'learning';
     elements.archiveDialog.showModal();
+    if (!state.roleplayLoaded) loadRoleplaySessions(true);
     renderArchive();
+  }
+
+  // -------------------------------------------------------------------------
+  // Generation Sheet
+  // -------------------------------------------------------------------------
+
+  function renderThemeAndStyleChoices() {
+    const themes = state.overview.themes || DEFAULT_THEMES;
+    elements.themeChoices.replaceChildren();
+    themes.forEach((t) => {
+      const btn = node(
+        'button',
+        `choice-chip ${state.selectedTheme === t.id ? 'is-selected' : ''}`,
+        t.label,
+      );
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        state.selectedTheme = t.id;
+        renderThemeAndStyleChoices();
+      });
+      elements.themeChoices.append(btn);
+    });
+    elements.customTopicWrap.hidden = state.selectedTheme !== 'custom';
+
+    const styles = state.overview.styles || DEFAULT_STYLES;
+    elements.styleChoices.replaceChildren();
+    styles.forEach((s) => {
+      const btn = node(
+        'button',
+        `choice-chip ${state.selectedStyle === s.id ? 'is-selected' : ''}`,
+        s.label,
+      );
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        state.selectedStyle = s.id;
+        renderThemeAndStyleChoices();
+      });
+      elements.styleChoices.append(btn);
+    });
   }
 
   function openGenerateSheet() {
     renderActorChoices();
+    renderThemeAndStyleChoices();
     elements.generateError.hidden = true;
     elements.generateError.textContent = '';
     elements.generateDialog.showModal();
@@ -1689,7 +3381,7 @@
       ) ? String(snapshotEnd) : '';
       const total = Math.max(0, Number(payload.context_total) || 0);
       elements.contextMeta.textContent = total === 0
-        ? '今天还没有可用消息，也可以让角色按个性自由创作。'
+        ? '今天还没有可用消息，也可以按选定主题自由创作。'
         : `从学习日 05:00 起，共有 ${total} 条可用消息。`;
       elements.learningDay.textContent = formatLearningDay(
         payload.learning_day_start,
@@ -1745,7 +3437,7 @@
       if (!actor || !Number.isFinite(contextLimit)) return;
       if (!ttsVoice) {
         elements.generateError.textContent = (
-          '请先选择一个用于朗读全部英文的音色。'
+          '请先选择一个用于朗读的默认音色。'
         );
         elements.generateError.hidden = false;
         return;
@@ -1763,6 +3455,13 @@
         elements.generateError.hidden = false;
         return;
       }
+      const roleVoices = {
+        aion: elements.aionVoiceSelect.value || '',
+        connor: elements.connorVoiceSelect.value || '',
+        user: elements.userVoiceSelect.value || '',
+      };
+      saveRememberedRoleVoices(roleVoices);
+
       let decision = selectGenerationRequest(
         pendingGeneration,
         actor,
@@ -1770,10 +3469,16 @@
         createRequestId,
         snapshotEnd,
         ttsVoice,
+        {
+          theme: state.selectedTheme,
+          style: state.selectedStyle,
+          customTopic: elements.customTopicInput.value.trim(),
+          roleVoices,
+        },
       );
       if (decision.status === 'conflict') {
         const startNew = window.confirm(
-          '上次生成请求还没有得到服务器确认。要放弃它，并按当前角色、消息数量和音色开始一条新请求吗？',
+          '上次生成请求还没有得到服务器确认。要放弃它，并按当前设置开始一条新请求吗？',
         );
         if (!startNew) {
           elements.generateError.textContent = (
@@ -1796,6 +3501,12 @@
           createRequestId,
           snapshotEnd,
           ttsVoice,
+          {
+            theme: state.selectedTheme,
+            style: state.selectedStyle,
+            customTopic: elements.customTopicInput.value.trim(),
+            roleVoices,
+          },
         );
       }
       if (
@@ -1841,9 +3552,12 @@
       if (presentation.closeSheet) {
         state.generationNeedsRefresh = false;
         elements.generateDialog.close();
+        state.mode = 'theater';
+        state.index = 0;
+        render();
       }
       if (presentation.showSuccess) {
-        generationNotice.show('新卡片已生成');
+        generationNotice.show('新三幕小剧场已生成');
       } else {
         elements.generateError.textContent = presentation.error;
         elements.generateError.hidden = false;
@@ -1861,7 +3575,6 @@
       elements.generateError.hidden = false;
     } finally {
       state.generating = false;
-      elements.generateSubmit.disabled = false;
       elements.generateSubmit.disabled = !state.voicesReady;
       elements.generateSubmit.textContent = state.generationNeedsRefresh
         ? '重试同步最新卡片'
@@ -1873,7 +3586,7 @@
     elements.cardRegion.addEventListener('pointerdown', (event) => {
       if (
         event.button !== 0
-        || event.target.closest('button, input, select, a, summary, details')
+        || event.target.closest('button, input, textarea, select, a, summary, details')
       ) {
         return;
       }
@@ -1903,32 +3616,42 @@
 
   function bindElements() {
     [
-      'archiveButton', 'learningCount', 'progressText', 'progressDots',
-      'generateButton', 'statusBanner', 'statusMessage', 'statusRetry',
-      'previousCard', 'nextCard', 'cardRegion', 'archiveDialog',
-      'archiveClose', 'archiveLearningTab', 'archiveLearnedTab',
-      'archiveList', 'generateDialog', 'generateClose', 'generateForm',
-      'actorChoices', 'contextSelect', 'contextMeta', 'voiceSelect',
-      'voiceMeta', 'learningDay', 'generationToast',
-      'generateError', 'generateSubmit', 'undoToast', 'undoButton',
+      'archiveButton', 'learningCount', 'pageTitleHeading', 'progressText',
+      'progressDots', 'generateButton', 'statusBanner', 'statusMessage',
+      'statusRetry', 'previousCard', 'nextCard', 'cardRegion', 'swipeHint',
+      'theaterView', 'roleplayView', 'wordbookView',
+      'modeTheaterTab', 'modeRoleplayTab', 'modeWordbookTab',
+      'roleplayCountBadge', 'vocabDueBadge',
+      'archiveDialog', 'archiveClose', 'archiveLearningTab', 'archiveLearnedTab',
+      'archiveRoleplayTab', 'archiveList', 'generateDialog', 'generateClose',
+      'generateForm', 'actorChoices', 'themeChoices', 'customTopicWrap',
+      'customTopicInput', 'styleChoices', 'contextSelect', 'contextMeta',
+      'voiceSelect', 'voiceMeta', 'aionVoiceLabel', 'connorVoiceLabel',
+      'userVoiceLabel', 'aionVoiceSelect', 'connorVoiceSelect',
+      'userVoiceSelect', 'learningDay', 'generationToast', 'generateError',
+      'generateSubmit', 'undoToast', 'undoButton',
+      'wordLookupDialog', 'wordLookupTitle', 'wordLookupClose', 'wordLookupBody',
+      'addWordDialog', 'addWordClose', 'addWordForm', 'addWordTerm',
+      'addWordMeaning', 'addWordExample', 'addWordNote', 'addWordError',
+      'addWordSubmit',
     ].forEach((id) => {
       elements[id] = byId(id);
     });
   }
 
   function bindEvents() {
+    elements.modeTheaterTab.addEventListener('click', () => switchMode('theater'));
+    elements.modeRoleplayTab.addEventListener('click', () => switchMode('roleplay'));
+    elements.modeWordbookTab.addEventListener('click', () => switchMode('wordbook'));
     elements.archiveButton.addEventListener('click', openArchive);
     elements.generateButton.addEventListener('click', openGenerateSheet);
-    elements.archiveClose.addEventListener(
-      'click',
-      () => elements.archiveDialog.close(),
-    );
-    elements.generateClose.addEventListener(
-      'click',
-      () => {
-        if (!state.generating) elements.generateDialog.close();
-      },
-    );
+    elements.archiveClose.addEventListener('click', () => elements.archiveDialog.close());
+    elements.generateClose.addEventListener('click', () => {
+      if (!state.generating) elements.generateDialog.close();
+    });
+    elements.wordLookupClose.addEventListener('click', () => elements.wordLookupDialog.close());
+    elements.addWordClose.addEventListener('click', () => elements.addWordDialog.close());
+    elements.addWordForm.addEventListener('submit', submitAddWordForm);
     elements.previousCard.addEventListener('click', () => changeCard(-1));
     elements.nextCard.addEventListener('click', () => changeCard(1));
     elements.statusRetry.addEventListener('click', () => loadAll());
@@ -1941,6 +3664,10 @@
       state.archiveTab = 'learned';
       renderArchive();
     });
+    elements.archiveRoleplayTab.addEventListener('click', () => {
+      state.archiveTab = 'roleplay';
+      renderArchive();
+    });
     elements.generateForm.addEventListener('submit', submitGeneration);
     elements.voiceSelect.addEventListener('change', () => {
       const voice = String(elements.voiceSelect.value || '').trim();
@@ -1948,10 +3675,22 @@
       rememberVoice(voice);
       elements.generateSubmit.disabled = !voice;
     });
+    [elements.aionVoiceSelect, elements.connorVoiceSelect, elements.userVoiceSelect].forEach((sel) => {
+      sel.addEventListener('change', () => {
+        saveRememberedRoleVoices({
+          aion: elements.aionVoiceSelect.value || '',
+          connor: elements.connorVoiceSelect.value || '',
+          user: elements.userVoiceSelect.value || '',
+        });
+      });
+    });
     document.addEventListener('keydown', (event) => {
       if (
-        elements.archiveDialog.open
+        state.mode !== 'theater'
+        || elements.archiveDialog.open
         || elements.generateDialog.open
+        || elements.wordLookupDialog.open
+        || elements.addWordDialog.open
         || event.target.closest('input, textarea, select, button')
       ) {
         return;
