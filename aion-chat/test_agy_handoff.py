@@ -251,8 +251,8 @@ class AgyHandoffTests(unittest.TestCase):
 
             delivered = []
 
-            async def _fake_deliver(task_obj, text, image_url=""):
-                delivered.append((task_obj, text, image_url))
+            async def _fake_deliver(task_obj, text, image_url="", extra_attachments=None):
+                delivered.append((task_obj, text, image_url, list(extra_attachments or [])))
 
             seen_attachments = []
 
@@ -323,8 +323,12 @@ class AgyHandoffTests(unittest.TestCase):
                 self.assertEqual(out3["decision"], "accept")
                 self.assertEqual(out3["status"], "done")
                 self.assertFalse(out3["attached_image"])
+                self.assertTrue(out3["surprise_card"])
                 self.assertEqual(len(delivered), 1)
                 self.assertEqual(delivered[0][2], "")
+                self.assertEqual(len(delivered[0][3]), 1)
+                self.assertEqual(delivered[0][3][0]["type"], "agy_surprise_card")
+                self.assertEqual(delivered[0][3][0]["title"], "圣诞树挂件")
 
             # 2) Connor chatroom task flow with attach_image=True
             delivered.clear()
@@ -367,9 +371,11 @@ class AgyHandoffTests(unittest.TestCase):
                     connor_task["id"], r_connor["report_id"]
                 )
                 self.assertTrue(out_c["attached_image"])
+                self.assertFalse(out_c["surprise_card"])
                 self.assertEqual(delivered[0][0]["source_type"], "chatroom")
                 self.assertEqual(delivered[0][0]["source_id"], "room_main")
                 self.assertTrue(delivered[0][2].startswith("/uploads/agy-handoff/"))
+                self.assertEqual(delivered[0][3], [])
 
         asyncio.run(_run())
 
@@ -599,8 +605,8 @@ class AgyHandoffTests(unittest.TestCase):
                     return "嗯，我看过效果了，挺好的。"
                 return "小鬣狗，我顺手把东西打开放在你浏览器里了，自己去看。"
 
-            async def _fake_deliver(task_obj, text, image_url=""):
-                delivered.append((text, image_url))
+            async def _fake_deliver(task_obj, text, image_url="", extra_attachments=None):
+                delivered.append((text, image_url, list(extra_attachments or [])))
 
             with patch.object(autonomy, "_actor_context", side_effect=_fake_ctx), patch.object(
                 autonomy, "_call_actor", side_effect=_fake_call
@@ -901,6 +907,228 @@ class AgyHandoffTests(unittest.TestCase):
             self.assertEqual(after_off.status_code, 200)
             roles_off = {role["actor"]: role for role in after_off.json()["roles"]}
             self.assertFalse(roles_off["aion"]["config"]["actions"]["desktop_handoff"])
+
+    def test_desktop_prompt_and_surprises_rules_override_caller_tone(self):
+        installer = _load_install_sidecar()
+        template_path = SIDECAR_SOURCE_DIR / "surprises_GEMINI.md"
+        self.assertTrue(template_path.is_file())
+        template_text = template_path.read_text(encoding="utf-8")
+
+        for actor_key, actor_label in (("aion", "Aion"), ("connor", "Connor")):
+            task = {
+                "id": f"agy_tone_{actor_key}",
+                "actor": actor_key,
+                "kind": "surprise",
+                "title": "测试语气覆盖",
+                "instructions": "生成测试卡片",
+                "source_type": "autonomy",
+                "round_num": 1,
+            }
+            create_prompt = agy_handoff.build_desktop_prompt(task, action="create")
+            self.assertIn(f"本任务由小家里的 {actor_label} 通过桥接自动派发", create_prompt)
+            self.assertIn("不是用户本人直接对话", create_prompt)
+            self.assertIn("不要套用全局 GEMINI.md 的伴侣人设或对用户的昵称称呼", create_prompt)
+
+            revise_prompt = agy_handoff.build_desktop_prompt(
+                {**task, "revision_count": 1, "latest_revision_notes": "调整细节"},
+                action="revise",
+            )
+            self.assertIn(f"本任务由小家里的 {actor_label} 通过桥接自动派发", revise_prompt)
+            self.assertIn("不要套用全局 GEMINI.md 的伴侣人设或对用户的昵称称呼", revise_prompt)
+
+        # dry_run does not write surprises/GEMINI.md
+        dry_repo = self.tmp_path / "dry_repo"
+        (dry_repo / "aion-chat" / "scripts").mkdir(parents=True, exist_ok=True)
+        dry_result = installer.install_sidecar(
+            repo_root=dry_repo,
+            target_dir=self.tmp_path / "dry_target",
+            dry_run=True,
+        )
+        self.assertEqual(dry_result["surprises_rules_path"], (dry_repo / "surprises" / "GEMINI.md").resolve())
+        self.assertFalse((dry_repo / "surprises" / "GEMINI.md").exists())
+
+        # actual install writes surprises/GEMINI.md matching template
+        live_repo = self.tmp_path / "live_repo"
+        (live_repo / "aion-chat" / "scripts").mkdir(parents=True, exist_ok=True)
+        install_result = installer.install_sidecar(
+            repo_root=live_repo,
+            target_dir=self.tmp_path / "live_target",
+        )
+        rules_file = install_result["surprises_rules_path"]
+        self.assertTrue(rules_file.is_file())
+        self.assertEqual(rules_file.read_text(encoding="utf-8"), template_text)
+
+        # agy_handoff._ensure_surprises_rules creates and repairs drifted GEMINI.md
+        custom_surprises = self.tmp_path / "custom_surprises_rules"
+        agy_handoff._ensure_surprises_rules(custom_surprises)
+        custom_rules = custom_surprises / "GEMINI.md"
+        self.assertTrue(custom_rules.is_file())
+        self.assertEqual(custom_rules.read_text(encoding="utf-8"), template_text)
+
+        custom_rules.write_text("outdated", encoding="utf-8")
+        agy_handoff._ensure_surprises_rules(custom_surprises)
+        self.assertEqual(custom_rules.read_text(encoding="utf-8"), template_text)
+
+    def test_surprise_card_builder_and_context_builder_isolation(self):
+        surprises_root = self.tmp_path / "surprises_cards"
+
+        # 1) Comic / illustration inside surprises/
+        comic_dir = surprises_root / "2026-12-18_comic"
+        comic_dir.mkdir(parents=True, exist_ok=True)
+        comic_img = comic_dir / "comic.jpg"
+        comic_img.write_bytes(b"\xff\xd8\xff\xe0comic")
+        comic_card = agy_handoff.build_surprise_card_attachment(
+            {"id": "agy_c1", "actor": "aion", "kind": "surprise", "title": "四格漫"},
+            {
+                "status": "done",
+                "summary": "已画好四格漫",
+                "image_path": str(comic_img),
+                "image_url": "/uploads/agy-handoff/comic_r1.jpg",
+                "artifact_dir": str(comic_dir),
+                "url": "",
+            },
+            surprises_root=surprises_root,
+        )
+        self.assertIsNotNone(comic_card)
+        self.assertEqual(comic_card["type"], "agy_surprise_card")
+        self.assertEqual(comic_card["open_kind"], "image")
+        self.assertEqual(comic_card["open_url"], "/surprises/2026-12-18_comic/comic.jpg")
+        self.assertEqual(comic_card["preview_image"], "/uploads/agy-handoff/comic_r1.jpg")
+        self.assertNotIn("url", comic_card)
+        self.assertFalse(context_builder._is_timeline_image_attachment(comic_card))
+
+        # 2) Interactive HTML fallback via artifact_dir
+        html_dir = surprises_root / "2026-12-18_game"
+        html_dir.mkdir(parents=True, exist_ok=True)
+        (html_dir / "index.html").write_text("<h1>Hi</h1>", encoding="utf-8")
+        html_card = agy_handoff.build_surprise_card_attachment(
+            {"id": "agy_h1", "actor": "connor", "kind": "surprise", "title": "小游戏"},
+            {"status": "done", "summary": "互动网页", "artifact_dir": str(html_dir), "image_url": ""},
+            surprises_root=surprises_root,
+        )
+        self.assertEqual(html_card["actor_name"], "Connor")
+        self.assertEqual(html_card["open_kind"], "html")
+        self.assertEqual(html_card["open_url"], "/surprises/2026-12-18_game/index.html")
+
+        # 3) PDF, video, audio, external URL, and scene-only
+        pdf_dir = surprises_root / "2026-12-18_zine"
+        pdf_dir.mkdir(parents=True, exist_ok=True)
+        (pdf_dir / "zine.pdf").write_bytes(b"%PDF-1.4")
+        pdf_card = agy_handoff.build_surprise_card_attachment(
+            {"id": "agy_p1", "actor": "aion", "kind": "surprise", "title": "小刊物"},
+            {"status": "done", "summary": "PDF", "artifact_dir": str(pdf_dir)},
+            surprises_root=surprises_root,
+        )
+        self.assertEqual(pdf_card["open_kind"], "pdf")
+        self.assertEqual(pdf_card["open_url"], "/surprises/2026-12-18_zine/zine.pdf")
+
+        vid_file = surprises_root / "2026-12-18_clip" / "clip.mp4"
+        vid_file.parent.mkdir(parents=True, exist_ok=True)
+        vid_file.write_bytes(b"mp4")
+        vid_card = agy_handoff.build_surprise_card_attachment(
+            {"id": "agy_v1", "actor": "aion", "kind": "surprise", "title": "短片"},
+            {"status": "done", "summary": "MP4", "url": str(vid_file)},
+            surprises_root=surprises_root,
+        )
+        self.assertEqual(vid_card["open_kind"], "video")
+        self.assertEqual(vid_card["open_url"], "/surprises/2026-12-18_clip/clip.mp4")
+
+        aud_file = surprises_root / "2026-12-18_bgm" / "voice.mp3"
+        aud_file.parent.mkdir(parents=True, exist_ok=True)
+        aud_file.write_bytes(b"mp3")
+        aud_card = agy_handoff.build_surprise_card_attachment(
+            {"id": "agy_a1", "actor": "connor", "kind": "surprise", "title": "语音"},
+            {"status": "done", "summary": "MP3", "url": aud_file.as_uri()},
+            surprises_root=surprises_root,
+        )
+        self.assertEqual(aud_card["open_kind"], "audio")
+        self.assertEqual(aud_card["open_url"], "/surprises/2026-12-18_bgm/voice.mp3")
+
+        ext_card = agy_handoff.build_surprise_card_attachment(
+            {"id": "agy_e1", "actor": "aion", "kind": "surprise", "title": "视频推荐"},
+            {"status": "done", "summary": "B站", "url": "https://www.bilibili.com/video/BV1test"},
+            surprises_root=surprises_root,
+        )
+        self.assertEqual(ext_card["open_kind"], "external")
+        self.assertEqual(ext_card["open_url"], "https://www.bilibili.com/video/BV1test")
+
+        scene_card = agy_handoff.build_surprise_card_attachment(
+            {"id": "agy_s1", "actor": "aion", "kind": "surprise", "title": "换壁纸"},
+            {"status": "done", "summary": "已静音换壁纸", "image_url": "/uploads/agy-handoff/scene.png"},
+            surprises_root=surprises_root,
+        )
+        self.assertEqual(scene_card["open_kind"], "scene")
+        self.assertEqual(scene_card["open_url"], "")
+        self.assertEqual(scene_card["preview_image"], "/uploads/agy-handoff/scene.png")
+
+        # Failed report or non-surprise returns None
+        self.assertIsNone(
+            agy_handoff.build_surprise_card_attachment(
+                {"id": "agy_f1", "actor": "aion", "kind": "surprise", "title": "失败"},
+                {"status": "failed", "summary": "出错了"},
+                surprises_root=surprises_root,
+            )
+        )
+        self.assertIsNone(
+            agy_handoff.build_surprise_card_attachment(
+                {"id": "agy_t1", "actor": "aion", "kind": "task", "title": "普通活"},
+                {"status": "done", "summary": "完成了", "image_url": "/uploads/agy-handoff/t.png"},
+                surprises_root=surprises_root,
+            )
+        )
+
+    def test_serve_surprise_file_security_and_non_loopback(self):
+        surprises_root = self.tmp_path / "surprises_http"
+        work_dir = surprises_root / "2026-12-18_demo"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        (work_dir / "comic.jpg").write_bytes(b"\xff\xd8\xff\xe0hello_jpg")
+        (work_dir / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+        (work_dir / "zine.pdf").write_bytes(b"%PDF-1.4")
+        (work_dir / "helper.ps1").write_text("Write-Host 'nope'", encoding="utf-8")
+        (work_dir / "run.bat").write_text("@echo off", encoding="utf-8")
+        (work_dir / "gen.py").write_text("print(1)", encoding="utf-8")
+        (surprises_root / "GEMINI.md").write_text("internal rules", encoding="utf-8")
+        (surprises_root / "INDEX.md").write_text("index", encoding="utf-8")
+        (work_dir / ".hidden.png").write_bytes(b"hidden")
+
+        outside = self.tmp_path / "outside.png"
+        outside.write_bytes(b"secret")
+
+        # Direct resolver traversal & forbidden check
+        self.assertIsNone(agy_handoff.resolve_surprise_file("../outside.png", surprises_root=surprises_root))
+        self.assertIsNone(agy_handoff.resolve_surprise_file("2026-12-18_demo/../GEMINI.md", surprises_root=surprises_root))
+        self.assertIsNone(agy_handoff.resolve_surprise_file("2026-12-18_demo/.hidden.png", surprises_root=surprises_root))
+        self.assertIsNone(agy_handoff.resolve_surprise_file("GEMINI.md", surprises_root=surprises_root))
+        self.assertIsNotNone(agy_handoff.resolve_surprise_file("2026-12-18_demo/comic.jpg", surprises_root=surprises_root))
+
+        app = FastAPI()
+        app.include_router(agy_handoff_routes.router)
+        # Non-loopback client (mobile / Tailscale) must still be served
+        client = TestClient(app, client=("100.64.0.12", 54321))
+
+        with patch.object(agy_handoff, "SURPRISES_DIR", surprises_root):
+            r_jpg = client.get("/surprises/2026-12-18_demo/comic.jpg")
+            self.assertEqual(r_jpg.status_code, 200)
+            self.assertEqual(r_jpg.content, b"\xff\xd8\xff\xe0hello_jpg")
+            self.assertEqual(r_jpg.headers.get("x-content-type-options"), "nosniff")
+
+            r_html = client.get("/surprises/2026-12-18_demo/index.html")
+            self.assertEqual(r_html.status_code, 200)
+            self.assertEqual(r_html.text, "<html>ok</html>")
+
+            r_pdf = client.get("/surprises/2026-12-18_demo/zine.pdf")
+            self.assertEqual(r_pdf.status_code, 200)
+
+            for blocked in (
+                "/surprises/GEMINI.md",
+                "/surprises/INDEX.md",
+                "/surprises/2026-12-18_demo/helper.ps1",
+                "/surprises/2026-12-18_demo/run.bat",
+                "/surprises/2026-12-18_demo/gen.py",
+                "/surprises/2026-12-18_demo/.hidden.png",
+                "/surprises/%2e%2e/outside.png",
+            ):
+                self.assertEqual(client.get(blocked).status_code, 404, msg=f"expected 404 for {blocked}")
 
 
 if __name__ == "__main__":

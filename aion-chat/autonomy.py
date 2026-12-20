@@ -101,7 +101,7 @@ ACTION_DEFS = {
     "book_read": "自主阅读（从陪伴阅读选一本书，读一个小段）",
     "web_roam": "上网冲浪搜索感兴趣的内容",
     "wish_pool": "查看许愿池并尝试实现用户的愿望",
-    "xhs_roam": "去小红书查看指定账号最新帖子并按人设评论或回复",
+    "xhs_roam": "去小红书按兴趣逛逛（可优先回复@、逛指定账号主页互动或自由刷推荐并分享）",
     "taobao_roam": "按照自己的近期兴趣去淘宝搜索真实商品，挑选后保存在独立收藏篮并写小感想（不加购、不购买）",
     "friend_visit": "拜访一位 AI 好友",
     "board_check": "自己去看看家里的朋友留言板，决定要不要接话",
@@ -836,8 +836,14 @@ async def _build_action_descriptions(
     if "xhs_roam" in descriptions:
         try:
             import xhs_lite
-            nick = str(xhs_lite.load_config().get("target_nickname") or "").strip()
-            if nick:
+            xhs_cfg = xhs_lite.load_config()
+            nick = str(xhs_cfg.get("target_nickname") or "").strip()
+            free_enabled = bool(xhs_cfg.get("free_roam_enabled", True))
+            if free_enabled and nick:
+                descriptions["xhs_roam"] = f"去小红书逛逛：优先回复「{nick}」的@，否则按当下兴趣去逛「{nick}」主页互动、主动搜感兴趣的话题或刷首页推荐并顺手分享"
+            elif free_enabled:
+                descriptions["xhs_roam"] = "去小红书按兴趣主动搜话题或自由刷推荐流，遇到有意思的帖子记下来并顺手分享"
+            elif nick:
                 descriptions["xhs_roam"] = f"去小红书查看「{nick}」最新帖子并按人设互动"
         except Exception:
             pass
@@ -2281,51 +2287,66 @@ async def deliver_xhs_roam_outputs(actor: str, result: dict) -> dict:
     return out
 
 
-async def _run_xhs_roam(actor: str) -> dict:
-    import xhs_lite
+def _clip_xhs_summary_text(text: Any, limit: int) -> str:
+    cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(1, limit - 1)].rstrip() + "…"
 
-    actor_name = _actor_label(actor)
-    cfg = xhs_lite.load_config()
-    result = None
-    if cfg.get("mention_in_auto_roam"):
-        mention_result = await xhs_lite.run_actor_mention_reply(actor, manual=False)
-        if mention_result.get("status") != "no_mentions":
-            result = mention_result
-    if result is None:
-        roam_mode = "free" if cfg.get("free_roam_enabled", True) else "profile"
-        result = await xhs_lite.run_actor_roam(
-            actor,
-            manual=False,
-            mode=roam_mode,
-            deliver_outputs=False,
-        )
-    if result.get("mode") == "free_search":
-        delivered = await deliver_xhs_roam_outputs(actor, result)
-        result.update(delivered)
 
+def _summarize_xhs_roam(actor_name: str, result: dict) -> tuple[str, list[str]]:
     note = result.get("note") or {}
     target = result.get("target") or {}
+    mention_info = result.get("mention") or {}
+    mode = str(result.get("mode") or "")
     status = str(result.get("status") or "")
-    is_mention = result.get("mode") == "mention"
-    is_free = result.get("mode") == "free_search"
-    if is_free:
-        keyword = str(result.get("keyword") or "").strip()
+    wrote = bool(result.get("wrote"))
+    err = str(result.get("error") or "").strip()
+
+    raw_note_title = str(note.get("title") or "").strip()
+    short_title = _clip_xhs_summary_text(raw_note_title, 24)
+    short_kw = _clip_xhs_summary_text(result.get("keyword") or "", 16)
+    short_comment = _clip_xhs_summary_text(result.get("comment_text") or "", 32)
+    short_ref = _clip_xhs_summary_text(result.get("reflection") or "", 32)
+    note_ref = f"《{short_title}》" if short_title else ""
+
+    if mode == "free_search":
         if result.get("shared_message_id"):
-            title = f"{actor_name}在小红书刷到了好玩的内容并分享给你"
-        elif keyword:
-            title = f"{actor_name}在小红书搜了「{keyword}」"
+            title = f"{actor_name}在小红书刷到了{note_ref or '好玩的内容'}并分享给你"
+        elif short_kw and short_kw != "手机首页推荐" and note_ref:
+            title = f"{actor_name}在小红书搜「{short_kw}」看了{note_ref}" + (f"：{short_ref}" if short_ref else "")
+        elif note_ref:
+            title = f"{actor_name}在小红书刷了{note_ref}" + (f"：{short_ref}" if short_ref else "")
+        elif short_kw:
+            title = f"{actor_name}在小红书搜了「{short_kw}」"
         else:
             title = f"{actor_name}去小红书逛了一圈"
-    elif result.get("wrote") and status == "replied":
-        title = f"{actor_name}在小红书回复了你的 @" if is_mention else f"{actor_name}在小红书回复了评论"
-    elif result.get("wrote"):
-        title = f"{actor_name}在小红书回应了你的 @" if is_mention else f"{actor_name}在小红书留下了评论"
-    elif status == "drafted":
-        title = f"{actor_name}看了小红书并写了评论草稿"
+    elif mode == "mention":
+        if wrote:
+            base = f"{actor_name}在小红书回复了{note_ref}下的 @" if note_ref else f"{actor_name}在小红书回复了你的 @"
+            title = f"{base}：{short_comment}" if short_comment else base
+        elif status == "drafted":
+            title = f"{actor_name}在小红书看了{note_ref or '你的 @'}，写了评论草稿"
+        elif status == "failed" or err:
+            title = f"{actor_name}在小红书尝试回复{note_ref or '你的 @'}未成功"
+        else:
+            title = f"{actor_name}在小红书看了{note_ref or '你的 @'}（未回复）"
     else:
-        title = f"{actor_name}去小红书看了指定账号最新帖子"
-    detail_parts = []
-    if is_free:
+        if wrote:
+            verb = "回复了评论" if status == "replied" else "留了评论"
+            base = f"{actor_name}在小红书给{note_ref}{verb}" if note_ref else f"{actor_name}在小红书{verb}"
+            title = f"{base}：{short_comment}" if short_comment else base
+        elif status == "drafted":
+            title = f"{actor_name}在小红书看了{note_ref or '主页帖子'}并写了评论草稿"
+        elif status == "failed" or err:
+            title = f"{actor_name}在小红书看{note_ref or '主页帖子'}时互动未成功"
+        elif note_ref:
+            title = f"{actor_name}在小红书看了主页帖子{note_ref}（未留评）"
+        else:
+            title = f"{actor_name}去小红书看了指定账号最新帖子"
+
+    detail_parts: list[str] = []
+    if mode == "free_search":
         if result.get("keyword"):
             detail_parts.append(f"搜索：{result['keyword']}")
         if note.get("title") or note.get("note_id"):
@@ -2339,11 +2360,43 @@ async def _run_xhs_roam(actor: str) -> dict:
             f"目标：{target.get('nickname') or target.get('user_id') or '未命名账号'}",
             f"帖子：{note.get('title') or note.get('note_id') or '未知帖子'}",
         ])
-    mention_info = result.get("mention") or {}
     if mention_info.get("comment_content"):
         detail_parts.append(f"原话：{mention_info['comment_content']}")
     if result.get("comment_text"):
         detail_parts.append(f"评论：{result['comment_text']}")
+    elif isinstance(result.get("decision"), dict) and result["decision"].get("reason"):
+        detail_parts.append(f"想法：{result['decision']['reason']}")
+    if err:
+        detail_parts.append(f"状态：{err}")
+    return title, detail_parts
+
+
+async def _run_xhs_roam(actor: str) -> dict:
+    import xhs_lite
+
+    actor_name = _actor_label(actor)
+    cfg = xhs_lite.load_config()
+    result = None
+    if cfg.get("mention_in_auto_roam"):
+        mention_result = await xhs_lite.run_actor_mention_reply(actor, manual=False)
+        if mention_result.get("status") != "no_mentions":
+            result = mention_result
+    if result is None:
+        roam_mode = "auto" if cfg.get("free_roam_enabled", True) else "profile"
+        result = await xhs_lite.run_actor_roam(
+            actor,
+            manual=False,
+            mode=roam_mode,
+            deliver_outputs=False,
+        )
+    if result.get("mode") == "free_search":
+        delivered = await deliver_xhs_roam_outputs(actor, result)
+        result.update(delivered)
+
+    note = result.get("note") or {}
+    target = result.get("target") or {}
+    status = str(result.get("status") or "")
+    title, detail_parts = _summarize_xhs_roam(actor_name, result)
     event = await append_idle_event(
         actor,
         "xhs_roam",
@@ -3031,6 +3084,20 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
             title = f"{actor_name}邀请{other_name}打台球（对方婉拒了）"
         if result.get("message"):
             detail_parts = [result["message"]]
+    xhs_meta = {}
+    if action == "xhs_roam" and ok and isinstance(result, dict):
+        xhs_res = result.get("xhs") if isinstance(result.get("xhs"), dict) else result
+        title, xhs_details = _summarize_xhs_roam(actor_name, xhs_res)
+        if xhs_details:
+            detail_parts = xhs_details
+        shared = bool(xhs_res.get("shared_message_id"))
+        if not card and xhs_res.get("niche_card_id"):
+            card = {"id": xhs_res["niche_card_id"]}
+        xhs_meta = {
+            "xhs_mode": str(xhs_res.get("mode") or ""),
+            "xhs_status": str(xhs_res.get("status") or ""),
+            "xhs_wrote": bool(xhs_res.get("wrote")),
+        }
     if error:
         detail_parts.append(f"中断原因：{error}")
     event = await append_idle_event(
@@ -3051,6 +3118,7 @@ async def _run_actor_once(actor: str, *, manual: bool = False, idle_minutes: int
             "manual": manual,
             **({"album_photos": album_photos, "album_reflection": result.get("reflection", "")}
                if action == "album_browse" else {}),
+            **xhs_meta,
         },
     )
     payload = {

@@ -196,6 +196,64 @@ async def query_codex_quota():
         await _close_process(process, interrupt_turn=None)
 
 
+async def delete_codex_thread(
+    command: list[str],
+    *,
+    env: dict,
+    cwd: str,
+    thread_id: str,
+    timeout: float = 8.0,
+    spawn: Callable[..., Awaitable[object]] | None = None,
+) -> bool:
+    """Best-effort cleanup for a persisted companion-chat thread."""
+    if not thread_id:
+        return False
+    spawn_process = spawn or asyncio.create_subprocess_exec
+    try:
+        process = await spawn_process(
+            *command,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            cwd=cwd,
+            env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            limit=4 * 1024 * 1024,
+        )
+    except Exception:
+        return False
+    pending: list[dict] = []
+    try:
+        async with asyncio.timeout(timeout):
+            await _request(
+                process,
+                1,
+                "initialize",
+                {
+                    "clientInfo": {
+                        "name": "aionshome_chat",
+                        "title": "AionsHome Chat",
+                        "version": "1.0.0",
+                    },
+                    "capabilities": {"experimentalApi": True},
+                },
+                pending,
+            )
+            await _write_json(process.stdin, {"method": "initialized", "params": {}})
+            await _request(
+                process,
+                2,
+                "thread/delete",
+                {"threadId": thread_id},
+                pending,
+            )
+            return True
+    except Exception:
+        return False
+    finally:
+        await _close_process(process, interrupt_turn=None)
+
+
 async def stream_codex_app_server(
     command: list[str],
     *,
@@ -208,9 +266,14 @@ async def stream_codex_app_server(
     developer_instructions: str | None = None,
     image_results: bool = False,
     audio_paths: list[str] | tuple[str, ...] = (),
+    resume_thread_id: str | None = None,
+    persist_thread: bool = False,
+    on_thread_ready: Callable[[str], None] | None = None,
+    on_thread_clean: Callable[[str], None] | None = None,
+    on_thread_broken: Callable[[str], None] | None = None,
     spawn: Callable[..., Awaitable[object]] | None = None,
 ) -> AsyncIterator[CodexAppServerEvent]:
-    """Start one ephemeral App Server turn and stream normalized events."""
+    """Start one App Server turn (ephemeral or reusable) and stream normalized events."""
 
     spawn_process = spawn or asyncio.create_subprocess_exec
     process = await spawn_process(
@@ -228,24 +291,44 @@ async def stream_codex_app_server(
     thread_id = ""
     turn_id = ""
     turn_completed = False
+    reverted_cleanly = False
+    reported_broken = False
+    next_request_id = 2
     assembled_text = ""
     text_buffer = ""
     last_text_flush = time.monotonic()
     final_text = ""
     reasoning_started = False
 
+    def _next_id() -> int:
+        nonlocal next_request_id
+        rid = next_request_id
+        next_request_id += 1
+        return rid
+
+    def _mark_broken(tid: str) -> None:
+        nonlocal reported_broken
+        if not tid or reported_broken or on_thread_broken is None:
+            return
+        reported_broken = True
+        with contextlib.suppress(Exception):
+            on_thread_broken(tid)
+
     try:
+        init_params: dict = {
+            "clientInfo": {
+                "name": "aionshome_chat",
+                "title": "AionsHome Chat",
+                "version": "1.0.0",
+            }
+        }
+        if persist_thread:
+            init_params["capabilities"] = {"experimentalApi": True}
         await _request(
             process,
             1,
             "initialize",
-            {
-                "clientInfo": {
-                    "name": "aionshome_chat",
-                    "title": "AionsHome Chat",
-                    "version": "1.0.0",
-                }
-            },
+            init_params,
             pending,
         )
         await _write_json(process.stdin, {"method": "initialized", "params": {}})
@@ -255,20 +338,42 @@ async def stream_codex_app_server(
             "cwd": cwd,
             "approvalPolicy": "never",
             "sandbox": "read-only",
-            "ephemeral": True,
         }
         if developer_instructions:
             thread_params["developerInstructions"] = developer_instructions
-        thread_result = await _request(
-            process,
-            2,
-            "thread/start",
-            thread_params,
-            pending,
-        )
+        if persist_thread and resume_thread_id:
+            try:
+                thread_result = await _request(
+                    process,
+                    _next_id(),
+                    "thread/resume",
+                    {**thread_params, "threadId": resume_thread_id},
+                    pending,
+                )
+            except CodexAppServerError:
+                _mark_broken(resume_thread_id)
+                reported_broken = False
+                thread_result = await _request(
+                    process,
+                    _next_id(),
+                    "thread/start",
+                    {**thread_params, "ephemeral": False},
+                    pending,
+                )
+        else:
+            thread_result = await _request(
+                process,
+                _next_id(),
+                "thread/start",
+                {**thread_params, "ephemeral": not persist_thread},
+                pending,
+            )
         thread_id = str((thread_result.get("thread") or {}).get("id") or "")
         if not thread_id:
             raise CodexAppServerError("thread/start returned no thread id")
+        if on_thread_ready is not None:
+            with contextlib.suppress(Exception):
+                on_thread_ready(thread_id)
 
         inputs = [{"type": "text", "text": prompt}]
         inputs.extend(
@@ -281,7 +386,7 @@ async def stream_codex_app_server(
         )
         turn_result = await _request(
             process,
-            3,
+            _next_id(),
             "turn/start",
             {
                 "threadId": thread_id,
@@ -374,6 +479,36 @@ async def stream_codex_app_server(
                     yield CodexAppServerEvent("text_delta", text=text_buffer)
                     text_buffer = ""
                 turn_completed = True
+                if persist_thread and thread_id and turn_id:
+                    try:
+                        await asyncio.wait_for(
+                            _request(
+                                process,
+                                _next_id(),
+                                "thread/revert",
+                                {"threadId": thread_id, "beforeTurnId": turn_id},
+                                pending,
+                            ),
+                            timeout=10.0,
+                        )
+                    except Exception:
+                        with contextlib.suppress(Exception):
+                            await asyncio.wait_for(
+                                _request(
+                                    process,
+                                    _next_id(),
+                                    "thread/delete",
+                                    {"threadId": thread_id},
+                                    pending,
+                                ),
+                                timeout=3.0,
+                            )
+                        _mark_broken(thread_id)
+                    else:
+                        reverted_cleanly = True
+                        if on_thread_clean is not None:
+                            with contextlib.suppress(Exception):
+                                on_thread_clean(thread_id)
                 yield CodexAppServerEvent("completed")
                 break
 
@@ -387,6 +522,8 @@ async def stream_codex_app_server(
                 detail = stderr_task.result()
         raise CodexAppServerError(detail or str(error)) from error
     finally:
+        if persist_thread and thread_id and not reverted_cleanly:
+            _mark_broken(thread_id)
         await _close_process(
             process,
             interrupt_turn=(thread_id, turn_id) if turn_id and not turn_completed else None,

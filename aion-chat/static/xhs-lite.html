@@ -653,14 +653,45 @@ pre {
     <div class="config-body">
       <div class="grid" style="margin-top:10px">
         <div class="inline-card">
-          <h2>操作账号</h2>
-          <label>Cookie（共享的小红书操作账号）</label>
-          <textarea id="cookieInput" placeholder="a1=...; web_session=...（保存后不会回显原文；留空保存不会覆盖）"></textarea>
-          <div class="mini-note" id="cookieHint">读取中...</div>
-          <div class="hint" id="accountHint" style="margin-top:6px"></div>
-          <div class="row" style="margin-top:8px">
-            <button class="secondary" type="button" onclick="checkLogin()">测试登录</button>
-            <label class="check"><input type="checkbox" id="clearCookieInput"> 清空已保存 cookie</label>
+          <h2>运行方式与操作账号</h2>
+          <label>操控模式</label>
+          <select id="backendSelect" onchange="toggleBackendUi()">
+            <option value="phone_adb">实体备用机操控（推荐 · 零网页抓登录）</option>
+            <option value="api_worker">旧版网页 Cookie 接口（易触发风控）</option>
+          </select>
+
+          <div id="phoneBackendBox" style="margin-top:8px">
+            <div class="mini-note" id="phoneStatusHint">正在读取备用机状态...</div>
+            <div class="hint" id="phoneAccountHint" style="margin-top:6px"></div>
+            <div class="compact-grid" style="margin-top:6px">
+              <div>
+                <label>设备序列号（留空自动识别唯一已连手机）</label>
+                <input id="phoneSerialInput" autocomplete="off" placeholder="留空自动识别">
+              </div>
+              <div>
+                <label>每次逛首页滑动次数（1~4）</label>
+                <input id="phoneBrowseScrollsInput" type="number" min="1" max="4" step="1" value="2">
+              </div>
+            </div>
+            <div class="adv-checks">
+              <label class="check"><input type="checkbox" id="phoneLibusbInput"> 启用 WinUSB/libusb 兼容（荣耀/华为建议开启）</label>
+              <label class="check"><input type="checkbox" id="phoneReturnHomeInput"> 每次逛完自动退回手机桌面</label>
+            </div>
+            <div class="row" style="margin-top:8px">
+              <button class="secondary" type="button" onclick="refreshPhoneStatus()">检测备用机连接</button>
+              <button class="secondary" type="button" onclick="checkLogin()">检测手机小红书登录</button>
+            </div>
+          </div>
+
+          <div id="cookieBackendBox" style="margin-top:8px" hidden>
+            <label>Cookie（共享的小红书操作账号）</label>
+            <textarea id="cookieInput" placeholder="a1=...; web_session=...（保存后不会回显原文；留空保存不会覆盖）"></textarea>
+            <div class="mini-note" id="cookieHint">读取中...</div>
+            <div class="hint" id="accountHint" style="margin-top:6px"></div>
+            <div class="row" style="margin-top:8px">
+              <button class="secondary" type="button" onclick="checkLogin()">测试登录</button>
+              <label class="check"><input type="checkbox" id="clearCookieInput"> 清空已保存 cookie</label>
+            </div>
           </div>
         </div>
 
@@ -852,13 +883,20 @@ function updateOverview() {
   if (!currentConfig) return;
   const summary = $('configSummaryText');
   if (summary) {
+    const isPhone = currentConfig.backend === 'phone_adb';
     const parts = [
       currentConfig.enabled ? '模块已启用' : '模块未启用',
-      currentConfig.cookie_configured ? 'Cookie 已保存' : '尚未保存 Cookie',
-      currentConfig.allow_write_comments ? '允许真实写入' : '仅草稿/观察'
+      isPhone ? '实体备用机模式' : (currentConfig.cookie_configured ? 'Cookie 已保存' : '尚未保存 Cookie'),
+      currentConfig.allow_write_comments ? (isPhone ? '允许点赞/评论' : '允许真实写入') : '仅草稿/观察'
     ];
     summary.textContent = parts.join(' · ');
   }
+}
+function toggleBackendUi() {
+  const mode = $('backendSelect')?.value || 'api_worker';
+  const isPhone = mode === 'phone_adb';
+  if ($('phoneBackendBox')) $('phoneBackendBox').hidden = !isPhone;
+  if ($('cookieBackendBox')) $('cookieBackendBox').hidden = isPhone;
 }
 function renderStatus({ title, text, tone = 'ok', icon = '✓', meta = [], raw = '' }) {
   const card = $('statusCard');
@@ -946,9 +984,14 @@ function renderRiskStatus(cfg) {
   const clearBtn = $('clearRiskBtn');
   if (!pillsBox) return;
   const risk = (cfg && cfg.risk_status) || {};
+  const isPhone = (cfg && cfg.backend) === 'phone_adb' || risk.backend === 'phone_adb';
   const pills = [];
-  pills.push(pill(risk.cookie_configured || (cfg && cfg.cookie_configured) ? 'Cookie 已配置' : '未配置 Cookie', (risk.cookie_configured || (cfg && cfg.cookie_configured)) ? 'ok' : 'warn'));
-  pills.push(pill('纯 JS API · 随机延迟防风控', 'neutral'));
+  if (isPhone) {
+    pills.push(pill('实体备用机操控 · 零网页抓登录', 'ok'));
+  } else {
+    pills.push(pill(risk.cookie_configured || (cfg && cfg.cookie_configured) ? 'Cookie 已配置' : '未配置 Cookie', (risk.cookie_configured || (cfg && cfg.cookie_configured)) ? 'ok' : 'warn'));
+    pills.push(pill('纯 JS API · 随机延迟防风控', 'neutral'));
+  }
   pills.push(pill('今日巡游 ' + (risk.auto_roams_today || 0) + '/' + (risk.max_auto_roams_per_day || 10)));
   pills.push(pill('今日写入 ' + (risk.writes_today || 0) + '/' + (risk.max_writes_per_day || 10)));
   if (risk.circuit_breaker_active) {
@@ -965,10 +1008,33 @@ function renderRiskStatus(cfg) {
   }
   pillsBox.innerHTML = pills.join('');
 }
+async function refreshPhoneStatus() {
+  const hint = $('phoneStatusHint');
+  if (hint) hint.textContent = '正在检测备用机 USB 连接...';
+  try {
+    const res = await api('GET', '/api/xhs-lite/phone-status');
+    const st = (res && res.status) || {};
+    if (!hint) return;
+    if (st.connected) {
+      const lockText = st.locked ? '需关闭锁屏密码' : (st.awake ? '已唤醒' : '息屏待唤醒');
+      hint.textContent = '已连接备用机：' + (st.model || st.serial) + '（' + st.serial + ' · ' + lockText + '）';
+    } else {
+      hint.textContent = st.error || '未检测到已连接的备用机';
+    }
+  } catch (err) {
+    if (hint) hint.textContent = '检测备用机失败：' + (err.message || err);
+  }
+}
 async function loadConfig(options = {}) {
   currentConfig = await api('GET', '/api/xhs-lite/config');
   $('enabledInput').checked = !!currentConfig.enabled;
   $('autoEnabledInput').checked = !!currentConfig.auto_enabled;
+  if ($('backendSelect')) $('backendSelect').value = currentConfig.backend || 'api_worker';
+  if ($('phoneSerialInput')) $('phoneSerialInput').value = currentConfig.phone_serial || '';
+  if ($('phoneBrowseScrollsInput')) $('phoneBrowseScrollsInput').value = currentConfig.phone_browse_scrolls ?? 2;
+  if ($('phoneLibusbInput')) $('phoneLibusbInput').checked = currentConfig.phone_adb_libusb !== false;
+  if ($('phoneReturnHomeInput')) $('phoneReturnHomeInput').checked = currentConfig.phone_return_home_after !== false;
+  toggleBackendUi();
   $('writeInput').checked = !!currentConfig.allow_write_comments;
   $('targetUserIdInput').value = currentConfig.target_user_id || '';
   $('targetNicknameInput').value = currentConfig.target_nickname || '';
@@ -1009,7 +1075,14 @@ async function loadConfig(options = {}) {
   if (currentConfig.logged_in_red_id) accountBits.push('red_id：' + currentConfig.logged_in_red_id);
   let accountText = accountBits.length ? ('操作账号（cookie 对应账号）：' + accountBits.join('，')) : '测试登录成功后会显示操作账号昵称和 ID';
   $('accountHint').textContent = accountText;
-  $('configDetails').open = !currentConfig.cookie_configured;
+  if ($('phoneAccountHint')) {
+    $('phoneAccountHint').textContent = currentConfig.logged_in_nickname
+      ? ('手机端当前记录账号：' + currentConfig.logged_in_nickname + (currentConfig.logged_in_red_id ? '（小红书号：' + currentConfig.logged_in_red_id + '）' : ''))
+      : '点击“检测手机小红书登录”读取备用机上的登录账号';
+  }
+  const isPhone = currentConfig.backend === 'phone_adb';
+  $('configDetails').open = !isPhone && !currentConfig.cookie_configured;
+  if (isPhone && !options.skipPhoneStatus) refreshPhoneStatus();
   renderRiskStatus(currentConfig);
   updateOverview();
   if (!options.silent) setStatus('设置已加载。');
@@ -1019,6 +1092,11 @@ function collectPayload() {
   const payload = {
     enabled: $('enabledInput').checked,
     auto_enabled: $('autoEnabledInput').checked,
+    backend: $('backendSelect') ? $('backendSelect').value : 'api_worker',
+    phone_serial: $('phoneSerialInput') ? $('phoneSerialInput').value.trim() : '',
+    phone_browse_scrolls: $('phoneBrowseScrollsInput') ? parseInt($('phoneBrowseScrollsInput').value || '2', 10) : 2,
+    phone_adb_libusb: $('phoneLibusbInput') ? $('phoneLibusbInput').checked : true,
+    phone_return_home_after: $('phoneReturnHomeInput') ? $('phoneReturnHomeInput').checked : true,
     free_roam_enabled: $('freeRoamEnabledInput').checked,
     share_interesting_to_chat: $('shareInterestingInput').checked,
     parse_user_shared_links: $('parseUserSharedLinksInput').checked,
@@ -1082,17 +1160,29 @@ async function saveConfig(options = {}) {
   currentConfig = saved;
   $('cookieInput').value = '';
   $('clearCookieInput').checked = false;
-  await loadConfig({ silent:true });
+  await loadConfig({ silent:true, skipPhoneStatus: quiet });
   if (!quiet) {
     setStatus('保存完成。页面不会回显完整 cookie；如果基础配置显示 Cookie 已保存，说明 cookie 仍在配置里。');
   }
   return true;
 }
 async function checkLogin() {
-  setStatus('测试登录中...', 'busy');
+  const isPhone = currentConfig && currentConfig.backend === 'phone_adb';
+  const msg = isPhone ? '检测手机小红书登录中...' : '测试登录中...';
+  setStatus(msg, 'busy');
   const res = await api('POST', '/api/xhs-lite/check-login');
   if (res.ok && res.account) {
-    await loadConfig();
+    await loadConfig({ silent: true });
+    if (!res.account.logged_in) {
+      renderStatus({
+        title:'尚未检测到登录账号',
+        text:'请先在备用机小红书 App 内完成登录，再重新检测。',
+        tone:'warn',
+        icon:'!',
+        raw:JSON.stringify(res, null, 2)
+      });
+      return;
+    }
     renderStatus({
       title:'操作账号连接成功',
       text:'昵称：' + (res.account.nickname || '（未返回）')

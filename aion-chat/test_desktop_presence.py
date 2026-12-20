@@ -39,7 +39,35 @@ class DesktopPresenceTests(unittest.TestCase):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.state_path = Path(self.tmpdir.name) / "desktop_presence.json"
         self.doodle_store = DoodleBoardStore(Path(self.tmpdir.name) / "doodle.db")
-        self.mgr = desktop_presence.DesktopPresenceManager(state_path=self.state_path)
+        async def _fake_doodle_gen(*, subject="", actor="aion", context_text="", canonical_shape="", preset_shapes=None):
+            base = (preset_shapes or {}).get(canonical_shape)
+            if base:
+                return {
+                    "title": desktop_presence.SHAPE_LABELS.get(canonical_shape, canonical_shape),
+                    "strokes": desktop_presence.compile_freehand_strokes(base) if hasattr(desktop_presence, "compile_freehand_strokes") else [
+                        {"points": line, "color": "#4CE09B", "width": 8, "smooth": True} for line in base
+                    ],
+                    "source": "fake",
+                }
+            return {
+                "title": subject or "小云朵",
+                "strokes": [
+                    {"points": [[0.2, 0.5], [0.5, 0.2], [0.8, 0.5]], "color": "#FFD166", "width": 8, "smooth": True},
+                    {"points": [[0.3, 0.7], [0.7, 0.7]], "color": "#7CE8FF", "width": 7, "smooth": False},
+                ],
+                "source": "fake",
+            }
+
+        self.doodle_calls: list[dict] = []
+
+        async def _recording_doodle_gen(**kwargs):
+            self.doodle_calls.append(dict(kwargs))
+            return await _fake_doodle_gen(**kwargs)
+
+        self.mgr = desktop_presence.DesktopPresenceManager(
+            state_path=self.state_path,
+            doodle_generator=_recording_doodle_gen,
+        )
         self.fake_ws = _FakeWs()
         manager.active.append(self.fake_ws)
         manager.set_desktop_state(self.fake_ws, {"platform": "win32"})
@@ -61,6 +89,8 @@ class DesktopPresenceTests(unittest.TestCase):
             self.assertEqual(len(matched), 1)
             self.assertLessEqual(len(matched[0].splitlines()), 5)
             self.assertNotIn("[桌面互动:放歌", matched[0])
+            self.assertNotIn("heart/fox/star", matched[0])
+            self.assertIn("实时手绘", matched[0])
             self.assertIn("小鬣狗", matched[0])
             self.assertIn("适用时机", matched[0])
             music_prompt = next(it for it in items if it.startswith("[MUSIC:"))
@@ -223,6 +253,58 @@ class DesktopPresenceTests(unittest.TestCase):
             self.assertEqual(tug_cmd["mode"], "tug_of_war")
             self.assertIn("发起了桌面鼠标拔河", notices[-1])
             self.assertIn("别熬夜了", notices[-1])
+
+        asyncio.run(_run())
+
+    def test_freehand_doodle_parsing_and_substring_fix(self):
+        async def _run():
+            capabilities.set_capability_enabled("desktop_presence", True)
+            # Substring bug fix: exact alias match only
+            self.assertEqual(desktop_presence.resolve_shape_name("开心的小太阳"), "")
+            self.assertEqual(desktop_presence.resolve_shape_name("星巴克拿铁"), "")
+            self.assertEqual(desktop_presence.resolve_shape_name("狐狸"), "fox")
+
+            # Empty doodle does not hardcode heart
+            empty = desktop_presence.parse_desktop_command("涂鸦")
+            self.assertEqual(empty["action"], "doodle")
+            self.assertEqual(empty["payload"]["subject"], "")
+            self.assertEqual(empty["payload"]["shape"], "")
+
+            # Freeform board doodle
+            notices: list[str] = []
+
+            async def _record_notice(text: str):
+                notices.append(text)
+
+            self.doodle_calls.clear()
+            self.fake_ws.sent.clear()
+            cleaned = await self.mgr.process_commands(
+                "歇会儿 [桌面互动:弹板|喝口热茶|涂鸦:冒热气的抹茶拿铁]",
+                sender="aion",
+                save_system_message=_record_notice,
+            )
+            self.assertEqual(cleaned, "歇会儿")
+            self.assertEqual(self.doodle_calls[-1]["subject"], "冒热气的抹茶拿铁")
+            board_cmd = next(m["data"] for m in self.fake_ws.sent if m.get("type") == "desktop_command")
+            self.assertEqual(board_cmd["doodle_title"], "冒热气的抹茶拿铁")
+            self.assertTrue(isinstance(board_cmd["strokes"][0], dict))
+            self.assertIn("冒热气的抹茶拿铁", notices[-1])
+
+            # Freeform standalone doodle
+            self.doodle_calls.clear()
+            self.fake_ws.sent.clear()
+            cleaned = await self.mgr.process_commands(
+                "送你 [桌面互动:涂鸦|一只戴墨镜的小鬣狗|快休息]",
+                sender="connor",
+                save_system_message=_record_notice,
+            )
+            self.assertEqual(cleaned, "送你")
+            self.assertEqual(self.doodle_calls[-1]["subject"], "一只戴墨镜的小鬣狗")
+            doodle_cmd = next(m["data"] for m in self.fake_ws.sent if m.get("type") == "desktop_command")
+            self.assertEqual(doodle_cmd["doodle_title"], "一只戴墨镜的小鬣狗")
+            self.assertEqual(doodle_cmd["text"], "快休息")
+            self.assertIn("一只戴墨镜的小鬣狗", notices[-1])
+            self.assertIn("快休息", notices[-1])
 
         asyncio.run(_run())
 

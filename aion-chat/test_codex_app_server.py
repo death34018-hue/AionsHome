@@ -298,6 +298,205 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
                     [{"type": "text", "text": "完整提示词"}, *expected_tail],
                 )
 
+    async def test_persist_thread_cold_start_enables_experimental_api_and_reverts(self):
+        messages = _happy_messages() + [
+            {"id": 4, "result": {"thread": {"id": "thr_1"}}},
+        ]
+        process = _FakeProcess(messages)
+        clean_ids = []
+        broken_ids = []
+
+        async def spawn(*_args, **_kwargs):
+            return process
+
+        events = [
+            event
+            async for event in stream_codex_app_server(
+                ["node", "codex.js", "app-server", "--stdio"],
+                env={},
+                cwd="codex-home",
+                model="gpt-6.3-astra",
+                prompt="prompt",
+                image_paths=[],
+                reasoning_summary="detailed",
+                developer_instructions="dev",
+                persist_thread=True,
+                on_thread_clean=clean_ids.append,
+                on_thread_broken=broken_ids.append,
+                spawn=spawn,
+            )
+        ]
+
+        self.assertTrue(any(event.kind == "completed" for event in events))
+        sent = process.stdin.messages
+        self.assertEqual(
+            [m.get("method") for m in sent],
+            ["initialize", "initialized", "thread/start", "turn/start", "thread/revert"],
+        )
+        self.assertEqual(sent[0]["params"]["capabilities"], {"experimentalApi": True})
+        self.assertFalse(sent[2]["params"]["ephemeral"])
+        self.assertEqual(sent[4]["params"], {"threadId": "thr_1", "beforeTurnId": "turn_1"})
+        self.assertEqual(clean_ids, ["thr_1"])
+        self.assertEqual(broken_ids, [])
+
+    async def test_persist_thread_warm_resume_reuses_thread_and_reverts(self):
+        messages = [
+            {"id": 1, "result": {"userAgent": "test"}},
+            {"id": 2, "result": {"thread": {"id": "thr_cached"}}},
+            {"id": 3, "result": {"turn": {"id": "turn_2"}}},
+            {"method": "item/agentMessage/delta", "params": {"itemId": "msg_1", "delta": "hi"}},
+            {"method": "turn/completed", "params": {"turn": {"id": "turn_2", "status": "completed"}}},
+            {"id": 4, "result": {"thread": {"id": "thr_cached"}}},
+        ]
+        process = _FakeProcess(messages)
+        clean_ids = []
+
+        async def spawn(*_args, **_kwargs):
+            return process
+
+        events = [
+            event
+            async for event in stream_codex_app_server(
+                ["node", "codex.js", "app-server", "--stdio"],
+                env={},
+                cwd="codex-home",
+                model="gpt-6.3-astra",
+                prompt="prompt",
+                image_paths=[],
+                reasoning_summary="detailed",
+                developer_instructions="dev",
+                persist_thread=True,
+                resume_thread_id="thr_cached",
+                on_thread_clean=clean_ids.append,
+                spawn=spawn,
+            )
+        ]
+
+        self.assertTrue(any(event.kind == "completed" for event in events))
+        sent = process.stdin.messages
+        self.assertEqual(sent[2]["method"], "thread/resume")
+        self.assertEqual(sent[2]["params"]["threadId"], "thr_cached")
+        self.assertNotIn("ephemeral", sent[2]["params"])
+        self.assertEqual(sent[4]["method"], "thread/revert")
+        self.assertEqual(sent[4]["params"], {"threadId": "thr_cached", "beforeTurnId": "turn_2"})
+        self.assertEqual(clean_ids, ["thr_cached"])
+
+    async def test_resume_failure_marks_old_thread_broken_and_falls_back_to_start(self):
+        messages = [
+            {"id": 1, "result": {"userAgent": "test"}},
+            {"id": 2, "error": {"message": "thread not found"}},
+            {"id": 3, "result": {"thread": {"id": "thr_new"}}},
+            {"id": 4, "result": {"turn": {"id": "turn_new"}}},
+            {"method": "item/agentMessage/delta", "params": {"itemId": "msg_1", "delta": "ok"}},
+            {"method": "turn/completed", "params": {"turn": {"id": "turn_new", "status": "completed"}}},
+            {"id": 5, "result": {"thread": {"id": "thr_new"}}},
+        ]
+        process = _FakeProcess(messages)
+        clean_ids = []
+        broken_ids = []
+
+        async def spawn(*_args, **_kwargs):
+            return process
+
+        events = [
+            event
+            async for event in stream_codex_app_server(
+                ["node", "codex.js", "app-server", "--stdio"],
+                env={},
+                cwd="codex-home",
+                model="gpt-6.3-astra",
+                prompt="prompt",
+                image_paths=[],
+                reasoning_summary="detailed",
+                persist_thread=True,
+                resume_thread_id="thr_stale",
+                on_thread_clean=clean_ids.append,
+                on_thread_broken=broken_ids.append,
+                spawn=spawn,
+            )
+        ]
+
+        self.assertTrue(any(event.kind == "completed" for event in events))
+        sent = process.stdin.messages
+        self.assertEqual(
+            [m.get("method") for m in sent],
+            ["initialize", "initialized", "thread/resume", "thread/start", "turn/start", "thread/revert"],
+        )
+        self.assertFalse(sent[3]["params"]["ephemeral"])
+        self.assertEqual(broken_ids, ["thr_stale"])
+        self.assertEqual(clean_ids, ["thr_new"])
+
+    async def test_revert_failure_keeps_completed_reply_deletes_and_marks_broken(self):
+        messages = _happy_messages() + [
+            {"id": 4, "error": {"message": "revert unsupported"}},
+            {"id": 5, "result": {}},
+        ]
+        process = _FakeProcess(messages)
+        clean_ids = []
+        broken_ids = []
+
+        async def spawn(*_args, **_kwargs):
+            return process
+
+        events = [
+            event
+            async for event in stream_codex_app_server(
+                ["node", "codex.js", "app-server", "--stdio"],
+                env={},
+                cwd="codex-home",
+                model="gpt-6.3-astra",
+                prompt="prompt",
+                image_paths=[],
+                reasoning_summary="detailed",
+                persist_thread=True,
+                on_thread_clean=clean_ids.append,
+                on_thread_broken=broken_ids.append,
+                spawn=spawn,
+            )
+        ]
+
+        self.assertEqual("".join(e.text for e in events if e.kind == "text_delta"), "你好，宝宝。")
+        self.assertTrue(any(e.kind == "completed" for e in events))
+        sent = process.stdin.messages
+        self.assertEqual(sent[4]["method"], "thread/revert")
+        self.assertEqual(sent[5]["method"], "thread/delete")
+        self.assertEqual(sent[5]["params"], {"threadId": "thr_1"})
+        self.assertEqual(clean_ids, [])
+        self.assertEqual(broken_ids, ["thr_1"])
+
+    async def test_failed_turn_with_persist_thread_marks_broken_not_clean(self):
+        messages = _happy_messages()[:3] + [
+            {
+                "method": "turn/completed",
+                "params": {"turn": {"id": "turn_1", "status": "failed", "error": {"message": "boom"}}},
+            }
+        ]
+        process = _FakeProcess(messages)
+        clean_ids = []
+        broken_ids = []
+
+        async def spawn(*_args, **_kwargs):
+            return process
+
+        with self.assertRaisesRegex(CodexAppServerError, "boom"):
+            async for _ in stream_codex_app_server(
+                ["node", "codex.js", "app-server", "--stdio"],
+                env={},
+                cwd="codex-home",
+                model="gpt-6.3-astra",
+                prompt="prompt",
+                image_paths=[],
+                reasoning_summary="detailed",
+                persist_thread=True,
+                on_thread_clean=clean_ids.append,
+                on_thread_broken=broken_ids.append,
+                spawn=spawn,
+            ):
+                pass
+
+        self.assertEqual(clean_ids, [])
+        self.assertEqual(broken_ids, ["thr_1"])
+
 
 if __name__ == "__main__":
     unittest.main()

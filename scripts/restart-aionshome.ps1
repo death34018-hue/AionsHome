@@ -68,12 +68,20 @@ try {
             $existingCompanion = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
                 $_.CommandLine -and $_.CommandLine -match 'desktop_companion\.py' -and ($_.CommandLine -match $wsRegex -or $_.ExecutablePath -like "$workspacePath\*")
             })
+            $restarted = $false
             if ($existingCompanion.Count -gt 0) {
-                Write-Host 'Desktop companion is already running.'
+                foreach ($proc in $existingCompanion) {
+                    Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+                }
+                Start-Sleep -Milliseconds 500
+                $restarted = $true
+            }
+            $pythonwPath = Join-Path $workspacePath '.venv\Scripts\pythonw.exe'
+            $companionPython = if (Test-Path -LiteralPath $pythonwPath) { $pythonwPath } else { $pythonPath }
+            $null = Start-Process -FilePath $companionPython -ArgumentList @(('"{0}"' -f $companionPath)) -WorkingDirectory $workspacePath -WindowStyle Hidden
+            if ($restarted) {
+                Write-Host 'Desktop companion restarted in system tray.'
             } else {
-                $pythonwPath = Join-Path $workspacePath '.venv\Scripts\pythonw.exe'
-                $companionPython = if (Test-Path -LiteralPath $pythonwPath) { $pythonwPath } else { $pythonPath }
-                $null = Start-Process -FilePath $companionPython -ArgumentList @(('"{0}"' -f $companionPath)) -WorkingDirectory $workspacePath -WindowStyle Hidden
                 Write-Host 'Desktop companion started in system tray.'
             }
         } catch {

@@ -14,6 +14,7 @@ import sys
 
 SIDECAR_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SIDECAR_DIR.parents[2]
+SURPRISES_RULES_TEMPLATE = SIDECAR_DIR / "surprises_GEMINI.md"
 DEFAULT_TARGET_DIR = Path.home() / ".gemini" / "config" / "sidecars" / "aionshome-agy-bridge"
 DEFAULT_ENDPOINT = "http://127.0.0.1:8080"
 
@@ -65,6 +66,24 @@ def build_sidecar_config(
     return cfg
 
 
+def sync_surprises_rules(
+    surprises_dir: Path,
+    *,
+    template_path: Path | None = None,
+) -> Path | None:
+    """Sync the surprises workspace GEMINI.md rules from the tracked template."""
+    src = (template_path or SURPRISES_RULES_TEMPLATE).resolve()
+    if not src.is_file():
+        return None
+    target_dir = Path(surprises_dir).expanduser().resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    dest = target_dir / "GEMINI.md"
+    content = src.read_text(encoding="utf-8")
+    if not dest.is_file() or dest.read_text(encoding="utf-8", errors="replace") != content:
+        dest.write_text(content, encoding="utf-8")
+    return dest
+
+
 def install_sidecar(
     *,
     repo_root: Path | None = None,
@@ -83,6 +102,7 @@ def install_sidecar(
     )
 
     surprises_dir = (effective_repo / "surprises").resolve()
+    surprises_rules_path = surprises_dir / "GEMINI.md"
     report_script_path = (effective_repo / "aion-chat" / "scripts" / "agy_handoff_report.py").resolve()
     installed_daemon = effective_target / "bridge_daemon.py"
     installed_cfg = effective_target / "sidecar.json"
@@ -97,6 +117,7 @@ def install_sidecar(
 
     if not dry_run:
         surprises_dir.mkdir(parents=True, exist_ok=True)
+        sync_surprises_rules(surprises_dir)
         effective_target.mkdir(parents=True, exist_ok=True)
         shutil.copy2(SIDECAR_DIR / "bridge_daemon.py", installed_daemon)
         installed_cfg.write_text(
@@ -109,6 +130,7 @@ def install_sidecar(
         "bridge_daemon_path": installed_daemon,
         "sidecar_json_path": installed_cfg,
         "surprises_dir": surprises_dir,
+        "surprises_rules_path": surprises_rules_path,
         "config": cfg,
         "dry_run": dry_run,
     }
@@ -140,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Installed bridge_daemon.py -> {result['bridge_daemon_path']}")
         print(f"Written sidecar.json      -> {result['sidecar_json_path']}")
         print(f"Surprises workspace       -> {result['surprises_dir']}")
+        print(f"Synced surprises rules    -> {result['surprises_rules_path']}")
 
     if args.check:
         daemon_to_check = (

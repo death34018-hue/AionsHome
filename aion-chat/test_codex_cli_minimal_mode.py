@@ -122,6 +122,7 @@ class CodexCliMinimalModeTests(unittest.TestCase):
         self.assertFalse(parsed["include_environment_context"])
         self.assertTrue(all(command.index(value) < app_server_index for value in overrides))
         self.assertEqual(parsed["web_search"], "disabled")
+        self.assertEqual(parsed["model_reasoning_summary"], ai_providers._codex_reasoning_summary())
         self.assertTrue(parsed["features"]["view_image"])
         self.assertFalse(parsed["tools"]["experimental_request_user_input"]["enabled"])
         self.assertFalse(parsed["tools"]["update_plan"]["enabled"])
@@ -263,7 +264,82 @@ class CodexCliMinimalModeTests(unittest.TestCase):
             self.assertFalse((chat_home / "skills").exists())
 
 
+    def test_split_codex_chat_messages_lifts_static_ability_prefix_only(self):
+        footer = ai_providers._CODEX_ABILITY_FOOTER
+        messages = [
+            {"role": "system", "content": "[系统设定 - 角色]\nConnor"},
+            {"role": "user", "content": f"[系统能力]\n【可用指令】\n1. 测试指令\n\n{footer}\n\n【应用监管状态】\n- 整机状态 NORMAL"},
+            {"role": "assistant", "content": "好的，需要时我会使用这些指令。"},
+            {"role": "user", "content": "你好"},
+        ]
+        dev, remaining = ai_providers._split_codex_chat_messages(messages)
+        self.assertIn("[系统设定 - 角色]\nConnor", dev)
+        self.assertIn("[系统能力]\n【可用指令】\n1. 测试指令", dev)
+        self.assertIn(footer, dev)
+        self.assertNotIn("【应用监管状态】", dev)
+        self.assertEqual(remaining[0]["role"], "user")
+        self.assertEqual(remaining[0]["content"], "【应用监管状态】\n- 整机状态 NORMAL")
+        self.assertEqual(remaining[-1]["content"], "你好")
+
+    def test_split_codex_chat_messages_drops_empty_ability_and_ack(self):
+        footer = ai_providers._CODEX_ABILITY_FOOTER
+        messages = [
+            {"role": "system", "content": "Persona"},
+            {"role": "user", "content": f"[系统能力]\n【可用指令】\n1. 仅静态\n\n{footer}"},
+            {"role": "assistant", "content": "好的，需要时我会使用这些指令。"},
+            {"role": "user", "content": "晚上好"},
+        ]
+        dev, remaining = ai_providers._split_codex_chat_messages(messages)
+        self.assertIn("[系统能力]\n【可用指令】\n1. 仅静态", dev)
+        self.assertEqual(remaining, [{"role": "user", "content": "晚上好"}])
+
+    def test_chat_command_includes_matching_reasoning_summary(self):
+        with patch.object(ai_providers, "SETTINGS", {"codex_reasoning_summary": "detailed"}):
+            command = ai_providers._build_codex_chat_command(
+                "node", "codex.js", "workspace", "gpt-6.3-astra"
+            )
+        overrides = _config_overrides(command)
+        self.assertTrue(overrides[0].startswith("model_verbosity="))
+        parsed = tomllib.loads("\n".join(overrides))
+        self.assertEqual(parsed["model_reasoning_summary"], "detailed")
+
+    def test_sentinel_environment_uses_isolated_home_without_chat_catalog(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            desktop_home = Path(tmpdir) / "desktop-codex"
+            chat_home = Path(tmpdir) / "chat-codex"
+            sentinel_home = Path(tmpdir) / "sentinel-codex"
+            desktop_home.mkdir()
+            (desktop_home / "auth.json").write_text('{"token":"sentinel"}', encoding="utf-8")
+
+            with (
+                patch.object(ai_providers, "_CODEX_HOME", str(desktop_home)),
+                patch.object(ai_providers, "_CODEX_CHAT_HOME", str(chat_home)),
+                patch.object(ai_providers, "_CODEX_SCRIPT", "codex.js"),
+                patch.object(ai_providers, "prepare_chat_model_catalog") as mock_catalog,
+                patch.object(ai_providers, "_discover_codex_skill_files", return_value=()),
+            ):
+                env = ai_providers._build_codex_chat_environment(
+                    {"PATH": "test"},
+                    codex_home=sentinel_home,
+                    prepare_catalog=False,
+                )
+
+            self.assertEqual(env["CODEX_HOME"], str(sentinel_home))
+            self.assertEqual((sentinel_home / "auth.json").read_text(encoding="utf-8"), '{"token":"sentinel"}')
+            self.assertEqual(
+                tomllib.loads((sentinel_home / "config.toml").read_text(encoding="utf-8")),
+                {"skills": {"config": []}},
+            )
+            mock_catalog.assert_not_called()
+            self.assertFalse(chat_home.exists())
+
+
 class CodexCliMinimalModeAsyncTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        ai_providers._CODEX_CHAT_THREAD_POOL.reset()
+
+    def tearDown(self):
+        ai_providers._CODEX_CHAT_THREAD_POOL.reset()
     async def test_missing_companion_prompt_does_not_spawn_codex(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             missing_prompt = Path(tmpdir) / "missing.md"
@@ -452,6 +528,145 @@ class CodexCliMinimalModeAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]["audio_paths"], [str(voice_file.resolve())])
         self.assertNotIn("@", calls[0]["prompt"])
         self.assertEqual(calls[1]["audio_paths"], [])
+
+
+    async def test_call_codex_cli_uses_codex_home_cwd_and_reuses_thread_per_model(self):
+        calls = []
+        long_persona = "角色设定" * 400
+        messages = [
+            {"role": "system", "content": long_persona},
+            {"role": "user", "content": "你好"},
+        ]
+
+        async def fake_stream(*_args, **kwargs):
+            calls.append(kwargs)
+            idx = len(calls)
+            yield CodexAppServerEvent("text_delta", text=f"reply-{idx}")
+            if kwargs.get("persist_thread"):
+                if idx == 1:
+                    kwargs["on_thread_clean"]("thr-astra-1")
+                elif idx == 2:
+                    kwargs["on_thread_clean"]("thr-astra-1")
+                elif idx == 3:
+                    kwargs["on_thread_clean"]("thr-sol-1")
+                elif idx == 4:
+                    kwargs["on_thread_broken"]("thr-astra-1")
+            yield CodexAppServerEvent("completed")
+
+        fake_env = {"CODEX_HOME": r"C:\fake-codex-chat"}
+        with (
+            patch.object(ai_providers, "_CODEX_SCRIPT", "codex.js"),
+            patch.object(ai_providers, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)),
+            patch.object(ai_providers, "stream_codex_app_server", fake_stream),
+            patch.object(ai_providers, "_build_codex_chat_environment", return_value=fake_env),
+            patch.object(ai_providers, "record_cli_prompt", AsyncMock()),
+        ):
+            for model in ("gpt-6.3-astra", "gpt-6.3-astra", "gpt-5.6-sol", "gpt-6.3-astra", "gpt-6.3-astra"):
+                _ = [c async for c in ai_providers.call_codex_cli(messages, model)]
+
+        self.assertEqual(len(calls), 5)
+        self.assertTrue(all(c["cwd"] == r"C:\fake-codex-chat" for c in calls))
+        # Call 1: Astra cold persistent start
+        self.assertTrue(calls[0]["persist_thread"])
+        self.assertIsNone(calls[0]["resume_thread_id"])
+        # Call 2: Astra resumes thr-astra-1
+        self.assertTrue(calls[1]["persist_thread"])
+        self.assertEqual(calls[1]["resume_thread_id"], "thr-astra-1")
+        # Call 3: Sol gets its own cold thread (no cross-model reuse)
+        self.assertTrue(calls[2]["persist_thread"])
+        self.assertIsNone(calls[2]["resume_thread_id"])
+        # Call 4: Astra still resumes thr-astra-1 after Sol, then reports broken
+        self.assertEqual(calls[3]["resume_thread_id"], "thr-astra-1")
+        # Call 5: After broken report, Astra starts fresh
+        self.assertTrue(calls[4]["persist_thread"])
+        self.assertIsNone(calls[4]["resume_thread_id"])
+
+    async def test_call_codex_cli_falls_back_to_ephemeral_when_same_key_in_use(self):
+        import asyncio
+
+        started = asyncio.Event()
+        release_first = asyncio.Event()
+        calls = []
+        long_persona = "角色设定" * 400
+        messages = [
+            {"role": "system", "content": long_persona},
+            {"role": "user", "content": "并发测试"},
+        ]
+
+        async def fake_stream(*_args, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                started.set()
+                await release_first.wait()
+                kwargs["on_thread_clean"]("thr-1")
+            yield CodexAppServerEvent("text_delta", text="ok")
+            yield CodexAppServerEvent("completed")
+
+        with (
+            patch.object(ai_providers, "_CODEX_SCRIPT", "codex.js"),
+            patch.object(ai_providers, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)),
+            patch.object(ai_providers, "stream_codex_app_server", fake_stream),
+            patch.object(ai_providers, "_build_codex_chat_environment", return_value={"CODEX_HOME": "ch"}),
+            patch.object(ai_providers, "record_cli_prompt", AsyncMock()),
+        ):
+            async def run_one():
+                return [c async for c in ai_providers.call_codex_cli(messages, "gpt-6.3-astra")]
+
+            task1 = asyncio.create_task(run_one())
+            await started.wait()
+            res2 = await run_one()
+            release_first.set()
+            res1 = await task1
+
+        self.assertEqual(res1, ["ok"])
+        self.assertEqual(res2, ["ok"])
+        self.assertTrue(calls[0].get("persist_thread"))
+        self.assertFalse(calls[1].get("persist_thread", False))
+
+    async def test_call_codex_cli_skips_thread_pool_for_short_developer_prompt(self):
+        calls = []
+
+        async def fake_stream(*_args, **kwargs):
+            calls.append(kwargs)
+            yield CodexAppServerEvent("text_delta", text="ok")
+            yield CodexAppServerEvent("completed")
+
+        with (
+            patch.object(ai_providers, "_CODEX_SCRIPT", "codex.js"),
+            patch.object(ai_providers, "_CODEX_COMPANION_INSTRUCTIONS_FILE", Path(__file__)),
+            patch.object(ai_providers, "stream_codex_app_server", fake_stream),
+            patch.object(ai_providers, "_build_codex_chat_environment", return_value={"CODEX_HOME": "ch"}),
+            patch.object(ai_providers, "record_cli_prompt", AsyncMock()),
+        ):
+            _ = [c async for c in ai_providers.call_codex_cli([{"role": "user", "content": "短测试"}], "gpt-6.3-astra")]
+
+        self.assertFalse(calls[0].get("persist_thread", False))
+
+    async def test_call_codex_sentinel_uses_isolated_sentinel_home(self):
+        captured = {}
+
+        def fake_build_env(*args, **kwargs):
+            captured["args"] = args
+            captured["kwargs"] = kwargs
+            return {"CODEX_HOME": ai_providers._CODEX_SENTINEL_HOME}
+
+        async def fake_stream(*_args, **_kwargs):
+            yield CodexAppServerEvent("text_delta", text="NONE")
+            yield CodexAppServerEvent("completed")
+
+        with (
+            patch.object(ai_providers, "_CODEX_SCRIPT", "codex.js"),
+            patch.object(ai_providers, "_build_codex_chat_environment", side_effect=fake_build_env),
+            patch.object(ai_providers, "stream_codex_app_server", fake_stream),
+            patch.object(ai_providers, "record_cli_prompt", AsyncMock()),
+        ):
+            result = await ai_providers.call_codex_sentinel("test", use_chat_slot=False)
+
+        self.assertEqual(result, "NONE")
+        self.assertEqual(
+            captured["kwargs"],
+            {"codex_home": ai_providers._CODEX_SENTINEL_HOME, "prepare_catalog": False},
+        )
 
 
 class CodexRuntimeConfigTests(unittest.TestCase):

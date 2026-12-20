@@ -5255,6 +5255,8 @@ function renderAttachments(atts) {
       mediaHtml += buildLinkPreviewCard(item);
     } else if (typeof item === 'object' && item.type === 'xhs_note_card') {
       mediaHtml += window.XhsCards?.render(item) || '';
+    } else if (typeof item === 'object' && item.type === 'agy_surprise_card') {
+      mediaHtml += window.AgySurpriseCards?.render(item) || '';
     } else if (typeof item === 'object' && item.type === 'wish_fulfillment') {
       wishHtml += buildWishFulfillmentCard(item);
     } else if (typeof item === 'object' && item.type === 'music') {

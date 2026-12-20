@@ -38,6 +38,8 @@ class DesktopTriggerRequest(BaseModel):
     actor: str = "aion"
     text: str = ""
     shape: str = ""
+    subject: str = ""
+    strokes: list[Any] = Field(default_factory=list)
     keyword: str = ""
     mode: str = "tug_of_war"
     rest_mode: bool = False
@@ -82,11 +84,14 @@ async def trigger_desktop_action(body: DesktopTriggerRequest):
     payload: dict[str, Any] = {
         "text": body.text,
         "shape": body.shape,
+        "subject": body.subject,
         "keyword": body.keyword,
         "mode": body.mode,
         "rest_mode": body.rest_mode,
         "rest_message": body.rest_message,
     }
+    if body.strokes:
+        payload["strokes"] = body.strokes
     if body.action == "board" and body.duo_text:
         payload["entries"] = [
             {"actor": "aion", "text": body.text or "今天状态怎么样？"},

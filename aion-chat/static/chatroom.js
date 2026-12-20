@@ -7575,6 +7575,8 @@ function renderAttachments(atts, options = {}) {
       html += crBuildLinkPreviewCard(item);
     } else if (type === 'xhs_note_card') {
       html += window.XhsCards?.render(item) || '';
+    } else if (type === 'agy_surprise_card') {
+      html += window.AgySurpriseCards?.render(item) || '';
     } else if (type === 'wish_fulfillment') {
       wishHtml += crBuildWishFulfillmentCard(item);
     } else if (type === 'music') {

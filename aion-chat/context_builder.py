@@ -1023,10 +1023,15 @@ _FAMILY_CHAT_ACTIONS = frozenset({"private_chat", "role_chat", "billiards_result
 _FAMILY_BOOK_TITLE_RE = re.compile(r"^(.+读了《.+》)的《.+》第\d+段$")
 
 
-async def family_dynamics_since(since_ts: float, until_ts: float = None) -> list[dict]:
+async def family_dynamics_since(
+    since_ts: float,
+    until_ts: float = None,
+    *,
+    include_xhs_detail: bool = False,
+) -> list[dict]:
     """since_ts 起的家庭动态标题（时间升序，最多保留最新 FAMILY_DYNAMICS_LIMIT 条），上下文与聊天界面共用。
 
-    只收不在聊天窗口留消息的动态，只给标题不带正文。
+    只收不在聊天窗口留消息的动态，默认只给标题不带正文。
     """
     try:
         from routes.activity import list_family_timeline_items
@@ -1048,12 +1053,18 @@ async def family_dynamics_since(since_ts: float, until_ts: float = None) -> list
             title = _FAMILY_BOOK_TITLE_RE.sub(r"\1", title.strip())
         if not title.strip():
             continue
-        result.append({
+        entry = {
             "id": f"family_{kind}_{item.get('source_id') or item['timestamp']}",
             "timestamp": item["timestamp"],
             "kind": kind,
             "title": title.strip(),
-        })
+        }
+        if include_xhs_detail and action == "xhs_roam":
+            detail = str(item.get("detail") or "").strip()
+            if detail:
+                entry["detail"] = detail
+            entry["href"] = "/xhs-lite-logs"
+        result.append(entry)
     return result
 
 

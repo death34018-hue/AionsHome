@@ -3,7 +3,9 @@ AI 模型调用：硅基流动 / Gemini 流式 + 多模态消息构建
 """
 
 import json, base64, mimetypes, asyncio, shutil, subprocess, os, re, sys, time, uuid
+from collections import OrderedDict
 from functools import lru_cache
+import contextlib
 from contextlib import aclosing, nullcontext
 from pathlib import Path
 from threading import Lock
@@ -20,6 +22,7 @@ from config import get_key, MODELS, UPLOADS_DIR, ALBUM_IMAGES_DIR, CODEX_UPLOADS
 from codex_app_server import (
     CodexAppServerEvent,
     build_codex_app_server_command,
+    delete_codex_thread,
     stream_codex_app_server,
 )
 from codex_chat_profile import prepare_chat_model_catalog
@@ -1511,6 +1514,11 @@ _CODEX_CHAT_HOME: str = str(
     / "AionsHome"
     / "codex-chat"
 )
+_CODEX_SENTINEL_HOME: str = str(
+    Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    / "AionsHome"
+    / "codex-sentinel"
+)
 _CODEX_COMPANION_INSTRUCTIONS_FILE = (
     Path(__file__).parent / "prompts" / "codex_companion_base.md"
 ).resolve()
@@ -1521,8 +1529,136 @@ _CODEX_CHAT_DEVELOPER_INSTRUCTIONS = (
 )
 
 
+_CODEX_ABILITY_FOOTER = (
+    "<meta>标签内为消息元数据，不是对话内容的一部分，你的回复中不要包含任何<meta>标签或时间信息。</meta>"
+)
+_CODEX_ABILITY_ACK_PREFIXES = (
+    "好的，需要时我会",
+    "收到，我会",
+)
+_CODEX_CACHE_MIN_DEV_CHARS = 1200
+_CODEX_THREAD_POOL_MAX_SIZE = 8
+_CODEX_THREAD_POOL_TTL_SECONDS = 3600.0
+_CODEX_CLEANUP_TASKS: set[asyncio.Task] = set()
+
+
+class _CodexChatThreadPool:
+    """In-memory LRU pool mapping (model, developer_hash, summary) to reusable thread IDs."""
+
+    def __init__(
+        self,
+        max_size: int = _CODEX_THREAD_POOL_MAX_SIZE,
+        ttl_seconds: float = _CODEX_THREAD_POOL_TTL_SECONDS,
+    ) -> None:
+        self._max_size = max_size
+        self._ttl_seconds = ttl_seconds
+        self._entries: OrderedDict[tuple[str, str, str], dict] = OrderedDict()
+
+    def acquire(
+        self,
+        key: tuple[str, str, str],
+        now: float | None = None,
+    ) -> tuple[bool, str | None, list[str]]:
+        current = time.monotonic() if now is None else now
+        stale_tids: list[str] = []
+        expired_keys = [
+            k for k, entry in self._entries.items()
+            if not entry["in_use"] and current - entry["last_used"] > self._ttl_seconds
+        ]
+        for expired_key in expired_keys:
+            entry = self._entries.pop(expired_key)
+            if entry.get("thread_id"):
+                stale_tids.append(entry["thread_id"])
+
+        existing = self._entries.get(key)
+        if existing is not None:
+            if existing["in_use"]:
+                return False, None, stale_tids
+            existing["in_use"] = True
+            existing["last_used"] = current
+            self._entries.move_to_end(key)
+            return True, existing.get("thread_id"), stale_tids
+
+        while len(self._entries) >= self._max_size:
+            evict_key = next(
+                (k for k, entry in self._entries.items() if not entry["in_use"]),
+                None,
+            )
+            if evict_key is None:
+                return False, None, stale_tids
+            evicted = self._entries.pop(evict_key)
+            if evicted.get("thread_id"):
+                stale_tids.append(evicted["thread_id"])
+
+        self._entries[key] = {"thread_id": None, "in_use": True, "last_used": current}
+        return True, None, stale_tids
+
+    def mark_clean(
+        self,
+        key: tuple[str, str, str],
+        thread_id: str,
+        now: float | None = None,
+    ) -> None:
+        entry = self._entries.get(key)
+        if entry is None:
+            return
+        entry["thread_id"] = thread_id
+        entry["last_used"] = time.monotonic() if now is None else now
+        self._entries.move_to_end(key)
+
+    def mark_broken(
+        self,
+        key: tuple[str, str, str],
+        thread_id: str | None = None,
+    ) -> str | None:
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        current_tid = entry.get("thread_id")
+        if thread_id is not None and current_tid and current_tid != thread_id:
+            return thread_id
+        entry["thread_id"] = None
+        return current_tid or thread_id
+
+    def release(self, key: tuple[str, str, str]) -> None:
+        entry = self._entries.get(key)
+        if entry is None:
+            return
+        entry["in_use"] = False
+        if not entry.get("thread_id"):
+            self._entries.pop(key, None)
+
+    def reset(self) -> None:
+        self._entries.clear()
+
+
+_CODEX_CHAT_THREAD_POOL = _CodexChatThreadPool()
+
+
+def _schedule_codex_thread_delete(
+    command: list[str],
+    env: dict,
+    cwd: str,
+    thread_id: str,
+) -> None:
+    if not thread_id or not _CODEX_SCRIPT or not Path(_CODEX_SCRIPT).is_file():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    async def _cleanup() -> None:
+        with contextlib.suppress(Exception):
+            await delete_codex_thread(command, env=env, cwd=cwd, thread_id=thread_id)
+
+    task = loop.create_task(_cleanup())
+    _CODEX_CLEANUP_TASKS.add(task)
+    task.add_done_callback(_CODEX_CLEANUP_TASKS.discard)
+
+
 def _split_codex_chat_messages(messages: list) -> tuple[str, list]:
-    """Lift leading system messages into Codex developerInstructions."""
+    """Lift leading system messages and static [系统能力] prefix into Codex developerInstructions."""
     system_parts: list[str] = []
     idx = 0
     while idx < len(messages) and messages[idx].get("role") == "system":
@@ -1530,10 +1666,39 @@ def _split_codex_chat_messages(messages: list) -> tuple[str, list]:
         if text:
             system_parts.append(text)
         idx += 1
+
+    remaining = messages[idx:]
+    if idx < len(messages):
+        candidate = messages[idx]
+        if (
+            candidate.get("role") == "user"
+            and not candidate.get("attachments")
+        ):
+            raw_text = _strip_replacement_chars((candidate.get("content", "") or "")).strip()
+            if raw_text.startswith("[系统能力]") and _CODEX_ABILITY_FOOTER in raw_text:
+                split_at = raw_text.index(_CODEX_ABILITY_FOOTER) + len(_CODEX_ABILITY_FOOTER)
+                static_ability = raw_text[:split_at].strip()
+                dynamic_tail = raw_text[split_at:].strip()
+                if static_ability:
+                    system_parts.append(static_ability)
+                if dynamic_tail:
+                    remaining = [{**candidate, "content": dynamic_tail}, *messages[idx + 1:]]
+                else:
+                    next_idx = idx + 1
+                    if next_idx < len(messages):
+                        ack = messages[next_idx]
+                        ack_text = _strip_replacement_chars((ack.get("content", "") or "")).strip()
+                        if (
+                            ack.get("role") in ("assistant", "model")
+                            and ack_text.startswith(_CODEX_ABILITY_ACK_PREFIXES)
+                        ):
+                            next_idx += 1
+                    remaining = messages[next_idx:]
+
     developer_parts = list(system_parts)
     if _CODEX_CHAT_DEVELOPER_INSTRUCTIONS:
         developer_parts.append(_CODEX_CHAT_DEVELOPER_INSTRUCTIONS)
-    return "\n\n".join(developer_parts), messages[idx:]
+    return "\n\n".join(developer_parts), remaining
 
 
 def _normalized_path(value: str | Path) -> str:
@@ -1594,9 +1759,14 @@ def _discover_codex_skill_files() -> tuple[str, ...]:
     return _find_codex_skill_files(_codex_skill_search_roots())
 
 
-def _build_codex_chat_environment(base_env: dict | None = None) -> dict:
+def _build_codex_chat_environment(
+    base_env: dict | None = None,
+    *,
+    codex_home: str | Path | None = None,
+    prepare_catalog: bool = True,
+) -> dict:
     """Create a minimal Codex home for the companion-chat subprocess."""
-    chat_home = Path(_CODEX_CHAT_HOME)
+    chat_home = Path(codex_home) if codex_home is not None else Path(_CODEX_CHAT_HOME)
     chat_home.mkdir(parents=True, exist_ok=True)
     desktop_auth = Path(_CODEX_HOME) / "auth.json"
     chat_auth = chat_home / "auth.json"
@@ -1615,7 +1785,7 @@ def _build_codex_chat_environment(base_env: dict | None = None) -> dict:
         key: value for key, value in (base_env if base_env is not None else os.environ).items()
         if key not in excluded
     }
-    if _CODEX_SCRIPT:
+    if prepare_catalog and _CODEX_SCRIPT:
         prepare_chat_model_catalog(
             chat_home, shutil.which("node") or "node", _CODEX_SCRIPT,
             source_cache=Path(_CODEX_HOME) / "models_cache.json",
@@ -1643,10 +1813,18 @@ def _build_codex_chat_command(
     workspace: str,
     model: str,
     image_paths=None,
+    *,
+    reasoning_summary: str | None = None,
 ) -> list[str]:
+    summary = (
+        reasoning_summary
+        if reasoning_summary in _CODEX_REASONING_SUMMARIES
+        else _codex_reasoning_summary()
+    )
     overrides = [
         'model_verbosity="high"',
         'model_reasoning_effort="high"',
+        f"model_reasoning_summary={json.dumps(summary)}",
         f"model_instructions_file={json.dumps(str(_CODEX_COMPANION_INSTRUCTIONS_FILE), ensure_ascii=False)}",
         f"model_catalog_json={json.dumps(str(Path(_CODEX_CHAT_HOME) / 'companion-models.json'), ensure_ascii=False)}",
         "features.shell_tool=false",
@@ -1810,49 +1988,83 @@ async def call_codex_cli(messages: list, model: str, meta: dict | None = None,
         yield "[CodexCLI错误] 陪伴模式基础指令文件缺失，已停止启动 Codex CLI"
         return
 
+    reasoning_summary = _codex_reasoning_summary()
     cmd = _build_codex_chat_command(
         node,
         _CODEX_SCRIPT,
         _CODEX_WORKSPACE,
         model,
         image_paths=image_paths,
+        reasoning_summary=reasoning_summary,
     )
 
     try:
         env = _build_codex_chat_environment()
-        async with _codex_semaphore():
-            await record_cli_prompt(
-                prompt,
-                instructions_file=_CODEX_COMPANION_INSTRUCTIONS_FILE,
-                developer=developer_instructions,
-                images=(*image_paths, *audio_paths),
-            )
-            async for event in own_stream(stream_codex_app_server(
-                cmd,
-                env=env,
-                cwd=_CODEX_WORKSPACE,
-                model=model,
-                prompt=prompt,
-                image_paths=list(image_paths),
-                audio_paths=list(audio_paths),
-                reasoning_summary=_codex_reasoning_summary(),
-                developer_instructions=developer_instructions,
-            )):
-                if event.kind == "text_delta" and event.text:
-                    yield event.text
-                elif event.kind == "reasoning_delta" and event.text:
-                    if meta is not None:
-                        current = str(meta.get("reasoning_content") or "")
-                        meta["reasoning_content"] = current + event.text
-                    yield StreamActivity()
-                elif event.kind == "usage":
-                    _apply_codex_usage_meta(
-                        meta,
-                        _normalize_codex_app_server_usage(event.usage),
+        cwd = env.get("CODEX_HOME") or _CODEX_CHAT_HOME
+        acquired = False
+        resume_tid: str | None = None
+        pool_key: tuple[str, str, str] | None = None
+        use_pool = bool(model) and len(developer_instructions) >= _CODEX_CACHE_MIN_DEV_CHARS
+        if use_pool:
+            dev_hash = hashlib.sha256(developer_instructions.encode("utf-8")).hexdigest()[:16]
+            pool_key = (model, dev_hash, reasoning_summary)
+            acquired, resume_tid, stale_tids = _CODEX_CHAT_THREAD_POOL.acquire(pool_key)
+            for stale_tid in stale_tids:
+                _schedule_codex_thread_delete(cmd, env, cwd, stale_tid)
+
+        try:
+            async with _codex_semaphore():
+                await record_cli_prompt(
+                    prompt,
+                    instructions_file=_CODEX_COMPANION_INSTRUCTIONS_FILE,
+                    developer=developer_instructions,
+                    images=(*image_paths, *audio_paths),
+                )
+                stream_kwargs: dict = {
+                    "env": env,
+                    "cwd": cwd,
+                    "model": model,
+                    "prompt": prompt,
+                    "image_paths": list(image_paths),
+                    "audio_paths": list(audio_paths),
+                    "reasoning_summary": reasoning_summary,
+                    "developer_instructions": developer_instructions,
+                }
+                if acquired and pool_key is not None:
+                    def _on_thread_clean(tid: str, _key=pool_key) -> None:
+                        _CODEX_CHAT_THREAD_POOL.mark_clean(_key, tid)
+
+                    def _on_thread_broken(tid: str, _key=pool_key) -> None:
+                        broken_tid = _CODEX_CHAT_THREAD_POOL.mark_broken(_key, tid)
+                        if broken_tid:
+                            _schedule_codex_thread_delete(cmd, env, cwd, broken_tid)
+
+                    stream_kwargs.update(
+                        persist_thread=True,
+                        resume_thread_id=resume_tid,
+                        on_thread_clean=_on_thread_clean,
+                        on_thread_broken=_on_thread_broken,
                     )
-                    yield StreamActivity()
-                elif event.kind == "activity":
-                    yield StreamActivity()
+
+                async for event in own_stream(stream_codex_app_server(cmd, **stream_kwargs)):
+                    if event.kind == "text_delta" and event.text:
+                        yield event.text
+                    elif event.kind == "reasoning_delta" and event.text:
+                        if meta is not None:
+                            current = str(meta.get("reasoning_content") or "")
+                            meta["reasoning_content"] = current + event.text
+                        yield StreamActivity()
+                    elif event.kind == "usage":
+                        _apply_codex_usage_meta(
+                            meta,
+                            _normalize_codex_app_server_usage(event.usage),
+                        )
+                        yield StreamActivity()
+                    elif event.kind == "activity":
+                        yield StreamActivity()
+        finally:
+            if acquired and pool_key is not None:
+                _CODEX_CHAT_THREAD_POOL.release(pool_key)
     except FileNotFoundError as error:
         yield f"[CodexCLI错误] 无法启动 Codex CLI 进程：{error}"
     except Exception as e:
@@ -1875,7 +2087,10 @@ async def call_codex_sentinel(
 
     node = shutil.which("node") or "node"
     command = _build_codex_sentinel_command(node, _CODEX_SCRIPT)
-    env = _build_codex_chat_environment()
+    env = _build_codex_chat_environment(
+        codex_home=_CODEX_SENTINEL_HOME,
+        prepare_catalog=False,
+    )
 
     async def _run(workspace: str, image_paths: list[str]) -> str:
         chunks: list[str] = []

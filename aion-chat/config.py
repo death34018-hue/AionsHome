@@ -282,6 +282,7 @@ ANTIGRAVITY_MODELS_PATH = DATA_DIR / "antigravity_models.json"
 # antigravity_models.json 是自动生成的缓存，不要在那里修改开关。
 ANTIGRAVITY_ACP_ENABLED_MODELS = (
     "gemini-4-neon-low", "gemini-4-neon-high","gemini-4-carbon-low",
+    "gemini-helium-high",
     "gemini-4-hydrogen-low", "gemini-4-hydrogen-high",
     "claude-opus-5-5-medium","claude-sonnet-5-5-medium",
 )

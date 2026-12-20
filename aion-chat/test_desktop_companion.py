@@ -253,6 +253,68 @@ class DesktopCompanionTests(unittest.TestCase):
             self.assertIn("少熬夜", store.latest()["summary"])
             self.assertIn("喝口水再写", store.latest()["summary"])
 
+    def test_normalize_render_strokes_legacy_and_rich(self):
+        # Legacy bare polyline
+        legacy = desktop_companion.normalize_render_strokes(
+            [[[0.1, 0.2], [0.9, 0.8]]],
+            default_color="#4CE09B",
+            default_width=9,
+        )
+        self.assertEqual(len(legacy), 1)
+        self.assertEqual(legacy[0]["color"], "#4CE09B")
+        self.assertEqual(legacy[0]["width"], 9)
+        self.assertTrue(legacy[0]["smooth"])
+
+        # Rich multi-color dict, 1-point dot promotion, chroma-key rejection, smooth=False
+        rich = desktop_companion.normalize_render_strokes(
+            [
+                {"points": [[0.5, 0.5]], "color": "#010203", "width": 12, "smooth": False},
+                {"points": [[0.2, 0.3], [0.8, 0.3]], "color": "#fd6", "width": 30, "smooth": True},
+                {"points": []},
+            ],
+            default_color="#62B0FF",
+        )
+        self.assertEqual(len(rich), 2)
+        self.assertEqual(len(rich[0]["points"]), 2)
+        self.assertEqual(rich[0]["color"], "#62B0FF")
+        self.assertFalse(rich[0]["smooth"])
+        self.assertEqual(rich[1]["color"], "#FFDD66")
+        self.assertEqual(rich[1]["width"], 16)
+
+    def test_graffiti_history_and_merge_preserve_doodle_title(self):
+        import tempfile
+
+        aion_cmd = {
+            "action": "board",
+            "actor": "aion",
+            "actor_name": "Aion",
+            "entries": [{"actor": "aion", "name": "Aion", "text": "喝口水"}],
+            "shape": "热拿铁",
+            "doodle_title": "冒热气的热拿铁",
+            "strokes": [
+                {"points": [[0.2, 0.4], [0.8, 0.4]], "color": "#FFF3D6", "width": 8, "smooth": True},
+            ],
+            "rest_mode": False,
+        }
+        connor_text_only = {
+            "action": "board",
+            "actor": "connor",
+            "actor_name": "Connor",
+            "entries": [{"actor": "connor", "name": "Connor", "text": "我加点奶"}],
+            "shape": "",
+            "strokes": [],
+            "rest_mode": False,
+        }
+        merged = desktop_companion.merge_duo_board_cmd(aion_cmd, connor_text_only)
+        self.assertIsNotNone(merged)
+        self.assertEqual(merged["doodle_title"], "冒热气的热拿铁")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = desktop_companion.GraffitiHistoryStore(Path(tmp) / "h.json")
+            item = store.add("board", merged)
+            self.assertEqual(item["doodle_title"], "冒热气的热拿铁")
+            self.assertIn("冒热气的热拿铁", item["summary"])
+
     def test_graffiti_stays_until_manual_clear(self):
         import tempfile
         import tkinter as tk
@@ -295,6 +357,32 @@ class DesktopCompanionTests(unittest.TestCase):
                 g.play_doodle({"action": "doodle", "actor": "aion", "actor_name": "Aion", "shape": "star", "text": "盯"})
                 self.assertIsNone(g._clear_after)
                 self.assertIsNone(g._active_board_cmd)
+
+                # Multi-color rich-stroke doodle renders cleanly via play_doodle and present
+                rich_strokes = [
+                    {"points": [[0.2, 0.4], [0.5, 0.2], [0.8, 0.4]], "color": "#FFD166", "width": 8, "smooth": True},
+                    {"points": [[0.45, 0.55], [0.454, 0.554]], "color": "#FF8FAB", "width": 10, "smooth": False},
+                ]
+                g.play_doodle({
+                    "action": "doodle",
+                    "actor": "connor",
+                    "actor_name": "Connor",
+                    "shape": "小云朵",
+                    "doodle_title": "飘过的小云朵",
+                    "strokes": rich_strokes,
+                    "text": "休息一下",
+                })
+                self.assertIsNone(g._clear_after)
+                g.present({
+                    "action": "board",
+                    "actor": "aion",
+                    "actor_name": "Aion",
+                    "entries": [{"actor": "aion", "name": "Aion", "text": "喝水"}],
+                    "shape": "小雏菊",
+                    "doodle_title": "小雏菊",
+                    "strokes": rich_strokes,
+                })
+                self.assertIsNone(g._clear_after)
                 g.clear()
         finally:
             root.destroy()

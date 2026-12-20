@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from agy_handoff import CAPABILITY_KEY, agy_handoff_mgr
+from agy_handoff import CAPABILITY_KEY, agy_handoff_mgr, resolve_surprise_file
 from capabilities import is_capability_enabled
 
 
@@ -93,3 +94,17 @@ async def handoff_status(request: Request):
         "bridge_online": agy_handoff_mgr.is_bridge_online(),
         "recent_tasks": agy_handoff_mgr.list_tasks(limit=20),
     }
+
+
+@router.get("/surprises/{rel_path:path}")
+async def serve_surprise_file(rel_path: str):
+    target = resolve_surprise_file(rel_path)
+    if target is None:
+        raise HTTPException(status_code=404, detail="surprise file not found")
+    return FileResponse(
+        target,
+        headers={
+            "Cache-Control": "private, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

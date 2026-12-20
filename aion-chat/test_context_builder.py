@@ -296,6 +296,25 @@ class FamilyDynamicsTimelineTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(all(set(item) == {"id", "timestamp", "kind", "title"} for item in items))
 
+    async def test_family_dynamics_since_only_attaches_xhs_detail_when_requested(self):
+        import context_builder as cb
+
+        newest_first = [
+            {"timestamp": 40.0, "kind": "idle_event", "actor": "Aion", "title": "Aion去网上冲浪了",
+             "detail": "搜索了新闻", "source_id": "i2", "action": "web_roam"},
+            {"timestamp": 30.0, "kind": "idle_event", "actor": "Aion",
+             "title": "Aion在小红书回复了《测试》下的 @：收到",
+             "detail": "帖子：测试；评论：收到", "source_id": "i1", "action": "xhs_roam"},
+        ]
+        with patch("routes.activity.list_family_timeline_items", AsyncMock(return_value=newest_first)):
+            default_items = await cb.family_dynamics_since(5.0, 50.0)
+            chat_items = await cb.family_dynamics_since(5.0, 50.0, include_xhs_detail=True)
+
+        self.assertTrue(all(set(item) == {"id", "timestamp", "kind", "title"} for item in default_items))
+        self.assertEqual(chat_items[0]["detail"], "帖子：测试；评论：收到")
+        self.assertEqual(chat_items[0]["href"], "/xhs-lite-logs")
+        self.assertEqual(set(chat_items[1]), {"id", "timestamp", "kind", "title"})
+
 
 class UserImageTurnRetentionTest(unittest.TestCase):
     def _timeline(self, rows):

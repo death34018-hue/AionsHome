@@ -332,6 +332,11 @@ def merge_duo_board_cmd(
         if has_new_strokes
         else str(active_cmd.get("shape") or "")
     )
+    doodle_title = (
+        str(incoming_cmd.get("doodle_title") or "")
+        if has_new_strokes
+        else str(active_cmd.get("doodle_title") or "")
+    )
     strokes = (
         list(incoming_cmd.get("strokes") or [])
         if has_new_strokes
@@ -348,6 +353,7 @@ def merge_duo_board_cmd(
         "actor_name": f"{prev_entries[0]['name']} & {new_entries[0]['name']}",
         "entries": [prev_entries[0], new_entries[0]],
         "shape": shape,
+        "doodle_title": doodle_title,
         "strokes": strokes,
         "stroke_actor": stroke_actor,
         "rest_mode": False,
@@ -524,7 +530,8 @@ class GraffitiHistoryStore:
         else:
             text = str(cmd.get("text") or "").strip()
         shape = str(cmd.get("shape") or "").strip()
-        shape_label = SHAPE_LABELS.get(shape, shape)
+        doodle_title = str(cmd.get("doodle_title") or "").strip()
+        shape_label = doodle_title or SHAPE_LABELS.get(shape, shape)
         if text and shape_label:
             return f"[{shape_label}] {text}"
         return text or (f"屏幕涂鸦 · {shape_label}" if shape_label else "屏幕涂鸦")
@@ -539,6 +546,7 @@ class GraffitiHistoryStore:
             "actor": str(clean_cmd.get("actor") or "aion"),
             "actor_name": str(clean_cmd.get("actor_name") or "Aion"),
             "shape": str(clean_cmd.get("shape") or ""),
+            "doodle_title": str(clean_cmd.get("doodle_title") or ""),
             "summary": self._summarize(kind, clean_cmd)[:140],
             "cmd": clean_cmd,
         }
@@ -560,6 +568,7 @@ class GraffitiHistoryStore:
                         "actor": str(clean_cmd.get("actor") or "aion"),
                         "actor_name": str(clean_cmd.get("actor_name") or "Aion"),
                         "shape": str(clean_cmd.get("shape") or ""),
+                        "doodle_title": str(clean_cmd.get("doodle_title") or ""),
                         "summary": self._summarize(kind, clean_cmd)[:140],
                         "cmd": clean_cmd,
                     })
@@ -634,6 +643,77 @@ def interpolate_tug_step(
         dx *= scale
         dy *= scale
     return int(round(cur_x + dx)), int(round(cur_y + dy))
+
+
+_RENDER_HEX_RE = re.compile(r"^#(?:([0-9a-fA-F]{3})|([0-9a-fA-F]{6}))$")
+
+
+def _normalize_render_color(raw: Any, fallback: str) -> str:
+    match = _RENDER_HEX_RE.match(str(raw or "").strip())
+    if not match:
+        return fallback
+    short, full = match.groups()
+    hex_val = ("#" + "".join(ch * 2 for ch in short) if short else "#" + full).upper()
+    if hex_val == CHROMA_KEY.upper():
+        return fallback
+    return hex_val
+
+
+def normalize_render_strokes(
+    raw_strokes: Any,
+    *,
+    default_color: str,
+    default_width: int = 9,
+) -> list[dict[str, Any]]:
+    """Normalize legacy bare polylines and rich multi-color stroke dicts for Tk rendering."""
+    if not isinstance(raw_strokes, list):
+        return []
+    safe_default = _normalize_render_color(default_color, ACTOR_ACCENTS["aion"])
+    base_width = max(3, min(16, int(default_width)))
+    out: list[dict[str, Any]] = []
+
+    for item in raw_strokes:
+        if isinstance(item, dict):
+            raw_pts = item.get("points")
+            color = _normalize_render_color(item.get("color"), safe_default)
+            try:
+                width = max(3, min(16, int(round(float(item.get("width", base_width))))))
+            except (TypeError, ValueError):
+                width = base_width
+            smooth = bool(item.get("smooth", True))
+        elif isinstance(item, list):
+            raw_pts = item
+            color = safe_default
+            width = base_width
+            smooth = True
+        else:
+            continue
+
+        if not isinstance(raw_pts, list):
+            continue
+        pts: list[list[float]] = []
+        for pair in raw_pts:
+            if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+                continue
+            try:
+                x = float(pair[0])
+                y = float(pair[1])
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(x) and math.isfinite(y)):
+                continue
+            pts.append([max(0.0, min(1.0, x)), max(0.0, min(1.0, y))])
+        if not pts:
+            continue
+        if len(pts) == 1:
+            pts.append([min(1.0, pts[0][0] + 0.004), min(1.0, pts[0][1] + 0.004)])
+        out.append({
+            "points": pts,
+            "color": color,
+            "width": width,
+            "smooth": smooth,
+        })
+    return out
 
 
 def interpolate_polyline_points(
@@ -1494,36 +1574,44 @@ class DirectScreenGraffiti:
         )
         self._bubble_after = self.root.after(duration_ms, self.clear_bubble)
 
-    def _animate_strokes(self, polylines: list[list[list[float]]], left: float, top: float, size: float, color: str, width: int, tag: str) -> None:
-        dense = interpolate_polyline_points(polylines, left=left, top=top, width=size, height=size, step_px=12.0)
+    def _animate_strokes(self, raw_strokes: Any, left: float, top: float, size: float, color: str, width: int, tag: str) -> None:
+        normalized = normalize_render_strokes(raw_strokes, default_color=color, default_width=width)
         line_objs: list[tuple[int, int, list[tuple[float, float]]]] = []
-        for pts in dense:
-            if len(pts) < 2:
+        total_pts = 0
+        for st in normalized:
+            dense = interpolate_polyline_points([st["points"]], left=left, top=top, width=size, height=size, step_px=12.0)
+            if not dense or len(dense[0]) < 2:
                 continue
+            pts = dense[0]
+            st_color = st["color"]
+            st_width = st["width"]
+            st_smooth = st["smooth"]
             x0, y0 = pts[0]
             x1, y1 = pts[1]
             shadow_id = self.canvas.create_line(
                 x0, y0, x1, y1,
-                fill="#090D16", width=width + 8, capstyle=tk.ROUND, joinstyle=tk.ROUND,
-                smooth=True, tags=(tag, "stroke_shadow"),
+                fill="#090D16", width=st_width + 8, capstyle=tk.ROUND, joinstyle=tk.ROUND,
+                smooth=st_smooth, tags=(tag, "stroke_shadow"),
             )
             core_id = self.canvas.create_line(
                 x0, y0, x1, y1,
-                fill=color, width=width, capstyle=tk.ROUND, joinstyle=tk.ROUND,
-                smooth=True, tags=(tag, "stroke_core"),
+                fill=st_color, width=st_width, capstyle=tk.ROUND, joinstyle=tk.ROUND,
+                smooth=st_smooth, tags=(tag, "stroke_core"),
             )
             line_objs.append((shadow_id, core_id, pts))
+            total_pts += len(pts)
 
         if not line_objs:
             return
         self.canvas.tag_raise("stroke_core")
 
+        pts_per_frame = max(2, min(10, total_pts // 90))
         line_idx = 0
         pt_idx = 2
 
         def _step() -> None:
             nonlocal line_idx, pt_idx
-            for _ in range(2):
+            for _ in range(pts_per_frame):
                 while line_idx < len(line_objs) and pt_idx > len(line_objs[line_idx][2]):
                     line_idx += 1
                     pt_idx = 2
@@ -1558,7 +1646,7 @@ class DirectScreenGraffiti:
         self._update_history_nav()
         self._raise_layers(interactive=show_dock, rest_mode=False)
 
-        shape = str(cmd.get("shape") or "heart")
+        shape = str(cmd.get("shape") or "")
         polylines = cmd.get("strokes") or PRESET_SHAPES.get(shape) or PRESET_SHAPES["heart"]
         actor = str(cmd.get("actor") or "aion")
         color = ACTOR_ACCENTS.get(actor) or str(cmd.get("color") or ACTOR_ACCENTS["aion"])
@@ -2137,10 +2225,16 @@ class DesktopCompanionApp:
     def _trigger_test_action(self, action: str) -> None:
         payload: dict[str, Any] = {"action": action, "actor": "aion"}
         if action == "board":
+            sample_subjects = [
+                "冒热气的小咖啡杯",
+                "戴墨镜的小鬣狗",
+                "趴在键盘上的小猫",
+                "飘着星星的弯月亮",
+            ]
             payload.update({
                 "text": "小鬣狗！别光顾着盯代码了",
                 "duo_text": "顺手把你桌面占个地盘，不许装没看见~",
-                "shape": "fox",
+                "subject": random.choice(sample_subjects),
             })
         elif action == "rest_board":
             payload.update({
@@ -2151,7 +2245,7 @@ class DesktopCompanionApp:
                 "shape": "clock",
             })
         elif action == "doodle":
-            payload.update({"shape": "heart", "text": "记得喝水呀"})
+            payload.update({"subject": "", "text": "记得喝水呀"})
         elif action == "netease_play":
             payload.update({"keyword": "稻香 周杰伦"})
         elif action == "mouse_tug":

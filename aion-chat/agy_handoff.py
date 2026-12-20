@@ -13,7 +13,7 @@ import shutil
 import sqlite3
 import time
 from typing import Any, Awaitable, Callable
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from urllib.request import url2pathname
 from uuid import uuid4
 
@@ -33,12 +33,22 @@ ALLOWED_OPEN_SUFFIXES = {
     ".html", ".htm", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg",
     ".pdf", ".mp4", ".webm", ".mp3", ".wav", ".m4a", ".ogg", ".txt",
 }
+SAFE_SURPRISE_SERVE_SUFFIXES = {
+    ".html", ".htm", ".css", ".js", ".mjs",
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico",
+    ".pdf", ".mp4", ".webm", ".mp3", ".wav", ".m4a", ".ogg",
+    ".txt", ".woff", ".woff2", ".ttf",
+}
 _DIR_FALLBACK_MEDIA_SUFFIXES = {".mp4", ".webm", ".pdf", ".mp3", ".wav", ".m4a", ".ogg"}
 
 BASE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BASE_DIR.parent
 SURPRISES_DIR = REPO_ROOT / "surprises"
 SURPRISES_INDEX_PATH = SURPRISES_DIR / "INDEX.md"
+SURPRISES_RULES_PATH = SURPRISES_DIR / "GEMINI.md"
+SURPRISES_RULES_TEMPLATE_PATH = (
+    BASE_DIR / "sidecars" / "aionshome-agy-bridge" / "surprises_GEMINI.md"
+)
 REPORT_SCRIPT_PATH = BASE_DIR / "scripts" / "agy_handoff_report.py"
 DEFAULT_DB_PATH = DATA_DIR / "agy_handoff.sqlite3"
 
@@ -208,6 +218,12 @@ def build_desktop_prompt(task: dict[str, Any], *, action: str) -> str:
         f'--task-id "{task_id}" --status done --summary "<简明说明>" '
         f'[--image "<截图绝对路径>"] [--artifact-dir "<作品目录>"] [--url "<相关链接>"]'
     )
+    caller_note = (
+        f"对话对象与口吻：本任务由小家里的 {actor_name} 通过桥接自动派发，不是用户本人直接对话。"
+        f"本窗口内的进度汇报与最终回复请使用简洁、客观的后台执行端口吻直接向 {actor_name} 汇报，"
+        f"不要套用全局 GEMINI.md 的伴侣人设或对用户的昵称称呼"
+        f"（仅在作品内容如通知文案、漫画台词、便签等按要求需要时体现角色口吻）。"
+    )
 
     if action == "revise":
         revision_notes = str(task.get("latest_revision_notes") or "").strip()
@@ -215,6 +231,7 @@ def build_desktop_prompt(task: dict[str, Any], *, action: str) -> str:
         return (
             f"【小家返工修改｜任务 {task_id}｜第 {revision_count}/{MAX_REVISIONS} 轮返工】\n"
             f"发起人：{actor_name}（小家）\n"
+            f"{caller_note}\n"
             f"原任务（{kind}）：{title}\n"
             f"原要求：{instructions}\n\n"
             f"本次返工修改意见：\n{revision_notes}\n\n"
@@ -230,6 +247,7 @@ def build_desktop_prompt(task: dict[str, Any], *, action: str) -> str:
     return (
         f"【小家托付任务｜{task_id}｜第 {round_num} 轮】\n"
         f"发起人：{actor_name}（来源：{source_type}）\n"
+        f"{caller_note}\n"
         f"任务类型：{kind}（{'礼物/创意惊喜' if kind == 'surprise' else '待办/桌面协助'}）\n"
         f"任务标题：{title}\n"
         f"意图与要求：\n{instructions}\n\n"
@@ -255,8 +273,23 @@ def build_desktop_prompt(task: dict[str, Any], *, action: str) -> str:
     )
 
 
+def _ensure_surprises_rules(surprises_dir: Path | None = None) -> None:
+    if not SURPRISES_RULES_TEMPLATE_PATH.is_file():
+        return
+    target_dir = Path(surprises_dir) if surprises_dir is not None else SURPRISES_DIR
+    dest = target_dir / "GEMINI.md"
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        content = SURPRISES_RULES_TEMPLATE_PATH.read_text(encoding="utf-8")
+        if not dest.is_file() or dest.read_text(encoding="utf-8", errors="replace") != content:
+            dest.write_text(content, encoding="utf-8")
+    except OSError as exc:
+        log.warning("Failed to sync surprises GEMINI.md rules: %s", exc)
+
+
 def _ensure_surprises_index() -> None:
     SURPRISES_DIR.mkdir(parents=True, exist_ok=True)
+    _ensure_surprises_rules(SURPRISES_DIR)
     if not SURPRISES_INDEX_PATH.exists():
         SURPRISES_INDEX_PATH.write_text(
             "# Surprises Archive Index\n\n"
@@ -357,6 +390,37 @@ def _url_or_path_to_local(raw: str) -> Path | None:
     return Path(clean)
 
 
+def _find_artifact_entry(artifact_dir: str, root: Path) -> Path | None:
+    raw_dir = (artifact_dir or "").strip()
+    if not raw_dir:
+        return None
+    try:
+        dir_path = Path(raw_dir).resolve()
+        if not (dir_path.is_dir() and dir_path.is_relative_to(root)):
+            return None
+        for name in ("index.html", "index.htm"):
+            entry = dir_path / name
+            if entry.is_file():
+                return entry.resolve()
+        html_files = sorted(
+            p for p in dir_path.iterdir()
+            if p.is_file() and p.suffix.lower() in (".html", ".htm")
+        )
+        if len(html_files) == 1:
+            return html_files[0].resolve()
+        media_files = sorted(
+            p for p in dir_path.iterdir()
+            if p.is_file()
+            and p.suffix.lower() in _DIR_FALLBACK_MEDIA_SUFFIXES
+            and p.stem.lower() != "preview"
+        )
+        if len(media_files) == 1:
+            return media_files[0].resolve()
+    except OSError:
+        return None
+    return None
+
+
 def resolve_safe_open_target(
     url: str = "",
     artifact_dir: str = "",
@@ -380,32 +444,130 @@ def resolve_safe_open_target(
         except OSError:
             pass
 
-    raw_dir = (artifact_dir or "").strip()
-    if raw_dir:
-        try:
-            dir_path = Path(raw_dir).resolve()
-            if dir_path.is_dir() and dir_path.is_relative_to(root):
-                for name in ("index.html", "index.htm"):
-                    entry = dir_path / name
-                    if entry.is_file():
-                        return entry.resolve().as_uri()
-                html_files = sorted(
-                    p for p in dir_path.iterdir()
-                    if p.is_file() and p.suffix.lower() in (".html", ".htm")
-                )
-                if len(html_files) == 1:
-                    return html_files[0].resolve().as_uri()
-                media_files = sorted(
-                    p for p in dir_path.iterdir()
-                    if p.is_file()
-                    and p.suffix.lower() in _DIR_FALLBACK_MEDIA_SUFFIXES
-                    and p.stem.lower() != "preview"
-                )
-                if len(media_files) == 1:
-                    return media_files[0].resolve().as_uri()
-        except OSError:
-            pass
-    return ""
+    entry = _find_artifact_entry(artifact_dir, root)
+    return entry.as_uri() if entry is not None else ""
+
+
+def resolve_surprise_file(rel_path: str, *, surprises_root: Path | None = None) -> Path | None:
+    """Resolve a relative path inside surprises/ for safe read-only HTTP serving."""
+    raw = (rel_path or "").replace("\\", "/").strip("/")
+    if not raw or "\x00" in raw:
+        return None
+    parts = raw.split("/")
+    if any(not part or part in (".", "..") or part.startswith(".") for part in parts):
+        return None
+    root = (surprises_root or SURPRISES_DIR).resolve()
+    try:
+        candidate = (root / raw).resolve()
+    except OSError:
+        return None
+    if not candidate.is_relative_to(root) or not candidate.is_file():
+        return None
+    if candidate.suffix.lower() not in SAFE_SURPRISE_SERVE_SUFFIXES:
+        return None
+    return candidate
+
+
+def _local_to_surprise_web_url(path: Path, root: Path) -> str:
+    try:
+        resolved = path.resolve()
+        if not (resolved.is_file() and resolved.is_relative_to(root)):
+            return ""
+        if resolved.suffix.lower() not in SAFE_SURPRISE_SERVE_SUFFIXES:
+            return ""
+        rel_parts = resolved.relative_to(root).parts
+    except (OSError, ValueError):
+        return ""
+    if not rel_parts or any(part.startswith(".") for part in rel_parts):
+        return ""
+    return "/surprises/" + "/".join(quote(part, safe="") for part in rel_parts)
+
+
+def _classify_surprise_open_kind(suffix: str) -> str:
+    low = (suffix or "").lower()
+    if low in (".html", ".htm"):
+        return "html"
+    if low == ".pdf":
+        return "pdf"
+    if low in (".mp4", ".webm"):
+        return "video"
+    if low in (".mp3", ".wav", ".m4a", ".ogg"):
+        return "audio"
+    if low in ALLOWED_IMAGE_SUFFIXES or low == ".svg":
+        return "image"
+    return "external"
+
+
+def build_surprise_card_attachment(
+    task: dict[str, Any],
+    report: dict[str, Any],
+    *,
+    surprises_root: Path | None = None,
+) -> dict[str, Any] | None:
+    """Build a sealed chat surprise card attachment with no top-level 'url' key."""
+    if str(task.get("kind") or "") != "surprise":
+        return None
+    if str(report.get("status") or "").lower() == "failed":
+        return None
+
+    root = (surprises_root or SURPRISES_DIR).resolve()
+    preview_image = str(report.get("image_url") or "").strip()
+    summary = str(report.get("summary") or "").strip()[:300]
+    open_url = ""
+    open_kind = ""
+
+    raw_url = str(report.get("url") or "").strip()
+    if raw_url.lower().startswith(("http://", "https://")):
+        parsed = urlsplit(raw_url)
+        if parsed.scheme in ("http", "https") and parsed.netloc:
+            open_url = raw_url
+            open_kind = "external"
+    elif raw_url:
+        local_target = _url_or_path_to_local(raw_url)
+        if local_target is not None:
+            web_url = _local_to_surprise_web_url(local_target, root)
+            if web_url:
+                open_url = web_url
+                open_kind = _classify_surprise_open_kind(local_target.suffix)
+
+    if not open_url:
+        entry = _find_artifact_entry(str(report.get("artifact_dir") or ""), root)
+        if entry is not None:
+            web_url = _local_to_surprise_web_url(entry, root)
+            if web_url:
+                open_url = web_url
+                open_kind = _classify_surprise_open_kind(entry.suffix)
+
+    if not open_url:
+        img_local = _url_or_path_to_local(str(report.get("image_path") or ""))
+        if (
+            img_local is not None
+            and img_local.suffix.lower() in ALLOWED_IMAGE_SUFFIXES
+            and img_local.stem.lower() != "preview"
+        ):
+            web_img = _local_to_surprise_web_url(img_local, root)
+            if web_img:
+                open_url = web_img
+                open_kind = "image"
+
+    if not open_url:
+        if preview_image or summary:
+            open_kind = "scene"
+        else:
+            return None
+
+    actor = "connor" if task.get("actor") == "connor" else "aion"
+    return {
+        "type": "agy_surprise_card",
+        "task_id": str(task.get("id") or ""),
+        "actor": actor,
+        "actor_name": _actor_label(actor),
+        "title": str(task.get("title") or "小惊喜").strip()[:60] or "小惊喜",
+        "summary": summary,
+        "preview_image": preview_image,
+        "open_url": open_url,
+        "open_kind": open_kind,
+    }
 
 
 class AgyHandoffManager:
@@ -747,6 +909,7 @@ class AgyHandoffManager:
             conn.commit()
 
         task["status"] = "dispatching"
+        _ensure_surprises_rules()
         return {
             "task_id": task["id"],
             "action": action,
@@ -950,7 +1113,7 @@ class AgyHandoffManager:
             f"验收规则：\n"
             f"1. 如果结果或画面明显没达到你的预期、挑的推荐不合适、或者需要微调，且剩余返工次数 > 0，可选择 revise。\n"
             f"2. 如果剩余返工次数为 0，必须选择 accept 收尾。\n"
-            f"3. 截图展示判断：如果这是礼物/惊喜类（surprise），通常设 attach_image=false 保留神秘感，在 user_message 里提醒对方自己去看电脑桌面或结果；如果是交代要验收的活儿（task）且有截图，通常设 attach_image=true 方便直接查看；请结合实际语境自己判断。\n"
+            f"3. 截图展示判断：如果这是礼物/惊喜类（surprise），通常设 attach_image=false 保留神秘感（系统会自动在消息下附带一张未拆封的惊喜礼盒卡片，方便对方在手机或电脑上直接点开查看），user_message 里可以自然提醒对方拆开下面的惊喜（无需强调必须去电脑翻文件夹）；如果是交代要验收的活儿（task）且有截图，通常设 attach_image=true 方便直接查看；请结合实际语境自己判断。\n"
             f"4. auto_open：若桌面端传了成品文件或链接且需要验收后在用户电脑自动打开，设 auto_open=true；若桌面端已完成现场动作（如换壁纸、发系统通知、记事本/画图留痕、放音频等）而无需再弹窗，设 auto_open=false。\n"
             f"5. 不要在 user_message 里输出任何 `[桌面托付:...]` 指令。"
         )
@@ -987,7 +1150,7 @@ class AgyHandoffManager:
         report_failed = report.get("status") == "failed"
         status_desc = "执行失败" if report_failed else "已经验收通过并准备好"
         hint = (
-            "保持惊喜神秘感，自然地叫她待会去电脑前看看（如果已经自动打开页面，也可以稍微点一句）。"
+            "保持惊喜神秘感，自然地叫她点开下面留给她的小惊喜看看（也可以点一句桌面或浏览器里的配合动作）。"
             if kind == "surprise" and not report_failed
             else "自然地告诉她结果。"
         )
@@ -1013,6 +1176,7 @@ class AgyHandoffManager:
         task: dict[str, Any],
         text: str,
         image_url: str = "",
+        extra_attachments: list[Any] | None = None,
     ) -> None:
         import autonomy
         from chat_web_cards import split_reply
@@ -1025,13 +1189,13 @@ class AgyHandoffManager:
         from ws import manager
 
         cleaned = strip_handoff_commands((text or "").strip()).strip()
-        if not cleaned and not image_url:
+        attachments = ([image_url] if image_url else []) + list(extra_attachments or [])
+        if not cleaned and not attachments:
             return
 
         actor = "connor" if task.get("actor") == "connor" else "aion"
         source_type = str(task.get("source_type") or "autonomy")
         source_id = str(task.get("source_id") or "").strip()
-        attachments = [image_url] if image_url else []
 
         if source_type == "chatroom" and source_id:
             await autonomy._save_autonomy_chatroom_message(
@@ -1173,7 +1337,7 @@ class AgyHandoffManager:
             if report_failed:
                 user_message = f"刚才让桌面端弄「{task['title']}」时卡住了：{report.get('summary') or '没弄成'}。"
             elif task.get("kind") == "surprise":
-                user_message = f"在电脑上给你留了个小东西（「{task['title']}」），记得去看看。"
+                user_message = f"给你留了个小惊喜（「{task['title']}」），点开下面看看。"
             else:
                 user_message = f"「{task['title']}」弄好了：{report.get('summary') or '已完成'}。"
 
@@ -1193,6 +1357,15 @@ class AgyHandoffManager:
                 str(report.get("url") or ""),
                 str(report.get("artifact_dir") or ""),
             )
+
+        extra_attachments: list[dict[str, Any]] = []
+        if final_status == "done" and task.get("kind") == "surprise":
+            surprise_card = build_surprise_card_attachment(task, report)
+            if surprise_card is not None and (
+                not final_image_url
+                or surprise_card.get("open_kind") in ("html", "pdf", "video", "audio", "external")
+            ):
+                extra_attachments.append(surprise_card)
 
         with self._connect() as conn:
             conn.execute(
@@ -1219,7 +1392,15 @@ class AgyHandoffManager:
 
         if notify_user and user_message:
             try:
-                await self._deliver_actor_message(task, user_message, final_image_url)
+                if extra_attachments:
+                    await self._deliver_actor_message(
+                        task,
+                        user_message,
+                        final_image_url,
+                        extra_attachments=extra_attachments,
+                    )
+                else:
+                    await self._deliver_actor_message(task, user_message, final_image_url)
             except Exception as exc:
                 log.warning("Failed to deliver handoff user notification for %s: %s", task_id, exc)
 
@@ -1246,6 +1427,7 @@ class AgyHandoffManager:
             "status": final_status,
             "notified": bool(notify_user and user_message),
             "attached_image": bool(final_image_url),
+            "surprise_card": bool(extra_attachments),
             "auto_open_target": open_target,
         }
 

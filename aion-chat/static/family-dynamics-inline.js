@@ -5,6 +5,7 @@
   const POLL_MS = 60000;
   const REFRESH_GAP_MS = 5000;
   const ROW_CLASS = 'family-dynamic-row';
+  const STYLE_ID = 'family-dynamic-inline-style';
 
   function esc(value) {
     return String(value ?? '')
@@ -12,10 +13,77 @@
       .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
   }
 
+  function ensureStyles() {
+    if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+      .${ROW_CLASS} .family-dynamic-details { width: 100%; }
+      .${ROW_CLASS} .family-dynamic-summary {
+        list-style: none;
+        cursor: pointer;
+        user-select: text;
+      }
+      .${ROW_CLASS} .family-dynamic-summary::-webkit-details-marker { display: none; }
+      .${ROW_CLASS} .family-dynamic-toggle {
+        margin-left: 6px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        font-size: 11px;
+        line-height: 1.4;
+        opacity: 0.78;
+        border: 1px solid currentColor;
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        vertical-align: middle;
+      }
+      .${ROW_CLASS} .family-dynamic-toggle::after { content: '▾'; font-size: 10px; }
+      .${ROW_CLASS} .family-dynamic-details[open] .family-dynamic-toggle::after { content: '▴'; }
+      .${ROW_CLASS} .family-dynamic-body {
+        margin: 6px 0 2px 18px;
+        padding: 8px 10px;
+        border-radius: 10px;
+        border: 1px solid rgba(128, 128, 128, 0.24);
+        background: rgba(128, 128, 128, 0.08);
+        font-size: 12px;
+        line-height: 1.55;
+        text-align: left;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .${ROW_CLASS} .family-dynamic-line {
+        white-space: pre-wrap;
+        word-break: break-word;
+        opacity: 0.92;
+      }
+      .${ROW_CLASS} .family-dynamic-link {
+        align-self: flex-start;
+        margin-top: 2px;
+        font-size: 12px;
+        color: var(--accent, #2563eb);
+        text-decoration: none;
+      }
+      .${ROW_CLASS} .family-dynamic-link:hover { text-decoration: underline; }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function safeLocalHref(value) {
+    const raw = String(value || '').trim();
+    return raw.startsWith('/') && !raw.startsWith('//') ? raw : '';
+  }
+
+  function familyKey(item) {
+    return `${item.title || ''}|${item.detail || ''}|${item.href || ''}`;
+  }
+
   // options: container, rowClass, lineClass, getTimestamp(msgId) -> 秒, getQuery() -> 查询串（无聊天时返回 ''）
   function attach(options) {
     const container = options.container;
     if (!container) return null;
+    ensureStyles();
     let items = [];
     let loadedQuery = null;
     let lastFetchAt = 0;
@@ -27,8 +95,17 @@
       const row = document.createElement('div');
       row.className = `${options.rowClass} ${ROW_CLASS}`;
       row.dataset.familyId = item.id;
-      row.dataset.familyKey = item.title;
-      row.innerHTML = `<div class="${options.lineClass}"><span class="system-notice-marker" aria-hidden="true">&gt;</span><span class="system-notice-text">🏠 ${esc(item.title)}</span></div>`;
+      row.dataset.familyKey = familyKey(item);
+      const detail = String(item.detail || '').trim();
+      const href = safeLocalHref(item.href);
+      if (!detail && !href) {
+        row.innerHTML = `<div class="${options.lineClass}"><span class="system-notice-marker" aria-hidden="true">&gt;</span><span class="system-notice-text">🏠 ${esc(item.title)}</span></div>`;
+        return row;
+      }
+      const lines = detail ? detail.split(/\n+|；/).map(s => s.trim()).filter(Boolean) : [];
+      const linesHtml = lines.map(line => `<div class="family-dynamic-line">${esc(line)}</div>`).join('');
+      const linkHtml = href ? `<a class="family-dynamic-link" href="${esc(href)}">查看小红书日志 ›</a>` : '';
+      row.innerHTML = `<details class="family-dynamic-details"><summary class="${options.lineClass} family-dynamic-summary"><span class="system-notice-marker" aria-hidden="true">&gt;</span><span class="system-notice-text">🏠 ${esc(item.title)}</span><span class="family-dynamic-toggle">详情</span></summary><div class="family-dynamic-body">${linesHtml}${linkHtml}</div></details>`;
       return row;
     }
 
@@ -65,7 +142,7 @@
       const ids = [];
       const use = item => {
         const old = existing.get(item.id);
-        desired.push(old && old.dataset.familyKey === item.title ? old : buildRow(item));
+        desired.push(old && old.dataset.familyKey === familyKey(item) ? old : buildRow(item));
         ids.push(item.id);
       };
       for (const node of rows) {

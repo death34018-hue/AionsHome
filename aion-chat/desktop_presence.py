@@ -143,8 +143,8 @@ def build_desktop_presence_prompt(user_name: str = "用户") -> str:
     target = (user_name or "").strip() or "用户"
     return (
         f"[桌面互动:动作|参数] — 直接在{target}电脑屏幕上制造惊喜或互动，每次回复最多一条：\n"
-        "- 糊屏大字：[桌面互动:弹板|文字]（可加 |涂鸦:heart/fox/star/cat/wave 或 |休息:提醒语）\n"
-        "- 屏幕涂鸦：[桌面互动:涂鸦|形状或短话]（形状：heart/fox/star/cat/clock/arrow）\n"
+        "- 糊屏大字：[桌面互动:弹板|文字]（可加 |涂鸦:任意想画的画面或小物件 或 |休息:提醒语）\n"
+        "- 屏幕涂鸦：[桌面互动:涂鸦|想画的任意画面|可选短话]（不限预设，想画什么随手写，系统会实时手绘）\n"
         "- 轻抢鼠标：[桌面互动:抢鼠标|拉拽/拔河|一句短话]（只移动不点击）\n"
         f"适用时机：{target}久坐电脑前不肯休息/喝水/睡觉、刚离开去做饭或忙完回来、撒娇要惊喜、或想隔着屏幕逗{target}时可主动用。"
     )
@@ -152,12 +152,21 @@ def build_desktop_presence_prompt(user_name: str = "用户") -> str:
 
 def resolve_shape_name(raw: str) -> str:
     token = str(raw or "").strip().lower()
-    if token in SHAPE_ALIASES:
-        return SHAPE_ALIASES[token]
-    for alias, canonical in SHAPE_ALIASES.items():
-        if alias in token:
-            return canonical
-    return ""
+    return SHAPE_ALIASES.get(token, "")
+
+
+_DOODLE_PREFIXES = (
+    "涂鸦:", "涂鸦：", "画:", "画：", "shape:", "shape：", "doodle:", "doodle：",
+)
+
+
+def _strip_doodle_prefix(item: str) -> tuple[bool, str]:
+    text = str(item or "").strip()
+    lower = text.lower()
+    for prefix in _DOODLE_PREFIXES:
+        if lower.startswith(prefix):
+            return True, text[len(prefix):].strip()
+    return False, text
 
 
 def _actor_display_name(actor: str) -> str:
@@ -190,13 +199,15 @@ def parse_desktop_command(raw_arg: str) -> dict[str, Any] | None:
     if action == "board":
         text_parts: list[str] = []
         shape = ""
+        doodle_subject = ""
         rest_mode = False
         rest_message = ""
         for item in rest:
             lower = item.lower()
-            if lower.startswith(("涂鸦:", "涂鸦：", "shape:", "shape：")):
-                val = item.split(":", 1)[1] if ":" in item else item.split("：", 1)[1]
-                shape = resolve_shape_name(val) or shape
+            has_doodle_prefix, doodle_val = _strip_doodle_prefix(item)
+            if has_doodle_prefix:
+                doodle_subject = doodle_val[:60] or doodle_subject
+                shape = resolve_shape_name(doodle_val) or doodle_val[:40] or shape
             elif lower.startswith(("休息:", "休息：", "rest:", "rest：")):
                 val = item.split(":", 1)[1] if ":" in item else item.split("：", 1)[1]
                 rest_mode = True
@@ -206,33 +217,48 @@ def parse_desktop_command(raw_arg: str) -> dict[str, Any] | None:
             else:
                 text_parts.append(item)
         text = " ".join(text_parts).strip() or rest_message
-        if not text and not shape and not rest_mode:
+        if not text and not shape and not doodle_subject and not rest_mode:
             return None
         return {
             "action": "board",
             "payload": {
                 "text": text[:220],
                 "shape": shape,
+                "subject": doodle_subject,
                 "rest_mode": rest_mode,
                 "rest_message": rest_message[:140],
             },
         }
 
     if action == "doodle":
-        shape = ""
-        text_parts = []
-        for item in rest:
-            resolved = resolve_shape_name(item)
-            if resolved and not shape and len(item) <= 10:
-                shape = resolved
+        subject = ""
+        text = ""
+        if len(rest) == 1:
+            _, subject = _strip_doodle_prefix(rest[0])
+            subject = subject[:60]
+        elif len(rest) >= 2:
+            first_has_prefix, first_val = _strip_doodle_prefix(rest[0])
+            if first_has_prefix:
+                subject = first_val[:60]
+                text = " ".join(rest[1:]).strip()[:120]
+            elif (
+                resolve_shape_name(rest[0]) == ""
+                and resolve_shape_name(rest[1]) != ""
+                and len(rest[1]) <= 10
+            ):
+                subject = rest[1][:60]
+                text = " ".join([rest[0], *rest[2:]]).strip()[:120]
             else:
-                text_parts.append(item)
-        text = " ".join(text_parts).strip()
-        if not shape and not text:
-            shape = "heart"
+                subject = rest[0][:60]
+                text = " ".join(rest[1:]).strip()[:120]
+        canonical = resolve_shape_name(subject)
         return {
             "action": "doodle",
-            "payload": {"shape": shape or "heart", "text": text[:120]},
+            "payload": {
+                "subject": subject,
+                "shape": canonical or subject[:40],
+                "text": text,
+            },
         }
 
     if action == "netease_play":
@@ -320,8 +346,13 @@ async def _append_board_reply_to_chat(text: str, *, has_strokes: bool) -> dict[s
 
 
 class DesktopPresenceManager:
-    def __init__(self, state_path=STATE_PATH):
+    def __init__(
+        self,
+        state_path=STATE_PATH,
+        doodle_generator: Callable[..., Awaitable[dict[str, Any]]] | None = None,
+    ):
         self.state_path = state_path
+        self._doodle_generator = doodle_generator
         self.telemetry: dict[str, Any] = {
             "idle_seconds": 0.0,
             "active_work_seconds": 0.0,
@@ -487,6 +518,49 @@ class DesktopPresenceManager:
         await manager.send_to_desktop({"type": "desktop_presence_config_changed", "data": cfg})
         return cfg
 
+    async def _resolve_doodle_strokes(
+        self,
+        *,
+        subject: str,
+        shape: str,
+        actor: str,
+        context_text: str,
+        explicit_strokes: Any = None,
+    ) -> tuple[list[dict[str, Any]], str, str, str]:
+        from desktop_doodle_ai import compile_freehand_strokes, generate_freehand_doodle
+
+        raw_subject = str(subject or shape or "").strip()
+        canonical = resolve_shape_name(raw_subject)
+        default_color = ACTOR_COLORS.get(actor, "#4CE09B")
+
+        if isinstance(explicit_strokes, list) and explicit_strokes:
+            compiled = compile_freehand_strokes(explicit_strokes, default_color=default_color)
+            if compiled:
+                out_shape = canonical or raw_subject[:40] or "freehand"
+                label = SHAPE_LABELS.get(canonical) or raw_subject[:36] or "随手涂鸦"
+                return compiled, out_shape, label, canonical
+
+        gen = self._doodle_generator or generate_freehand_doodle
+        result = await gen(
+            subject=raw_subject,
+            actor=actor,
+            context_text=context_text,
+            canonical_shape=canonical,
+            preset_shapes=PRESET_SHAPES,
+        )
+        raw_out = result.get("strokes") if isinstance(result, dict) else None
+        strokes = compile_freehand_strokes(raw_out, default_color=default_color)
+        doodle_title = str((result or {}).get("title") or "").strip()[:36]
+        if canonical:
+            out_shape = canonical
+            if not doodle_title:
+                doodle_title = SHAPE_LABELS.get(canonical, canonical)
+        else:
+            out_shape = doodle_title or raw_subject[:40] or "freehand"
+            if not doodle_title:
+                doodle_title = raw_subject[:36] or "随手涂鸦"
+        return strokes, out_shape, doodle_title, canonical
+
     async def execute_action(
         self,
         action: str,
@@ -529,7 +603,8 @@ class DesktopPresenceManager:
         if action == "board":
             entries = payload.get("entries")
             text = str(payload.get("text") or "").strip()
-            shape = resolve_shape_name(str(payload.get("shape") or "")) or ""
+            raw_subject = str(payload.get("subject") or payload.get("shape") or "").strip()
+            explicit_strokes = payload.get("strokes")
             rest_mode = bool(payload.get("rest_mode", False))
             rest_message = str(payload.get("rest_message") or text or "别硬撑了，站起来去喝口水活动两分钟。").strip()
             if not entries:
@@ -538,22 +613,36 @@ class DesktopPresenceManager:
                 for entry in entries:
                     entry.setdefault("name", _actor_display_name(str(entry.get("actor") or actor)))
 
+            summary_text = " / ".join(str(e.get("text") or "")[:36] for e in entries if e.get("text"))
+            strokes: list[dict[str, Any]] = []
+            shape = ""
+            doodle_title = ""
+            canonical = ""
+            if explicit_strokes or raw_subject:
+                strokes, shape, doodle_title, canonical = await self._resolve_doodle_strokes(
+                    subject=raw_subject,
+                    shape=str(payload.get("shape") or ""),
+                    actor=actor,
+                    context_text=summary_text or rest_message,
+                    explicit_strokes=explicit_strokes,
+                )
+
             cmd = {
                 "action": "board",
                 "actor": actor,
                 "actor_name": actor_name,
                 "entries": entries,
                 "shape": shape,
-                "strokes": PRESET_SHAPES.get(shape, []) if shape else [],
+                "doodle_title": doodle_title,
+                "strokes": strokes,
                 "rest_mode": rest_mode,
                 "rest_message": rest_message,
             }
             delivered = await manager.send_to_desktop({"type": "desktop_command", "data": cmd})
-            summary_text = " / ".join(str(e.get("text") or "")[:36] for e in entries if e.get("text"))
-            shape_label = SHAPE_LABELS.get(shape, shape or "涂鸦")
+            shape_label = SHAPE_LABELS.get(canonical) or doodle_title or raw_subject or "涂鸦"
             if rest_mode:
                 notice = f"🖥️ {actor_name}在电脑屏幕上弹了休息提醒：「{summary_text}」" if summary_text else f"🖥️ {actor_name}在电脑屏幕上弹了休息提醒"
-            elif summary_text and shape:
+            elif summary_text and strokes:
                 notice = f"🖥️ {actor_name}在电脑屏幕上甩了大字：「{summary_text}」（附带{shape_label}涂鸦）"
             elif summary_text:
                 notice = f"🖥️ {actor_name}在电脑屏幕上甩了大字：「{summary_text}」"
@@ -562,7 +651,7 @@ class DesktopPresenceManager:
             self._record_event(
                 "board",
                 actor=actor,
-                summary=f"{actor_name}在屏幕上涂了大字：{summary_text or shape or '涂鸦'}",
+                summary=f"{actor_name}在屏幕上涂了大字：{summary_text or shape_label}",
             )
             return {
                 "ok": delivered > 0,
@@ -572,26 +661,37 @@ class DesktopPresenceManager:
             }
 
         if action == "doodle":
-            shape = resolve_shape_name(str(payload.get("shape") or "")) or "heart"
+            raw_subject = str(payload.get("subject") or payload.get("shape") or "").strip()
             text = str(payload.get("text") or "").strip()
             duration_sec = max(4.0, min(20.0, float(payload.get("duration_sec") or 12.0)))
+            strokes, shape, doodle_title, canonical = await self._resolve_doodle_strokes(
+                subject=raw_subject,
+                shape=str(payload.get("shape") or ""),
+                actor=actor,
+                context_text=text,
+                explicit_strokes=payload.get("strokes"),
+            )
             cmd = {
                 "action": "doodle",
                 "actor": actor,
                 "actor_name": actor_name,
                 "shape": shape,
-                "strokes": PRESET_SHAPES.get(shape, PRESET_SHAPES["heart"]),
+                "doodle_title": doodle_title,
+                "strokes": strokes,
                 "text": text,
                 "color": ACTOR_COLORS.get(actor, "#4CE09B"),
                 "duration_sec": duration_sec,
             }
             delivered = await manager.send_to_desktop({"type": "desktop_command", "data": cmd})
-            shape_label = SHAPE_LABELS.get(shape, shape)
-            notice = f"🎨 {actor_name}在电脑屏幕上画了个{shape_label}" + (f"：「{text[:60]}」" if text else "")
+            if canonical in SHAPE_LABELS:
+                notice = f"🎨 {actor_name}在电脑屏幕上画了个{SHAPE_LABELS[canonical]}" + (f"：「{text[:60]}」" if text else "")
+            else:
+                label = doodle_title or raw_subject or "随手涂鸦"
+                notice = f"🎨 {actor_name}在电脑屏幕上画了「{label}」" + (f"：「{text[:60]}」" if text else "")
             self._record_event(
                 "doodle",
                 actor=actor,
-                summary=f"{actor_name}在屏幕顶层画了个 {shape}" + (f"（{text[:24]}）" if text else ""),
+                summary=f"{actor_name}在屏幕顶层画了 {doodle_title or shape or '随手涂鸦'}" + (f"（{text[:24]}）" if text else ""),
             )
             return {
                 "ok": delivered > 0,

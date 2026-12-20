@@ -422,7 +422,7 @@ async def get_chat_timeline(who: str = "aion", limit: int = 30, conv_id: str = "
     if not starts:
         return {"since": None, "items": []}
     since = min(starts)
-    return {"since": since, "items": await family_dynamics_since(since)}
+    return {"since": since, "items": await family_dynamics_since(since, include_xhs_detail=True)}
 
 
 @router.get("/api/activity/dates")

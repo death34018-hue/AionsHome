@@ -17,6 +17,11 @@ class XhsActorConfig(BaseModel):
 class XhsConfigUpdate(BaseModel):
     enabled: Optional[bool] = None
     auto_enabled: Optional[bool] = None
+    backend: Optional[str] = None
+    phone_serial: Optional[str] = None
+    phone_adb_libusb: Optional[bool] = None
+    phone_return_home_after: Optional[bool] = None
+    phone_browse_scrolls: Optional[int] = None
     free_roam_enabled: Optional[bool] = None
     share_interesting_to_chat: Optional[bool] = None
     parse_user_shared_links: Optional[bool] = None
@@ -74,6 +79,9 @@ async def update_config(body: XhsConfigUpdate):
     for key in (
         "enabled",
         "auto_enabled",
+        "phone_serial",
+        "phone_adb_libusb",
+        "phone_return_home_after",
         "free_roam_enabled",
         "share_interesting_to_chat",
         "parse_user_shared_links",
@@ -95,6 +103,12 @@ async def update_config(body: XhsConfigUpdate):
             updates[key] = value
     if body.no_proxy is None and body.browser_no_proxy is not None:
         updates["no_proxy"] = bool(body.browser_no_proxy)
+    if body.backend is not None:
+        mode_val = str(body.backend).strip().lower()
+        if mode_val in ("phone_adb", "api_worker"):
+            updates["backend"] = mode_val
+    if body.phone_browse_scrolls is not None:
+        updates["phone_browse_scrolls"] = max(1, min(4, int(body.phone_browse_scrolls)))
     if body.min_auto_roam_interval_minutes is not None:
         updates["min_auto_roam_interval_minutes"] = max(5, min(1440, int(body.min_auto_roam_interval_minutes)))
     if body.max_auto_roams_per_day is not None:
@@ -128,6 +142,21 @@ async def update_config(body: XhsConfigUpdate):
         }
     xhs_lite.save_config(updates)
     return {"ok": True, "config": xhs_lite.public_config()}
+
+
+@router.get("/phone-status")
+async def phone_status():
+    import phone_adb
+
+    cfg = xhs_lite.load_config()
+    serial = str(cfg.get("phone_serial") or "").strip()
+    use_libusb = bool(cfg.get("phone_adb_libusb", True))
+    status = await phone_adb.get_device_status(serial, use_libusb=use_libusb)
+    try:
+        devices = await phone_adb.list_devices(use_libusb=use_libusb, retry_on_empty=False)
+    except Exception:
+        devices = []
+    return {"ok": True, "backend": cfg.get("backend") or "api_worker", "status": status, "devices": devices}
 
 
 @router.post("/check-login")

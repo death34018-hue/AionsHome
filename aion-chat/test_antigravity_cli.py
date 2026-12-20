@@ -349,6 +349,56 @@ class AntigravityStreamTests(unittest.IsolatedAsyncioTestCase):
             {'sessionId': 's', 'configId': 'thought_level', 'value': 'low'},
         ])
 
+    async def test_acp_helium_high_enabled_and_sets_high_thought_level(self):
+        import config
+        from antigravity_acp import _Session
+
+        before = dict(config.ANTIGRAVITY_MODELS)
+        self.addCleanup(config.replace_antigravity_models, before)
+        config.replace_antigravity_models({
+            'AGY · Gemini Helium (Low)': {'provider': 'antigravity_cli', 'model': 'gemini-helium-low'},
+            'AGY · Gemini Helium (Medium)': {'provider': 'antigravity_cli', 'model': 'gemini-helium-medium'},
+            'AGY · Gemini Helium (High)': {'provider': 'antigravity_cli', 'model': 'gemini-helium-high'},
+            'AGY · Gemini Helium (XHigh)': {'provider': 'antigravity_cli', 'model': 'gemini-helium-xhigh'},
+        })
+        key = 'ACP · Helium(High)'
+        self.assertEqual(config.MODELS.get(key), {
+            'provider': 'antigravity_acp',
+            'model': 'gemini-helium-high',
+            'vision': True,
+            'audio': True,
+            'video': True,
+        })
+        self.assertNotIn('ACP · Helium(Low)', config.MODELS)
+        self.assertNotIn('ACP · Helium(Medium)', config.MODELS)
+        self.assertNotIn('ACP · Helium(XHigh)', config.MODELS)
+
+        initial_options = [{'id': 'model', 'currentValue': 'gemini-4-neon'},
+                           {'id': 'thought_level', 'currentValue': 'medium'}]
+        after_model = [{'id': 'model', 'currentValue': 'gemini-helium'},
+                       {'id': 'thought_level', 'currentValue': 'medium'}]
+        after_level = [{'id': 'model', 'currentValue': 'gemini-helium'},
+                       {'id': 'thought_level', 'currentValue': 'high'}]
+        process = FakeProcess([
+            {'id': 1, 'result': {'protocolVersion': 1}},
+            {'id': 2, 'result': {'sessionId': 's', 'configOptions': initial_options}},
+            {'id': 3, 'result': {'configOptions': after_model}},
+            {'id': 4, 'result': {'configOptions': after_level}},
+            {'method': 'session/update', 'params': {'sessionId': 's', 'update': {
+                'sessionUpdate': 'available_commands_update', 'availableCommands': []}}},
+        ])
+        session = _Session(process)
+        await session.configure(Path.cwd(), 'gemini-helium-high', False)
+        set_calls = [
+            json.loads(c.args[0])['params']
+            for c in process.stdin.write.call_args_list
+            if json.loads(c.args[0]).get('method') == 'session/set_config_option'
+        ]
+        self.assertEqual(set_calls, [
+            {'sessionId': 's', 'configId': 'model', 'value': 'gemini-helium'},
+            {'sessionId': 's', 'configId': 'thought_level', 'value': 'high'},
+        ])
+
     async def test_response_progress_without_text_is_forwarded(self):
         process = FakeProcess([
             {'event': 'init', 'init': {'agent': agy.AGENT_NAME}},
