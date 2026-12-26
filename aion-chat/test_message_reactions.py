@@ -251,3 +251,58 @@ def test_user_emoji_and_read_stamp_on_ai_message(tmp_path, monkeypatch):
 
     asyncio.run(run())
 
+
+def test_stamp_private_message_read_appends_meta_without_name_error(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+    from routes import chat as chat_route
+
+    test_db = tmp_path / "private_stamp_test.db"
+    monkeypatch.setattr(database, "DB_PATH", test_db)
+    captured_history = []
+
+    async def fake_kitchen_stream(history, *_args, **_kwargs):
+        captured_history.extend(history)
+        yield "知道了。"
+
+    monkeypatch.setattr(chat_route.manager, "set_last_sender", MagicMock())
+    monkeypatch.setattr(chat_route.manager, "set_tts_fallback", MagicMock())
+    monkeypatch.setattr(chat_route.manager, "broadcast", AsyncMock())
+    monkeypatch.setattr(chat_route.cam, "reset_patrol_timer", MagicMock())
+    monkeypatch.setattr(chat_route, "record_aion_private_active", AsyncMock())
+    monkeypatch.setattr(chat_route, "build_health_summary", AsyncMock(return_value=""))
+    monkeypatch.setattr(chat_route, "fetch_merged_timeline", AsyncMock(return_value=[]))
+    monkeypatch.setattr(chat_route, "with_family_dynamics", AsyncMock(return_value=[]))
+    monkeypatch.setattr(chat_route, "render_merged_timeline", lambda _m, _a: [])
+    monkeypatch.setattr(chat_route, "export_conversation", AsyncMock())
+    monkeypatch.setattr(chat_route, "kitchen_stream", fake_kitchen_stream)
+    monkeypatch.setattr(chat_route, "load_worldbook", lambda: {"ai_name": "Aion", "user_name": "Ithil"})
+    monkeypatch.setattr(chat_route, "_insert_private_ability_block", AsyncMock(return_value=0))
+    monkeypatch.setattr(chat_route, "emit_chat_debug", AsyncMock())
+
+    async def run():
+        await database.init_db()
+        async with database.get_db() as db:
+            await db.execute(
+                "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                ("conv_1", "test", "gemini-3-flash", 100.0, 100.0),
+            )
+            await db.execute(
+                "INSERT INTO messages (id, conv_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)",
+                ("msg_ai_1", "conv_1", "assistant", "早点睡。", 101.0),
+            )
+            await db.commit()
+
+        resp = await chat_route.stamp_private_message_read(
+            "msg_ai_1",
+            chat_route.UserReadStampRequest(),
+        )
+        chunks = [chunk async for chunk in resp.body_iterator]
+        assert chunks
+        assert captured_history
+        last = captured_history[-1]
+        assert last["role"] == "user"
+        assert "[已阅通知]" in last["content"]
+        assert "已阅通知" in last["content"]
+
+    asyncio.run(run())
+

@@ -157,7 +157,7 @@ _SYSTEM_MSG_CONTEXT_KEYWORDS = ('查看了监控', '搜索了', '点歌', '点�
 from context_builder import (
     fetch_merged_timeline, render_merged_timeline, with_family_dynamics, build_health_summary,
     build_ability_block, split_ability_block, WISH_CMD_PATTERN, _build_recall_query, strip_tool_commands,
-    BAND_VIBRATE_CMD_PATTERN, collect_user_reference_images,
+    BAND_VIBRATE_CMD_PATTERN, collect_user_reference_images, append_message_meta,
 )
 from music import search_songs, get_audio_url
 from schedule import (

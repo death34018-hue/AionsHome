@@ -202,12 +202,6 @@ async def update_home_layout(body: HomeLayoutUpdate):
     layout = _normalize_home_layout(payload)
     SETTINGS["home_layout"] = layout
     save_settings(SETTINGS)
-    if agy_reuse_disabled:
-        try:
-            import antigravity_acp
-            await antigravity_acp.invalidate_all_sessions()
-        except Exception:
-            pass
     return {"ok": True, "layout": layout}
 
 @router.get("/api/settings")
@@ -526,12 +520,6 @@ class TempUpdate(BaseModel):
 async def update_temperature(body: TempUpdate):
     SETTINGS["temperature"] = body.temperature
     save_settings(SETTINGS)
-    if agy_reuse_disabled:
-        try:
-            import antigravity_acp
-            await antigravity_acp.invalidate_all_sessions()
-        except Exception:
-            pass
     active_image_preset = resolve_openai_image_preset()
     return {
         "ok": True,
@@ -551,12 +539,6 @@ class VideoCallToggle(BaseModel):
 async def update_video_call_setting(body: VideoCallToggle):
     SETTINGS["video_call_enabled"] = body.enabled
     save_settings(SETTINGS)
-    if agy_reuse_disabled:
-        try:
-            import antigravity_acp
-            await antigravity_acp.invalidate_all_sessions()
-        except Exception:
-            pass
     return {"ok": True, "video_call_enabled": body.enabled}
 
 # ── AI 生图开关 ───────────────────────────────────
@@ -571,12 +553,6 @@ class ImageGenToggle(BaseModel):
 async def update_image_gen_setting(body: ImageGenToggle):
     SETTINGS["image_gen_enabled"] = body.enabled
     save_settings(SETTINGS)
-    if agy_reuse_disabled:
-        try:
-            import antigravity_acp
-            await antigravity_acp.invalidate_all_sessions()
-        except Exception:
-            pass
     return {"ok": True, "image_gen_enabled": body.enabled}
 
 # ── CLI 工具调用开关（Gemini CLI / Antigravity CLI） ─────────────────
@@ -592,12 +568,6 @@ class SongGenToggle(BaseModel):
 async def update_song_gen_setting(body: SongGenToggle):
     SETTINGS["song_gen_enabled"] = body.enabled
     save_settings(SETTINGS)
-    if agy_reuse_disabled:
-        try:
-            import antigravity_acp
-            await antigravity_acp.invalidate_all_sessions()
-        except Exception:
-            pass
     return {"ok": True, "song_gen_enabled": body.enabled}
 
 # ── 微信桥接设置 ─────────────────────────────────
@@ -671,12 +641,6 @@ async def update_wechat_bridge_setting(body: WeChatBridgeSettingsUpdate):
     if body.context_stale_seconds is not None:
         SETTINGS["wechat_bridge_context_stale_seconds"] = max(60, int(body.context_stale_seconds))
     save_settings(SETTINGS)
-    if agy_reuse_disabled:
-        try:
-            import antigravity_acp
-            await antigravity_acp.invalidate_all_sessions()
-        except Exception:
-            pass
     return {
         "ok": True,
         "wechat_bridge_enabled": SETTINGS.get("wechat_bridge_enabled", False),
@@ -704,12 +668,6 @@ async def create_wechat_bridge_binding(body: WeChatBridgeBindingCreate):
         settings=SETTINGS,
     )
     save_settings(SETTINGS)
-    if agy_reuse_disabled:
-        try:
-            import antigravity_acp
-            await antigravity_acp.invalidate_all_sessions()
-        except Exception:
-            pass
     return {
         "ok": True,
         "code": pending["code"],
@@ -730,12 +688,6 @@ class GeminiCliToolsToggle(BaseModel):
 async def update_gemini_cli_tools_setting(body: GeminiCliToolsToggle):
     SETTINGS["gemini_cli_tools_enabled"] = body.enabled
     save_settings(SETTINGS)
-    if agy_reuse_disabled:
-        try:
-            import antigravity_acp
-            await antigravity_acp.invalidate_all_sessions()
-        except Exception:
-            pass
     return {"ok": True, "gemini_cli_tools_enabled": body.enabled}
 
 # ── 桌宠开关 ──────────────────────────────────────
@@ -750,12 +702,6 @@ class PetToggle(BaseModel):
 async def update_pet_setting(body: PetToggle):
     SETTINGS["pet_enabled"] = body.enabled
     save_settings(SETTINGS)
-    if agy_reuse_disabled:
-        try:
-            import antigravity_acp
-            await antigravity_acp.invalidate_all_sessions()
-        except Exception:
-            pass
     return {"ok": True, "pet_enabled": body.enabled}
 
 # ── 健康数据分享开关 ──────────────────────────────
@@ -770,12 +716,6 @@ class HealthShareToggle(BaseModel):
 async def update_health_share_setting(body: HealthShareToggle):
     SETTINGS["health_share_enabled"] = body.enabled
     save_settings(SETTINGS)
-    if agy_reuse_disabled:
-        try:
-            import antigravity_acp
-            await antigravity_acp.invalidate_all_sessions()
-        except Exception:
-            pass
     await manager.broadcast({
         "type": "health_share_changed",
         "data": {"health_share_enabled": body.enabled},
@@ -1103,12 +1043,6 @@ async def update_siliconflow_voice_aliases(body: SiliconFlowVoiceAliasesUpdate):
         )
     SETTINGS["siliconflow_voice_aliases"] = updated_aliases
     save_settings(SETTINGS)
-    if agy_reuse_disabled:
-        try:
-            import antigravity_acp
-            await antigravity_acp.invalidate_all_sessions()
-        except Exception:
-            pass
     return {"ok": True, "aliases": updated_aliases}
 
 
