@@ -348,7 +348,7 @@ def _attachment_file_ref(att) -> str:
         return att.strip()
     if isinstance(att, dict):
         att_type = str(att.get("type") or "").strip()
-        if att_type in {"link_preview", "xhs_note_card", "music", "luckin_payment", "wish_fulfillment", "date_summary", "usage"}:
+        if att_type in {"link_preview", "xhs_note_card", "autonomy_activity_card", "taobao_trip", "music", "luckin_payment", "wish_fulfillment", "date_summary", "usage"}:
             return ""
         url = att.get("url")
         return url.strip() if isinstance(url, str) else ""
@@ -793,6 +793,8 @@ async def _stream_gemini(messages, url, headers, meta, temperature, max_tokens, 
                             meta["prompt_tokens"] = u.get("promptTokenCount", 0)
                             meta["completion_tokens"] = u.get("candidatesTokenCount", 0)
                             meta["total_tokens"] = u.get("totalTokenCount", 0)
+                            if u.get("cachedContentTokenCount"):
+                                meta["cached_input_tokens"] = int(u["cachedContentTokenCount"])
                             meta["raw"] = u  # 保留原始 usageMetadata 数据
                         candidate = (chunk.get("candidates") or [{}])[0]
                         normal_stop_seen = normal_stop_seen or candidate.get("finishReason") == "STOP"
@@ -1432,32 +1434,91 @@ async def call_antigravity_cli(messages: list, model: str, meta: dict | None = N
 
 @logged_ai_call("antigravity_acp")
 async def call_antigravity_acp(messages, model, meta=None):
-    from config import is_agy_strip_prompt_enabled
+    from config import is_agy_strip_prompt_enabled, is_agy_reuse_session_enabled
 
     strip_prompt = is_agy_strip_prompt_enabled()
     if strip_prompt:
         system_identity, stripped_messages = antigravity_cli.extract_persona_identity_core(messages)
     else:
         system_identity, stripped_messages = "", list(messages)
-    image_paths = _collect_cli_image_paths(stripped_messages)
-    audio_paths = _collect_cli_media_paths(stripped_messages, "audio/") if antigravity_model_supports_audio(model) else ()
-    video_paths = _collect_cli_media_paths(stripped_messages, "video/") if antigravity_model_supports_video(model) else ()
-    prompt_messages = []
-    for message in stripped_messages:
-        paths = _collect_cli_image_paths([message]) if image_paths else ()
-        if paths:
-            labels = "、".join(f"图片{image_paths.index(path) + 1}" for path in paths)
-            message = {**message, "content": f"{message.get('content') or ''}\n（图片附件：{labels}）"}
-        paths = _collect_cli_media_paths([message], "audio/") if audio_paths else ()
-        if paths:
-            labels = "、".join(f"音频{audio_paths.index(path) + 1}" for path in paths)
-            message = {**message, "content": f"{message.get('content') or ''}\n（语音附件：{labels}）"}
-        paths = _collect_cli_media_paths([message], "video/") if video_paths else ()
-        if paths:
-            labels = "、".join(f"视频{video_paths.index(path) + 1}" for path in paths)
-            message = {**message, "content": f"{message.get('content') or ''}\n（视频附件：{labels}）"}
-        prompt_messages.append(message)
-    prompt = _build_cli_prompt(prompt_messages, include_image_refs=False, include_audio_refs=False)
+
+    supports_audio = antigravity_model_supports_audio(model)
+    supports_video = antigravity_model_supports_video(model)
+
+    def _collect_media(msgs):
+        imgs = _collect_cli_image_paths(msgs)
+        auds = _collect_cli_media_paths(msgs, "audio/") if supports_audio else ()
+        vids = _collect_cli_media_paths(msgs, "video/") if supports_video else ()
+        return imgs, auds, vids
+
+    def _label_media_messages(msgs, imgs, auds, vids):
+        labeled = []
+        for message in msgs:
+            out = message
+            paths = _collect_cli_image_paths([message]) if imgs else ()
+            if paths:
+                labels = "、".join(f"图片{imgs.index(path) + 1}" for path in paths)
+                out = {**out, "content": f"{out.get('content') or ''}\n（图片附件：{labels}）"}
+            paths = _collect_cli_media_paths([message], "audio/") if auds else ()
+            if paths:
+                labels = "、".join(f"音频{auds.index(path) + 1}" for path in paths)
+                out = {**out, "content": f"{out.get('content') or ''}\n（语音附件：{labels}）"}
+            paths = _collect_cli_media_paths([message], "video/") if vids else ()
+            if paths:
+                labels = "、".join(f"视频{vids.index(path) + 1}" for path in paths)
+                out = {**out, "content": f"{out.get('content') or ''}\n（视频附件：{labels}）"}
+            labeled.append(out)
+        return labeled
+
+    def _build_full_prompt(msgs):
+        imgs, auds, vids = _collect_media(msgs)
+        return _build_cli_prompt(
+            _label_media_messages(msgs, imgs, auds, vids),
+            include_image_refs=False, include_audio_refs=False,
+        )
+
+    session_spec = meta.get("_agy_session") if isinstance(meta, dict) else None
+    use_reuse = (
+        isinstance(session_spec, dict)
+        and bool(str(session_spec.get("key") or "").strip())
+        and is_agy_reuse_session_enabled()
+    )
+    if use_reuse:
+        import agy_session_delta
+
+        session_key = str(session_spec["key"]).strip()
+        session_kind = str(session_spec.get("kind") or "chat")
+        pending_ai_msg_id = str(session_spec.get("pending_ai_msg_id") or "")
+        # Pop reset so multi-round callbacks (e.g. kitchen_stream Round 2) don't reset twice.
+        force_reset = bool(session_spec.pop("reset", False))
+
+        def _prepare_turn(existing):
+            if session_kind == "game":
+                return agy_session_delta.prepare_game_turn(
+                    stripped_messages,
+                    existing=existing,
+                    build_full_prompt=_build_full_prompt,
+                    collect_media=_collect_media,
+                    label_messages=_label_media_messages,
+                )
+            return agy_session_delta.prepare_chat_turn(
+                stripped_messages,
+                existing=existing,
+                build_full_prompt=_build_full_prompt,
+                collect_media=_collect_media,
+                label_messages=_label_media_messages,
+                pending_ai_msg_id=pending_ai_msg_id,
+            )
+
+        image_paths, audio_paths, video_paths = _collect_media(stripped_messages)
+        prompt = ""
+    else:
+        image_paths, audio_paths, video_paths = _collect_media(stripped_messages)
+        prompt = _build_cli_prompt(
+            _label_media_messages(stripped_messages, image_paths, audio_paths, video_paths),
+            include_image_refs=False, include_audio_refs=False,
+        )
+
     yield f"{CLI_STATUS_PREFIX}正在回复🚀…"
     try:
         timeout = antigravity_cli._timeout_seconds(_antigravity_print_timeout(meta))
@@ -1466,6 +1527,11 @@ async def call_antigravity_acp(messages, model, meta=None):
             stream_kwargs["video_paths"] = video_paths
         if system_identity:
             stream_kwargs["system_identity"] = system_identity
+        if use_reuse:
+            stream_kwargs["session_key"] = session_key
+            stream_kwargs["session_kind"] = session_kind
+            stream_kwargs["force_reset"] = force_reset
+            stream_kwargs["prepare_turn"] = _prepare_turn
         async with aclosing(antigravity_acp.stream(
             prompt, model, image_paths, audio_paths, **stream_kwargs,
         )) as events:
@@ -1668,8 +1734,8 @@ def _split_codex_chat_messages(messages: list) -> tuple[str, list]:
         idx += 1
 
     remaining = messages[idx:]
-    if idx < len(messages):
-        candidate = messages[idx]
+    if remaining:
+        candidate = remaining[0]
         if (
             candidate.get("role") == "user"
             and not candidate.get("attachments")
@@ -1682,18 +1748,32 @@ def _split_codex_chat_messages(messages: list) -> tuple[str, list]:
                 if static_ability:
                     system_parts.append(static_ability)
                 if dynamic_tail:
-                    remaining = [{**candidate, "content": dynamic_tail}, *messages[idx + 1:]]
+                    remaining = [{**candidate, "content": dynamic_tail}, *remaining[1:]]
                 else:
-                    next_idx = idx + 1
-                    if next_idx < len(messages):
-                        ack = messages[next_idx]
+                    next_idx = 1
+                    if next_idx < len(remaining):
+                        ack = remaining[next_idx]
                         ack_text = _strip_replacement_chars((ack.get("content", "") or "")).strip()
                         if (
                             ack.get("role") in ("assistant", "model")
                             and ack_text.startswith(_CODEX_ABILITY_ACK_PREFIXES)
                         ):
                             next_idx += 1
-                    remaining = messages[next_idx:]
+                    remaining = remaining[next_idx:]
+
+    if remaining:
+        candidate = remaining[0]
+        if candidate.get("role") == "user" and not candidate.get("attachments"):
+            raw_text = _strip_replacement_chars((candidate.get("content", "") or "")).strip()
+            if raw_text.startswith(("[群聊说明]", "[私聊说明]")):
+                next_idx = 1
+                if next_idx < len(remaining):
+                    ack = remaining[next_idx]
+                    ack_text = _strip_replacement_chars((ack.get("content", "") or "")).strip()
+                    if ack.get("role") in ("assistant", "model") and ack_text.startswith("明白了"):
+                        next_idx += 1
+                system_parts.append(raw_text)
+                remaining = remaining[next_idx:]
 
     developer_parts = list(system_parts)
     if _CODEX_CHAT_DEVELOPER_INSTRUCTIONS:
@@ -1840,6 +1920,7 @@ def _build_codex_chat_command(
         "features.skill_search=false",
         "features.skill_mcp_dependency_install=false",
         "features.view_image=true",
+        "features.tool_suggest=false",
         'web_search="disabled"',
         "tools.experimental_request_user_input.enabled=false",
         "tools.update_plan.enabled=false",

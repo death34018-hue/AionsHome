@@ -55,7 +55,7 @@ function renderProfileStatus(data) {
   profileEl('initializationStatus').textContent = init.status === 'running'
     ? `正在整理最近一周：${init.cursor || 0}/${init.total || 0} 条原文 · ${init.model || ''}`
     : init.status === 'error' ? `本周整理进度已保存：${init.error || '稍后可继续'}`
-    : init.status === 'done' ? `最近一周已整理 · ${init.total || 0} 条原文 · ${init.calls || 0} 次调用，后续随聊天与记忆总结更新`
+    : init.status === 'done' ? `最近一周已整理 · ${init.total || 0} 条原文 · ${init.calls || 0} 次调用，后续随聊天持续更新`
     : init.status === 'pending' ? `整理已暂停：${init.cursor || 0}/${init.total || 0} 条，可继续` : '';
   profileEl('initializeProfile').hidden = init.status === 'done' || init.status === 'running';
   profileEl('initializeProfile').textContent = init.cursor ? '继续整理本周 · 5.6 Sol' : '整理最近一周 · 5.6 Sol';

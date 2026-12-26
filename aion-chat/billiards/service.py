@@ -264,6 +264,15 @@ class BilliardsService:
                 'shots': game['state']['shotCount'], 'finished_at': time.time(),
                 'match_complete': game.get('match_status') == 'completed',
                 'published': False, 'chat_published': False})
+            if 'aion' in game.get('players', ()):
+                import antigravity_acp
+                antigravity_acp.bump_session_epoch(f"game:billiards:{game['id']}")
+                try:
+                    asyncio.get_running_loop().create_task(
+                        antigravity_acp.invalidate_session(f"game:billiards:{game['id']}")
+                    )
+                except RuntimeError:
+                    pass
         self.save(game)
 
     async def next_rack(self, sid, client, *, difficulty=None, accuracy=None, mode=None, breaker=0, restart=False):

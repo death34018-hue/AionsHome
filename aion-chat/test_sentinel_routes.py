@@ -1,9 +1,12 @@
 import asyncio
+import json
 import sys
 import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
+
+import httpx
 
 
 ROOT = Path(__file__).resolve().parent
@@ -138,6 +141,112 @@ class SentinelLunaDispatchTests(unittest.TestCase):
         self.assertFalse(parsed["features"]["multi_agent"])
         self.assertFalse(parsed["include_apps_instructions"])
         self.assertNotIn("model_instructions_file", parsed)
+
+
+class SentinelOpenAICompatTests(unittest.TestCase):
+    def test_chat_completions_url_normalizes_common_base_urls(self):
+        cases = [
+            ("https://api.minimax.cn", "https://api.minimax.cn/v1/chat/completions"),
+            ("https://api.minimax.cn/", "https://api.minimax.cn/v1/chat/completions"),
+            ("https://api.minimax.cn/v1", "https://api.minimax.cn/v1/chat/completions"),
+            ("https://api.minimax.cn/v1/", "https://api.minimax.cn/v1/chat/completions"),
+            (
+                "https://api.minimax.cn/v1/chat/completions",
+                "https://api.minimax.cn/v1/chat/completions",
+            ),
+            (
+                "https://api.z.ai/api/paas/v4/chat/completions",
+                "https://api.z.ai/api/paas/v4/chat/completions",
+            ),
+        ]
+        for base_url, expected in cases:
+            with self.subTest(base_url=base_url):
+                self.assertEqual(memory._sentinel_chat_completions_url(base_url), expected)
+
+    def test_minimax_text_dedups_v1_and_uses_low_reasoning_effort(self):
+        captured = {}
+
+        async def respond(request):
+            captured["url"] = str(request.url)
+            captured["body"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": true}'}}]})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(respond), trust_env=False)
+        with patch("memory.httpx.AsyncClient", return_value=client):
+            result = asyncio.run(
+                memory._call_sentinel_text(
+                    {
+                        "use_openai": True,
+                        "base_url": "https://api.minimax.cn/v1",
+                        "api_key": "test-key",
+                        "model": "MiniMax-M4",
+                    },
+                    "ping",
+                )
+            )
+
+        self.assertEqual(result, '{"ok": true}')
+        self.assertEqual(captured["url"], "https://api.minimax.cn/v1/chat/completions")
+        self.assertEqual(captured["body"]["reasoning_effort"], "low")
+        self.assertNotIn("enable_thinking", captured["body"])
+
+    def test_minimax_vision_appends_v1_and_uses_low_reasoning_effort(self):
+        captured = {}
+
+        async def respond(request):
+            captured["url"] = str(request.url)
+            captured["body"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(200, json={"choices": [{"message": {"content": "描述结果"}}]})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(respond), trust_env=False)
+        with patch("memory.httpx.AsyncClient", return_value=client):
+            result = asyncio.run(
+                memory._call_sentinel_vision(
+                    {
+                        "use_openai": True,
+                        "base_url": "https://api.minimax.cn",
+                        "api_key": "test-key",
+                        "model": "MiniMax-M4",
+                    },
+                    "看图",
+                    "ZmFrZS1wbmc=",
+                    "image/png",
+                )
+            )
+
+        self.assertEqual(result, "描述结果")
+        self.assertEqual(captured["url"], "https://api.minimax.cn/v1/chat/completions")
+        self.assertEqual(captured["body"]["reasoning_effort"], "low")
+        self.assertNotIn("enable_thinking", captured["body"])
+        content_parts = captured["body"]["messages"][0]["content"]
+        self.assertEqual(content_parts[1]["image_url"]["url"], "data:image/png;base64,ZmFrZS1wbmc=")
+
+    def test_non_minimax_text_keeps_enable_thinking_false(self):
+        captured = {}
+
+        async def respond(request):
+            captured["url"] = str(request.url)
+            captured["body"] = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(respond), trust_env=False)
+        with patch("memory.httpx.AsyncClient", return_value=client):
+            result = asyncio.run(
+                memory._call_sentinel_text(
+                    {
+                        "use_openai": True,
+                        "base_url": "https://api.siliconflow.cn",
+                        "api_key": "test-key",
+                        "model": "Qwen/Qwen3.6-35B-A3B",
+                    },
+                    "ping",
+                )
+            )
+
+        self.assertEqual(result, "ok")
+        self.assertEqual(captured["url"], "https://api.siliconflow.cn/v1/chat/completions")
+        self.assertIs(captured["body"]["enable_thinking"], False)
+        self.assertNotIn("reasoning_effort", captured["body"])
 
 
 if __name__ == "__main__":

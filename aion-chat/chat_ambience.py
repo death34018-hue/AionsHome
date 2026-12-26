@@ -22,6 +22,7 @@ EFFECT_ALIASES = {
 }
 # 播三十秒左右就结束的瞬间特效，不改变当前氛围
 BURSTS = {'撒花': 'confetti', '烟花': 'fireworks', '流星': 'meteor'}
+_BURST_LABELS = {value: label for label, value in BURSTS.items()}
 TEXT_BURSTS = {'confetti', 'fireworks'}
 BURST_TEXT_MAX_LEN = 10
 _STRIP_QUOTES = ' \t\r\n"\'“”‘’「」『』《》'
@@ -164,7 +165,61 @@ def ability_text(user_name: str) -> str:
     return rules_text(user_name) + '\n' + state_text()
 
 
-async def process_ambience_commands(text: str, *, sender: str) -> str:
+def _resolve_actor_name(sender: str) -> str:
+    try:
+        from chatroom import get_chatroom_names
+        _user_name, ai_name, connor_name = get_chatroom_names()
+        if sender == 'aion':
+            return ai_name or 'Aion'
+        if sender == 'connor':
+            return connor_name or 'Connor'
+    except Exception:
+        pass
+    return 'Aion' if sender == 'aion' else ('Connor' if sender == 'connor' else sender or 'AI')
+
+
+def format_ambience_notice(
+    sender: str,
+    patch: dict,
+    *,
+    burst: str = '',
+    burst_text: str = '',
+    actor_name: str = '',
+) -> str:
+    name = (actor_name or _resolve_actor_name(sender)).strip()
+    clauses = []
+    if 'theme' in patch:
+        if patch['theme'] == 'dark':
+            clauses.append('切换了夜间模式')
+        elif patch['theme'] == 'light':
+            clauses.append('切换了日间模式')
+    if 'effect' in patch:
+        effect = patch['effect']
+        if effect == 'none':
+            clauses.append('关闭了氛围动效')
+        elif effect in EFFECTS:
+            clauses.append(f'打开{EFFECTS[effect]}氛围')
+    if 'tint' in patch:
+        tint = patch['tint']
+        if tint == '':
+            clauses.append('取消了叠色')
+        elif tint == TINT_RAINBOW:
+            clauses.append('开启流光叠色')
+        else:
+            clauses.append(f'叠加了 {tint} 色调')
+    if burst and burst in _BURST_LABELS:
+        label = _BURST_LABELS[burst]
+        cleaned_text = _clean_burst_text(burst_text) if burst in TEXT_BURSTS else ''
+        if cleaned_text:
+            clauses.append(f'放了{label}特效「{cleaned_text}」')
+        else:
+            clauses.append(f'放了{label}特效')
+    if not clauses:
+        return ''
+    return f"{name}{'，'.join(clauses)}"
+
+
+async def process_ambience_commands(text: str, *, sender: str, save_system_message=None) -> str:
     from capabilities import is_capability_enabled
 
     matches = AMBIENCE_COMMAND_PATTERN.findall(text or '')
@@ -181,6 +236,13 @@ async def process_ambience_commands(text: str, *, sender: str) -> str:
     burst_text = patch.pop('burst_text', '')
     if patch or burst:
         await set_state(patch, burst=burst, burst_text=burst_text)
+        if save_system_message is not None:
+            notice = format_ambience_notice(sender, patch, burst=burst, burst_text=burst_text)
+            if notice:
+                try:
+                    await save_system_message(notice)
+                except Exception as exc:
+                    print(f'[chat_ambience] save_system_message failed: {exc}')
     return cleaned
 
 

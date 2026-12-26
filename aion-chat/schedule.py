@@ -7,10 +7,21 @@
 
 import asyncio, json, time, threading, logging, re
 from datetime import datetime
+from pathlib import Path
 
 import aiosqlite
 
-from config import DB_PATH, DEFAULT_MODEL, MODELS, load_worldbook, SETTINGS, resolve_model_transport_mode
+from config import (
+    ALARM_TTS_DIR,
+    DB_PATH,
+    DEFAULT_ALARM_AUDIO_URL,
+    DEFAULT_ALARM_VOICE_TEXT,
+    DEFAULT_MODEL,
+    MODELS,
+    load_worldbook,
+    SETTINGS,
+    resolve_model_transport_mode,
+)
 from database import get_db
 from active_window_state import last_user_private_conversation
 from ws import manager
@@ -37,7 +48,7 @@ from stream_safety import (
     StreamSafetyResult,
     consume_safe_stream,
 )
-from tts import TTSStreamer
+from tts import TTSStreamer, synthesize_text_to_mp3
 from web_search import WebCommandStreamFilter
 from capabilities import build_band_note_ability_text, build_music_ability_text
 from proactive_companionship import (
@@ -228,6 +239,112 @@ def _tts_voice_for_target(is_chatroom: bool, sender: str) -> str:
         return ""
     return (manager.get_tts_voice() or "").strip()
 
+
+def resolve_alarm_tts_voice(speaker: str) -> str:
+    normalized = "connor" if (speaker or "").strip().lower() == "connor" else "aion"
+    cfg = {}
+    try:
+        from chatroom import load_chatroom_config
+        cfg = load_chatroom_config() or {}
+    except Exception:
+        cfg = {}
+    if normalized == "connor":
+        voice = (cfg.get("tts_connor_voice") or "").strip()
+        if voice:
+            return voice
+        minimax_id = (SETTINGS.get("minimax_connor_voice_id") or "").strip()
+        return f"minimax:{minimax_id}" if minimax_id else ""
+    voice = (cfg.get("tts_aion_voice") or "").strip()
+    if voice:
+        return voice
+    active_voice = (manager.get_tts_voice() or "").strip()
+    if active_voice:
+        return active_voice
+    minimax_id = (SETTINGS.get("minimax_aion_voice_id") or "").strip()
+    return f"minimax:{minimax_id}" if minimax_id else ""
+
+
+def _resolve_alarm_payload(item: dict) -> dict:
+    raw_voice_text = (item.get("voice_text") or "").strip()
+    raw_audio_url = (item.get("voice_audio_url") or "").strip()
+    audio_url = raw_audio_url or DEFAULT_ALARM_AUDIO_URL
+    if audio_url.startswith("/alarm-tts/"):
+        filename = Path(audio_url).name
+        if not filename or not (ALARM_TTS_DIR / filename).is_file():
+            audio_url = DEFAULT_ALARM_AUDIO_URL
+    use_default = audio_url == DEFAULT_ALARM_AUDIO_URL and not raw_voice_text
+    raw_speaker = (item.get("voice_speaker") or "").strip().lower()
+    origin = (item.get("origin") or "aion").strip().lower()
+    if use_default:
+        voice_speaker = "aion"
+    elif raw_speaker in ("aion", "connor"):
+        voice_speaker = raw_speaker
+    elif origin == "connor":
+        voice_speaker = "connor"
+    else:
+        voice_speaker = "aion"
+    return {
+        "voice_speaker": voice_speaker,
+        "speaker_name": get_schedule_origin_name(voice_speaker),
+        "voice_text": raw_voice_text or DEFAULT_ALARM_VOICE_TEXT,
+        "audio_url": audio_url,
+    }
+
+
+async def synthesize_alarm_voice(schedule_id: str, speaker: str, voice_text: str) -> str:
+    text = (voice_text or "").strip()
+    if not schedule_id or not text:
+        return DEFAULT_ALARM_AUDIO_URL
+    voice = resolve_alarm_tts_voice(speaker)
+    if not voice:
+        log.warning("alarm TTS skipped: no configured voice for speaker=%s", speaker)
+        return DEFAULT_ALARM_AUDIO_URL
+    safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", schedule_id)
+    output_path = ALARM_TTS_DIR / f"{safe_id}.mp3"
+    try:
+        await synthesize_text_to_mp3(
+            text,
+            voice,
+            output_path,
+            min_chars=120,
+            max_chars=240,
+            concurrency=1,
+            segment_prefix=f"alarm_{safe_id}",
+        )
+        audio_url = f"/alarm-tts/{safe_id}.mp3"
+        async with get_db() as db:
+            await db.execute(
+                "UPDATE schedules SET voice_audio_url=? WHERE id=?",
+                (audio_url, schedule_id),
+            )
+            await db.commit()
+        await manager.broadcast({"type": "schedule_changed"})
+        return audio_url
+    except Exception as error:
+        log.warning("alarm TTS synthesis failed for %s: %s", schedule_id, error)
+        return DEFAULT_ALARM_AUDIO_URL
+
+
+def _log_alarm_tts_task(task: asyncio.Task) -> None:
+    try:
+        task.result()
+    except asyncio.CancelledError:
+        pass
+    except Exception as error:
+        log.warning("alarm TTS background task failed: %s", error)
+
+
+def spawn_alarm_voice_synthesis(schedule_id: str, speaker: str, voice_text: str):
+    if not schedule_id or not (voice_text or "").strip():
+        return None
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    task = loop.create_task(synthesize_alarm_voice(schedule_id, speaker, voice_text))
+    task.add_done_callback(_log_alarm_tts_task)
+    return task
+
 # ── 文本指令正则 ──────────────────────────────────
 _SCHEDULE_OPEN = r"[\[［]\s*"
 _SCHEDULE_CLOSE = r"\s*[\]］]"
@@ -356,8 +473,8 @@ class ScheduleManager:
                     "schedule tick error (%s)",
                     type(error).__name__,
                 )
-            # 每 30 秒检查一次
-            for _ in range(60):          # 30s = 60 × 0.5s
+            # 每 5 秒检查一次
+            for _ in range(10):          # 5s = 10 × 0.5s
                 if not self._running:
                     return
                 time.sleep(0.5)
@@ -429,13 +546,17 @@ class ScheduleManager:
         role_name = get_schedule_origin_name(role_id)
         minutes = int(checkpoint_minutes)
         capture_requested_at = time.time()
+        from camera import cam as _cam
+        checkpoint_data = {
+            "capture_only": True,
+            "reason": "app_supervision_checkpoint",
+            "event_id": event_id,
+        }
+        if _cam.is_alert_sound_muted():
+            checkpoint_data["mute_alert_sound"] = True
         await manager.broadcast({
             "type": "cam_check",
-            "data": {
-                "capture_only": True,
-                "reason": "app_supervision_checkpoint",
-                "event_id": event_id,
-            },
+            "data": checkpoint_data,
         })
         from phone_screen import wait_for_phone_screen_result_after, freeze_phone_screen
         status, phone_path = await wait_for_phone_screen_result_after(capture_requested_at)
@@ -474,6 +595,7 @@ class ScheduleManager:
         reasoning_content: str = "",
         system_atts: list | None = None,
         model_key: str = "",
+        expressive_autoplay: bool = True,
     ):
         """将系统消息和 AI 回复保存到 Aion 私聊"""
         system_atts = list(system_atts or [])
@@ -531,7 +653,7 @@ class ScheduleManager:
         ai_msg = {"id": ai_msg_id, "conv_id": conv_id, "role": "assistant",
                   "content": ai_text, "created_at": now2, "attachments": music_atts,
                   "reasoning_content": reasoning_content, "model_key": model_key or ""}
-        await manager.broadcast({"type": "msg_created", "data": ai_msg}, expressive_autoplay=True)
+        await manager.broadcast({"type": "msg_created", "data": ai_msg}, expressive_autoplay=expressive_autoplay)
 
         from routes.files import export_conversation
         await export_conversation(conv_id)
@@ -548,6 +670,7 @@ class ScheduleManager:
         reasoning_content: str = "",
         system_atts: list | None = None,
         model_key: str = "",
+        expressive_autoplay: bool = True,
     ):
         """将系统消息和 AI 回复保存到聊天室（群聊/Connor 私聊）"""
         system_atts = list(system_atts or [])
@@ -606,7 +729,7 @@ class ScheduleManager:
         ai_msg = {"id": ai_msg_id, "room_id": room_id, "sender": sender,
                   "content": ai_text, "created_at": now2, "attachments": music_atts,
                   "reasoning_content": reasoning_content, "model_key": model_key or ""}
-        await manager.broadcast({"type": "chatroom_msg_created", "data": ai_msg}, expressive_autoplay=True)
+        await manager.broadcast({"type": "chatroom_msg_created", "data": ai_msg}, expressive_autoplay=expressive_autoplay)
 
     # ── 触发闹铃 ─────────────────────────────────
     async def _fire_alarm(self, item: dict):
@@ -634,18 +757,35 @@ class ScheduleManager:
             if not changed:
                 return
 
-        # 广播给前端弹窗
-        if not is_app_checkpoint and not is_proactive:
+        is_normal_alarm = not is_app_checkpoint and not is_proactive
+        # 广播给前端弹窗，同时保留唤醒定闹铃的人发一条聊天消息（普通闹铃期间不再叠加流式 TTS 避免重音）
+        if is_normal_alarm:
+            if _is_schedule_time_stale(trigger_at, grace_seconds=180):
+                log.info("skipping stale alarm broadcast %s @%s", sid, trigger_at)
+                await manager.broadcast({"type": "schedule_changed"})
+                return
+            voice_payload = _resolve_alarm_payload(item)
             await manager.broadcast({
                 "type": "schedule_alarm",
-                "data": {"id": sid, "content": content, "trigger_at": trigger_at, "origin": origin, "origin_name": origin_name},
+                "data": {
+                    "id": sid,
+                    "content": content,
+                    "trigger_at": trigger_at,
+                    "origin": origin,
+                    "origin_name": origin_name,
+                    **voice_payload,
+                },
             })
             await manager.broadcast({"type": "schedule_changed"})
 
         # ── 确定响应目标 ──
-        target = self._resolve_target(item)
+        effective_origin = origin
+        if origin == "user" and (item.get("voice_speaker") or "").strip().lower() == "connor":
+            effective_origin = "connor"
+        target_item = {**item, "origin": effective_origin} if effective_origin != origin else item
+        target = self._resolve_target(target_item)
         is_chatroom = target["type"] == "chatroom"
-        sender = "connor" if origin == "connor" else "aion"
+        sender = "connor" if effective_origin == "connor" else "aion"
 
         # ── 组装 Prompt 调用 Core（与 camera._call_core 一致） ──
         wb = load_worldbook()
@@ -668,7 +808,7 @@ class ScheduleManager:
             model_key = conv["model"] or DEFAULT_MODEL
 
         # 聊天室来源的闹铃，优先用聊天室配置的 Aion 模型
-        if is_chatroom and origin != "connor":
+        if is_chatroom and effective_origin != "connor":
             from chatroom import load_chatroom_config as _lcc
             _cr_model = _lcc().get("aion_model", "").strip()
             if _cr_model:
@@ -676,7 +816,7 @@ class ScheduleManager:
 
         # 根据来源构建不同的上下文
         debug_recalled = []
-        if origin == "connor" and is_chatroom:
+        if effective_origin == "connor" and is_chatroom:
             # Connor 来源 → 用 Connor 的上下文
             from chatroom import build_connor_group_context, build_connor_1v1_context
             room_id = target["room_id"]
@@ -755,7 +895,7 @@ class ScheduleManager:
                 abilities.append(music_ability)
             if is_proactive and is_capability_enabled('web_cards'):
                 abilities.append(WEB_CARD_PROMPT)
-            abilities.append("[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。")
+            abilities.append("[ALARM:YYYY-MM-DDTHH:MM|内容|提醒台词] — 设置闹铃，到时间系统会弹窗循环播放提醒语音并唤醒你提醒用户。提醒台词可选，写一句闹铃响时播放的简短语音（留空则用默认语音）。日期时间用ISO格式。")
             abilities.append(f"[Monitor:YYYY-MM-DDTHH:MM|内容] — 设置定时监督。到时间后系统自动截取摄像头画面发送给你，你可以查看{user_name}的状态。")
             abilities.append("[SCHEDULE_DEL:日程id] — 删除指定日程/闹铃/定时监控。")
             passive_band_ability = build_band_note_ability_text(user_name, passive=True)
@@ -830,7 +970,7 @@ class ScheduleManager:
 
         need_vision = bool(checkpoint_phone_attachment)
         # Connor 来源时根据配置的模型调用
-        if origin == "connor":
+        if effective_origin == "connor":
             from chatroom import pick_random_model_from_pool
 
             _resolve_connor_model, _stream_connor_model, _lcc_cr = _load_connor_stream_runtime()
@@ -840,7 +980,7 @@ class ScheduleManager:
             debug_model_key = _connor_model
 
             alarm_tts = None
-            tts_voice = _tts_voice_for_target(is_chatroom, "connor")
+            tts_voice = "" if is_normal_alarm else _tts_voice_for_target(is_chatroom, "connor")
             if tts_voice:
                 alarm_tts = TTSStreamer(
                     ai_msg_id,
@@ -859,9 +999,14 @@ class ScheduleManager:
 
             model_key, _ = resolve_aion_model_with_pool(model_key, allow_random=True, require_vision=need_vision)
             debug_model_key = model_key
+            usage_meta["_agy_session"] = {
+                "key": f"chatroom:{target['room_id']}" if is_chatroom else f"private:{conv_id}",
+                "kind": "chat",
+                "pending_ai_msg_id": ai_msg_id,
+            }
             # Aion 来源用常规 stream_ai
             alarm_tts = None
-            tts_voice = _tts_voice_for_target(is_chatroom, "aion")
+            tts_voice = "" if is_normal_alarm else _tts_voice_for_target(is_chatroom, "aion")
             if tts_voice:
                 alarm_tts = TTSStreamer(
                     ai_msg_id,
@@ -942,9 +1087,15 @@ class ScheduleManager:
             if is_app_checkpoint else f"⏰ 日程闹铃触发：{content}"
         )
         if is_chatroom:
-            await self._save_to_chatroom(target["room_id"], sender, sys_content, full_text, ai_msg_id, att_json, music_atts, reasoning_content, model_key=debug_model_key)
+            await self._save_to_chatroom(
+                target["room_id"], sender, sys_content, full_text, ai_msg_id, att_json, music_atts,
+                reasoning_content, model_key=debug_model_key, expressive_autoplay=not is_normal_alarm,
+            )
         else:
-            await self._save_to_private(conv_id, sys_content, full_text, ai_msg_id, att_json, music_atts, reasoning_content, model_key=debug_model_key)
+            await self._save_to_private(
+                conv_id, sys_content, full_text, ai_msg_id, att_json, music_atts,
+                reasoning_content, model_key=debug_model_key, expressive_autoplay=not is_normal_alarm,
+            )
         await _broadcast_trigger_debug(
             msg_id=ai_msg_id,
             model_key=debug_model_key,
@@ -1142,7 +1293,7 @@ class ScheduleManager:
                 abilities.append(music_ability)
             if is_proactive and is_capability_enabled('web_cards'):
                 abilities.append(WEB_CARD_PROMPT)
-            abilities.append("[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。")
+            abilities.append("[ALARM:YYYY-MM-DDTHH:MM|内容|提醒台词] — 设置闹铃，到时间系统会弹窗循环播放提醒语音并唤醒你提醒用户。提醒台词可选，写一句闹铃响时播放的简短语音（留空则用默认语音）。日期时间用ISO格式。")
             abilities.append(f"[Monitor:YYYY-MM-DDTHH:MM|内容] — 设置定时监督。到时间后系统自动截取摄像头画面发送给你，你可以查看{user_name}的状态。")
             abilities.append("[SCHEDULE_DEL:日程id] — 删除指定日程/闹铃/定时监控。")
             passive_band_ability = build_band_note_ability_text(user_name, passive=True)
@@ -1218,6 +1369,11 @@ class ScheduleManager:
 
             model_key, _ = resolve_aion_model_with_pool(model_key, allow_random=True, require_vision=need_vision)
             debug_model_key = model_key
+            usage_meta["_agy_session"] = {
+                "key": f"chatroom:{target['room_id']}" if is_chatroom else f"private:{conv_id}",
+                "kind": "chat",
+                "pending_ai_msg_id": ai_msg_id,
+            }
             monitor_tts = None
             tts_voice = _tts_voice_for_target(is_chatroom, "aion")
             if tts_voice:
@@ -1393,15 +1549,29 @@ async def process_schedule_commands(full_text: str, conv_id: str = None, origin:
             log.error("SCHEDULE_DEL processing error: %s", e)
     text = SCHEDULE_DEL_CMD.sub("", text)
 
-    # [ALARM:datetime|content]
+    # [ALARM:datetime|content|optional_voice_text]
     for match in ALARM_CMD.finditer(full_text):
         try:
             raw_dt, content = match.group(1), match.group(2)
-            content, options = _split_schedule_content(content)
+            content, options = _split_schedule_content(content, allow_voice_text=True)
+            voice_text = (options.pop("voice_text", "") or "").strip()
+            voice_speaker = "connor" if origin == "connor" else "aion"
             dt = _parse_dt(raw_dt)
-            log.info("ALARM detected: raw_dt=%s parsed=%s content=%s", raw_dt, dt, content)
+            log.info("ALARM detected: raw_dt=%s parsed=%s content=%s voice_text=%s", raw_dt, dt, content, bool(voice_text))
             if dt and content.strip() and not _is_schedule_time_stale(dt):
-                result = await _add_schedule("alarm", dt, content.strip(), origin, origin_room_id, **options)
+                result = await _add_schedule(
+                    "alarm",
+                    dt,
+                    content.strip(),
+                    origin,
+                    origin_room_id,
+                    voice_speaker=voice_speaker,
+                    voice_text=voice_text,
+                    voice_audio_url=DEFAULT_ALARM_AUDIO_URL,
+                    **options,
+                )
+                if voice_text and result and result.get("id"):
+                    spawn_alarm_voice_synthesis(result["id"], voice_speaker, voice_text)
                 await created_notice(result, "闹铃", dt, content)
             elif dt and content.strip():
                 log.warning("ALARM skipped because trigger time is stale: raw_dt=%s parsed=%s content=%s", raw_dt, dt, content)
@@ -1578,7 +1748,6 @@ async def _process_background_reply_commands(
         cleaned, source_type=target_type, source_id=source_id or "",
         sender=sender, source_msg_id=ai_msg_id,
     )
-    cleaned = await process_ambience_commands(cleaned, sender=sender)
     if target_type == "chatroom":
         save_desktop_system_message = lambda text: _chatroom_sys_msg(
             source_id or "", text, after_msg_id=ai_msg_id
@@ -1587,6 +1756,9 @@ async def _process_background_reply_commands(
         save_desktop_system_message = lambda text: _desktop_presence_sys_msg(
             conv_id or "", text, after_msg_id=ai_msg_id
         )
+    cleaned = await process_ambience_commands(
+        cleaned, sender=sender, save_system_message=save_desktop_system_message
+    )
     cleaned = await process_desktop_commands(
         cleaned, sender=sender, save_system_message=save_desktop_system_message
     )
@@ -1661,15 +1833,25 @@ async def _get_schedule_info(sid: str) -> dict | None:
         return dict(row) if row else None
 
 
-def _split_schedule_content(payload):
+def _split_schedule_content(payload, *, allow_voice_text: bool = False):
     parts = re.split(r"[|｜]", payload)
     options = {}
     while len(parts) > 1:
         key, separator, value = parts[-1].strip().partition("=")
-        if not separator or key not in {"id", "event_key", "event_at"}:
+        if not separator or key not in {"id", "event_key", "event_at", "voice"}:
             break
-        options["item_id" if key == "id" else key] = value.strip()
+        if key == "id":
+            options["item_id"] = value.strip()
+        elif key == "voice":
+            options["voice_text"] = value.strip()
+        else:
+            options[key] = value.strip()
         parts.pop()
+    if allow_voice_text and len(parts) >= 2:
+        content = parts[0].strip()
+        if "voice_text" not in options:
+            options["voice_text"] = "|".join(parts[1:]).strip()
+        return content, options
     return "|".join(parts).strip(), options
 
 

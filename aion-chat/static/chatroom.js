@@ -81,6 +81,10 @@ function crMakeAmbientClientId() {
 }
 const crAmbientClientId = crMakeAmbientClientId();
 let crAmbientVoiceEnabled = false;
+let crAmbientMode = 'daily';
+let crAmbientAionWakeWord = '';
+let crAmbientConnorWakeWord = '';
+let crAmbientFollowupSec = 0;
 let crAmbientLocalArmed = localStorage.getItem(CR_AMBIENT_LOCAL_ARMED_KEY) === '1';
 let crAmbientOwned = false;
 let crAmbientOwner = null;
@@ -94,8 +98,15 @@ let crAmbientCooldownSec = 180;
 let crAmbientStream = null;
 let crAmbientAudioCtx = null;
 let crAmbientAnalyser = null;
+let crAmbientPcmNode = null;
+let crAmbientPcmSource = null;
+let crAmbientPcmPreRoll = [];
+let crAmbientPcmSegment = [];
+let crAmbientPcmRecording = false;
+let crAmbientPcmSampleRate = 16000;
 let crAmbientUseNative = false;
 let crAmbientNativeChunks = [];
+let crAmbientNativePreRoll = [];
 let crAmbientNativeRecording = false;
 let crAmbientNativeSegmentChunks = [];
 let crAmbientVadTimer = null;
@@ -109,7 +120,16 @@ let crAmbientNoiseFloor = 0.008;
 let crAmbientTranscriptBuffer = [];
 let crAmbientBufferExpanded = false;
 let crAmbientLastCheckAt = 0;
+let crAmbientLastSpeechEndAt = 0;
 let crAmbientWakePendingUntil = 0;
+let crAmbientWakeTarget = 'auto';
+let crAmbientWakeTriggerKind = 'wake_word';
+let crAmbientWakeFragments = [];
+let crAmbientWakeStartedAt = 0;
+let crAmbientWakeCollectTimer = null;
+let crAmbientFollowupUntil = 0;
+let crAmbientFollowupTarget = 'auto';
+let crAmbientPendingFollowup = null;
 let crAmbientEvaluating = false;
 let crAmbientPendingWake = null;
 let crAmbientDiscardSegment = false;
@@ -1367,8 +1387,11 @@ function crAmbientSetLocalArmed(armed) {
 }
 
 function crAmbientUpdateToggleView() {
+  const on = !!(crAmbientVoiceEnabled && crAmbientLocalArmed);
   const enabledEl = document.getElementById('setAmbientVoiceEnabled');
-  if (enabledEl) enabledEl.checked = !!(crAmbientVoiceEnabled && crAmbientLocalArmed);
+  if (enabledEl) enabledEl.checked = on;
+  const modeRow = document.getElementById('crAmbientModeRow');
+  if (modeRow) modeRow.style.display = on ? '' : 'none';
 }
 
 function crAmbientNativeBridge() {
@@ -1418,17 +1441,31 @@ function crAmbientStartTimelineTimer() {
   crAmbientGetTimeline();
   crAmbientTimelineTimer = setInterval(() => {
     crAmbientUpdateBufferView();
+    if (crAmbientFollowupUntil && crAmbientFollowupUntil <= Date.now()) {
+      crAmbientFollowupUntil = 0;
+      if (crAmbientCanRun() && !crAmbientWakeFragments.length && !crAmbientWakePendingUntil) {
+        crAmbientSetStatus('侦听中', 'on');
+      }
+    }
     if (crAmbientCanRun() && crAmbientIsCapturing()) crAmbientMaybeEvaluate();
   }, 1000);
 }
 
 async function crAmbientMaybeEvaluate() {
-  if (!crAmbientCanRun() || crAmbientEvaluating || crAmbientWakePendingUntil > Date.now()) return;
+  if (!crAmbientCanRun() || crAmbientEvaluating || crAmbientMode === 'wake_only') return;
+  if (crAmbientWakePendingUntil > Date.now() || crAmbientWakeFragments.length > 0 || crAmbientFollowupUntil > Date.now()) return;
+  const now = Date.now();
   const pending = crAmbientGetTimeline().events().filter(e => (e.recordedAt || e.end) > crAmbientLastCheckAt);
   crAmbientTranscriptBuffer = pending.filter(e => e.kind === 'speech').map(e => e.text);
   const chars = crAmbientTranscriptBuffer.join('').length;
-  const dueByTime = pending.length && Date.now() - crAmbientLastCheckAt >= crAmbientIntervalSec * 1000;
-  if (chars >= crAmbientMinChars || dueByTime) {
+  const dueByTime = pending.length && now - crAmbientLastCheckAt >= crAmbientIntervalSec * 1000;
+  const dueByPartyPause = crAmbientMode === 'party'
+    && chars >= Math.min(crAmbientMinChars, 50)
+    && !crAmbientIsSpeechInProgress()
+    && crAmbientLastSpeechEndAt > 0
+    && now - crAmbientLastSpeechEndAt >= 2800
+    && now - crAmbientLastCheckAt >= 12000;
+  if (chars >= crAmbientMinChars || dueByTime || dueByPartyPause) {
     await crAmbientEvaluate(crAmbientTranscriptBuffer.join('\n'), false);
   }
 }
@@ -1440,7 +1477,7 @@ function crAmbientStartSoundCapture(bridge) {
   crAmbientSoundSession = session;
   crAmbientSpeechSegments = AionAmbientTimeline.createSpeechSegments(clip => {
     crAmbientQueueBlob(_crBuildWav(clip.chunks), (clip.end - clip.start) / 1000, clip.start, clip.end);
-  });
+  }, { maxSilenceFrames: 2, maxDurationMs: 18000 });
   window._ambientSoundOnFrame = event => {
     if (event.id !== crAmbientSoundSession || !crAmbientCanRun()) return;
     if (event.type === 'error') {
@@ -1450,7 +1487,7 @@ function crAmbientStartSoundCapture(bridge) {
     }
     if (event.type === 'ready') { crAmbientSetStatus('手机侦听中', 'on'); return; }
     if (event.type !== 'frame') return;
-    if (AionAmbientTimeline.labels[event.kind] && event.kind !== 'speech') crAmbientRecordEvent(event);
+    if (crAmbientMode !== 'wake_only' && AionAmbientTimeline.labels[event.kind] && event.kind !== 'speech') crAmbientRecordEvent(event);
     crAmbientSpeechSegments.push(event);
     crAmbientSetStatus(AionAmbientTimeline.labels[event.kind] || '手机侦听中', 'on');
   };
@@ -1632,9 +1669,26 @@ function crAmbientPauseForTts() {
   crAmbientPausedForTts = true;
   crAmbientStop(false);
   crAmbientTranscriptBuffer = [];
-  crAmbientWakePendingUntil = 0;
+  crAmbientResetWakeState();
+  crAmbientFollowupUntil = 0;
   crAmbientUpdateBufferView();
   crAmbientSetStatus('TTS播放中', 'warn');
+}
+
+function crAmbientActivateFollowupIfReady() {
+  const pending = crAmbientPendingFollowup;
+  if (!pending) return false;
+  if (pending.room !== currentRoom?.id || crAmbientFollowupSec <= 0) {
+    crAmbientPendingFollowup = null;
+    return false;
+  }
+  if (!pending.replyDone || crAmbientPausedForTts || crAmbientTtsIsPlaying()) return false;
+  crAmbientPendingFollowup = null;
+  if (!crAmbientCanRun()) return false;
+  crAmbientFollowupTarget = pending.target || 'auto';
+  crAmbientFollowupUntil = Date.now() + crAmbientFollowupSec * 1000;
+  crAmbientSetStatus(`续聊中 ${crAmbientFollowupSec}s`, 'warn');
+  return true;
 }
 
 function crAmbientScheduleResumeRetry(attempt = 1) {
@@ -1651,6 +1705,8 @@ function crAmbientScheduleResumeRetry(attempt = 1) {
     await crAmbientSyncRunning({ resumeAfterTts: true });
     if (crAmbientDesired() && crAmbientOwned && !crAmbientIsCapturing()) {
       crAmbientScheduleResumeRetry(attempt + 1);
+    } else {
+      crAmbientActivateFollowupIfReady();
     }
   }, attempt === 1 ? 450 : 900);
 }
@@ -1668,6 +1724,7 @@ function crAmbientResumeAfterTts(delayMs = 1200) {
       crAmbientSetStatus('恢复侦听中', 'warn');
       await crAmbientSyncRunning({ resumeAfterTts: true });
       if (!crAmbientIsCapturing()) crAmbientScheduleResumeRetry();
+      else crAmbientActivateFollowupIfReady();
     }
   }, delayMs);
 }
@@ -1706,46 +1763,83 @@ function crToggleAmbientBufferView() {
 function crClearAmbientBuffer() {
   crAmbientGetTimeline().clear();
   crAmbientLastCheckAt = Date.now();
+  crAmbientLastSpeechEndAt = 0;
   crAmbientTranscriptBuffer = [];
-  crAmbientWakePendingUntil = 0;
+  crAmbientResetWakeState();
+  crAmbientFollowupUntil = 0;
+  crAmbientPendingFollowup = null;
   crAmbientUpdateBufferView();
   if (crAmbientCanRun()) crAmbientSetStatus('侦听中', 'on');
   toast('声音记录已清空');
 }
 
+const crAmbientModePresets = {
+  daily: { minChars: 300, intervalSec: 90, cooldownSec: 180 },
+  party: { minChars: 80, intervalSec: 25, cooldownSec: 45 },
+};
+
+function crAmbientNormalizeMode(value) {
+  const mode = String(value || 'daily').trim().toLowerCase();
+  return ['daily', 'party', 'wake_only'].includes(mode) ? mode : 'daily';
+}
+
 function crAmbientReadInputs(options = {}) {
+  const mode = crAmbientNormalizeMode(document.getElementById('setAmbientMode')?.value || crAmbientMode);
+  const aionWake = (document.getElementById('setAmbientAionWakeWord')?.value ?? crAmbientAionWakeWord ?? '').trim();
+  const connorWake = (document.getElementById('setAmbientConnorWakeWord')?.value ?? crAmbientConnorWakeWord ?? '').trim();
   const wakeWord = (document.getElementById('setAmbientWakeWord')?.value || crAmbientWakeWord || '').trim();
   const stopWord = (document.getElementById('setAmbientStopWord')?.value || crAmbientStopWord || '').trim();
   const minChars = parseInt(document.getElementById('setAmbientMinChars')?.value || crAmbientMinChars, 10);
   const intervalSec = parseInt(document.getElementById('setAmbientIntervalSec')?.value || crAmbientIntervalSec, 10);
+  const cooldownSec = parseInt(document.getElementById('setAmbientCooldownSec')?.value || crAmbientCooldownSec, 10);
+  const followupRaw = document.getElementById('setAmbientFollowupSec')?.value;
+  const followupSec = followupRaw === undefined || followupRaw === '' ? crAmbientFollowupSec : parseInt(followupRaw, 10);
   const enabled = options.enabledOverride !== undefined ? !!options.enabledOverride : !!crAmbientVoiceEnabled;
   return {
     ambient_voice_enabled: enabled,
+    ambient_voice_mode: mode,
+    ambient_voice_aion_wake_word: aionWake,
+    ambient_voice_connor_wake_word: connorWake,
     ambient_voice_wake_word: wakeWord || '现在立刻唤醒',
     ambient_voice_stop_word: stopWord || '结束立刻唤醒',
-    ambient_voice_min_chars: Math.max(80, Math.min(2000, Number.isFinite(minChars) ? minChars : 500)),
-    ambient_voice_interval_seconds: Math.max(20, Math.min(600, Number.isFinite(intervalSec) ? intervalSec : 120)),
-    ambient_voice_cooldown_seconds: crAmbientCooldownSec || 180,
+    ambient_voice_min_chars: Math.max(40, Math.min(2000, Number.isFinite(minChars) ? minChars : 500)),
+    ambient_voice_interval_seconds: Math.max(15, Math.min(600, Number.isFinite(intervalSec) ? intervalSec : 120)),
+    ambient_voice_cooldown_seconds: Math.max(20, Math.min(1800, Number.isFinite(cooldownSec) ? cooldownSec : 180)),
+    ambient_voice_followup_seconds: Math.max(0, Math.min(60, Number.isFinite(followupSec) ? followupSec : 0)),
   };
 }
 
 function crApplyAmbientVoiceConfig(cfg = {}) {
   crAmbientVoiceEnabled = !!cfg.ambient_voice_enabled;
+  crAmbientMode = crAmbientNormalizeMode(cfg.ambient_voice_mode);
+  crAmbientAionWakeWord = String(cfg.ambient_voice_aion_wake_word || '').trim();
+  crAmbientConnorWakeWord = String(cfg.ambient_voice_connor_wake_word || '').trim();
   crAmbientWakeWord = (cfg.ambient_voice_wake_word || '现在立刻唤醒').trim() || '现在立刻唤醒';
   crAmbientStopWord = (cfg.ambient_voice_stop_word || '结束立刻唤醒').trim() || '结束立刻唤醒';
-  crAmbientMinChars = Math.max(80, Math.min(2000, parseInt(cfg.ambient_voice_min_chars || 500, 10)));
-  crAmbientIntervalSec = Math.max(20, Math.min(600, parseInt(cfg.ambient_voice_interval_seconds || 120, 10)));
-  crAmbientCooldownSec = Math.max(30, Math.min(1800, parseInt(cfg.ambient_voice_cooldown_seconds || 180, 10)));
-  const enabledEl = document.getElementById('setAmbientVoiceEnabled');
+  crAmbientMinChars = Math.max(40, Math.min(2000, parseInt(cfg.ambient_voice_min_chars || 500, 10)));
+  crAmbientIntervalSec = Math.max(15, Math.min(600, parseInt(cfg.ambient_voice_interval_seconds || 120, 10)));
+  crAmbientCooldownSec = Math.max(20, Math.min(1800, parseInt(cfg.ambient_voice_cooldown_seconds || 180, 10)));
+  const rawFollowup = cfg.ambient_voice_followup_seconds;
+  crAmbientFollowupSec = Math.max(0, Math.min(60, Number.isFinite(parseInt(rawFollowup, 10)) ? parseInt(rawFollowup, 10) : 0));
+  const modeEl = document.getElementById('setAmbientMode');
+  const aionWakeEl = document.getElementById('setAmbientAionWakeWord');
+  const connorWakeEl = document.getElementById('setAmbientConnorWakeWord');
   const wakeEl = document.getElementById('setAmbientWakeWord');
   const stopEl = document.getElementById('setAmbientStopWord');
   const minEl = document.getElementById('setAmbientMinChars');
   const intervalEl = document.getElementById('setAmbientIntervalSec');
+  const cooldownEl = document.getElementById('setAmbientCooldownSec');
+  const followupEl = document.getElementById('setAmbientFollowupSec');
   crAmbientUpdateToggleView();
+  if (modeEl) modeEl.value = crAmbientMode;
+  if (aionWakeEl) aionWakeEl.value = crAmbientAionWakeWord;
+  if (connorWakeEl) connorWakeEl.value = crAmbientConnorWakeWord;
   if (wakeEl) wakeEl.value = crAmbientWakeWord;
   if (stopEl) stopEl.value = crAmbientStopWord;
   if (minEl) minEl.value = crAmbientMinChars;
   if (intervalEl) intervalEl.value = crAmbientIntervalSec;
+  if (cooldownEl) cooldownEl.value = crAmbientCooldownSec;
+  if (followupEl) followupEl.value = crAmbientFollowupSec;
   crAmbientSetStatus(
     crAmbientVoiceEnabled ? (crAmbientLocalArmed ? (crAmbientIsCapturing() ? '侦听中' : '待启动') : '本端未开启') : '关闭',
     crAmbientVoiceEnabled ? (crAmbientLocalArmed ? 'warn' : 'warn') : ''
@@ -1753,14 +1847,33 @@ function crApplyAmbientVoiceConfig(cfg = {}) {
   crAmbientUpdateBufferView();
 }
 
+async function crOnAmbientModeChange() {
+  const mode = crAmbientNormalizeMode(document.getElementById('setAmbientMode')?.value);
+  crAmbientMode = mode;
+  const preset = crAmbientModePresets[mode];
+  if (preset) {
+    const minEl = document.getElementById('setAmbientMinChars');
+    const intervalEl = document.getElementById('setAmbientIntervalSec');
+    const cooldownEl = document.getElementById('setAmbientCooldownSec');
+    if (minEl) minEl.value = preset.minChars;
+    if (intervalEl) intervalEl.value = preset.intervalSec;
+    if (cooldownEl) cooldownEl.value = preset.cooldownSec;
+  }
+  await crSaveAmbientVoiceSettings();
+}
+
 async function crSaveAmbientVoiceSettings(options = {}) {
   const next = crAmbientReadInputs(options);
   crAmbientVoiceEnabled = next.ambient_voice_enabled;
+  crAmbientMode = next.ambient_voice_mode;
+  crAmbientAionWakeWord = next.ambient_voice_aion_wake_word;
+  crAmbientConnorWakeWord = next.ambient_voice_connor_wake_word;
   crAmbientWakeWord = next.ambient_voice_wake_word;
   crAmbientStopWord = next.ambient_voice_stop_word;
   crAmbientMinChars = next.ambient_voice_min_chars;
   crAmbientIntervalSec = next.ambient_voice_interval_seconds;
   crAmbientCooldownSec = next.ambient_voice_cooldown_seconds;
+  crAmbientFollowupSec = next.ambient_voice_followup_seconds;
   await api('/config', { method: 'PUT', body: JSON.stringify(next) });
   if (!options.silent) toast('环境侦听设置已保存');
   if (options.sync !== false) crAmbientSyncRunning();
@@ -1859,12 +1972,18 @@ async function crAmbientStart() {
     crAmbientAnalyser = crAmbientAudioCtx.createAnalyser();
     crAmbientAnalyser.fftSize = 1024;
     source.connect(crAmbientAnalyser);
+    crAmbientPcmSource = source;
+    crAmbientPcmPreRoll = [];
+    crAmbientPcmSegment = [];
+    crAmbientPcmRecording = false;
+    crAmbientPcmSampleRate = 16000;
+    crAmbientStartDesktopPcmCapture(crAmbientAudioCtx, source);
     crAmbientNoiseFloor = 0.008;
     crAmbientTranscriptBuffer = [];
     crAmbientUpdateBufferView();
     crAmbientSetStatus('侦听中', 'on');
     crAmbientUpdateToggleView();
-    crAmbientMonitor();
+    if (!crAmbientPcmNode) crAmbientMonitor();
     crAmbientStartTimelineTimer();
   } catch (e) {
     console.warn('[AmbientVoice] start failed:', e);
@@ -1874,8 +1993,143 @@ async function crAmbientStart() {
   }
 }
 
+function crAmbientDownsampleToInt16(float32, inputRate, targetRate = 16000) {
+  if (!float32?.length) return new Int16Array(0);
+  if (inputRate <= targetRate) {
+    const out = new Int16Array(float32.length);
+    for (let i = 0; i < float32.length; i++) {
+      const s = Math.max(-1, Math.min(1, float32[i]));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    return out;
+  }
+  const ratio = inputRate / targetRate;
+  const outLen = Math.max(1, Math.round(float32.length / ratio));
+  const out = new Int16Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(float32.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+    let sum = 0;
+    for (let j = start; j < end; j++) sum += float32[j];
+    const s = Math.max(-1, Math.min(1, sum / (end - start)));
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return out;
+}
+
+function crAmbientEncodePcmWav(chunks, sampleRate = 16000) {
+  let totalSamples = 0;
+  for (const c of chunks) totalSamples += c.length;
+  const dataLen = totalSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataLen);
+  const view = new DataView(buffer);
+  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataLen, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataLen, true);
+  let offset = 44;
+  for (const c of chunks) {
+    for (let i = 0; i < c.length; i++, offset += 2) view.setInt16(offset, c[i], true);
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+function crAmbientStopPcmSegment(updateStatus = true) {
+  if (!crAmbientPcmRecording) return;
+  const end = Date.now();
+  const start = crAmbientSegmentStartedAt;
+  const duration = (end - start) / 1000;
+  const chunks = crAmbientPcmSegment.slice();
+  const discard = crAmbientDiscardSegment;
+  crAmbientPcmRecording = false;
+  crAmbientPcmSegment = [];
+  if (!discard && chunks.length) {
+    crAmbientQueueBlob(crAmbientEncodePcmWav(chunks, crAmbientPcmSampleRate), duration, start, end);
+  }
+  if (updateStatus) {
+    const active = crAmbientWakeFragments.length > 0 || crAmbientWakePendingUntil > Date.now();
+    crAmbientSetStatus(active ? '正在听你讲' : (crAmbientFollowupUntil > Date.now() ? '续聊中' : '侦听中'), active ? 'warn' : 'on');
+  }
+}
+
+function crAmbientStartDesktopPcmCapture(audioCtx, source) {
+  if (typeof audioCtx?.createScriptProcessor !== 'function') return false;
+  try {
+    const node = audioCtx.createScriptProcessor(2048, 1, 1);
+    const mute = audioCtx.createGain();
+    mute.gain.value = 0;
+    const inputRate = audioCtx.sampleRate || 48000;
+    const targetRate = 16000;
+    crAmbientPcmSampleRate = Math.min(inputRate, targetRate);
+    const maxPreRollSamples = Math.round(crAmbientPcmSampleRate * 0.8);
+    let preRollSamples = 0;
+    crAmbientDiscardSegment = false;
+    node.onaudioprocess = ev => {
+      if (!crAmbientPcmNode || !crAmbientCanRun()) return;
+      const input = ev.inputBuffer.getChannelData(0);
+      let sum = 0;
+      for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
+      const level = input.length ? Math.sqrt(sum / input.length) : 0;
+      const pcm = crAmbientDownsampleToInt16(input, inputRate, crAmbientPcmSampleRate);
+      if (!pcm.length) return;
+      const now = Date.now();
+      if (!crAmbientPcmRecording) {
+        crAmbientNoiseFloor = crAmbientNoiseFloor * 0.96 + Math.min(level, 0.08) * 0.04;
+        crAmbientPcmPreRoll.push(pcm);
+        preRollSamples += pcm.length;
+        while (preRollSamples > maxPreRollSamples && crAmbientPcmPreRoll.length > 1) {
+          preRollSamples -= crAmbientPcmPreRoll.shift().length;
+        }
+      }
+      const threshold = Math.max(0.018, crAmbientNoiseFloor * 3.0);
+      const isSpeech = level > threshold;
+      if (isSpeech) crAmbientSpeechFrames += 1;
+      else crAmbientSpeechFrames = 0;
+
+      if (!crAmbientPcmRecording && !crAmbientEvaluating && crAmbientSpeechFrames >= 2) {
+        crAmbientPcmRecording = true;
+        crAmbientDiscardSegment = false;
+        crAmbientPcmSegment = crAmbientPcmPreRoll.slice();
+        const preMs = Math.round((preRollSamples / crAmbientPcmSampleRate) * 1000);
+        crAmbientSegmentStartedAt = now - preMs;
+        crAmbientSilenceStartedAt = 0;
+        crAmbientPcmPreRoll = [];
+        preRollSamples = 0;
+        crAmbientSetStatus('听到人声', 'on');
+      }
+      if (!crAmbientPcmRecording) return;
+      crAmbientPcmSegment.push(pcm);
+      if (isSpeech) crAmbientSilenceStartedAt = 0;
+      else if (!crAmbientSilenceStartedAt) crAmbientSilenceStartedAt = now;
+      if ((crAmbientSilenceStartedAt && now - crAmbientSilenceStartedAt > 1100)
+          || now - crAmbientSegmentStartedAt > 16000) {
+        crAmbientStopPcmSegment();
+      }
+    };
+    source.connect(node);
+    node.connect(mute);
+    mute.connect(audioCtx.destination);
+    crAmbientPcmNode = node;
+    return true;
+  } catch (e) {
+    console.warn('[AmbientVoice] PCM pre-roll unavailable, falling back to MediaRecorder:', e);
+    return false;
+  }
+}
+
 function crAmbientStartNative(bridge) {
   crAmbientNativeChunks = [];
+  crAmbientNativePreRoll = [];
   crAmbientNativeSegmentChunks = [];
   crAmbientNativeRecording = false;
   crAmbientUseNative = true;
@@ -1924,16 +2178,20 @@ function crAmbientOnNativeChunk(b64) {
   const level = crAmbientNativeLevel(b64);
   if (!crAmbientNativeRecording) {
     crAmbientNoiseFloor = crAmbientNoiseFloor * 0.96 + Math.min(level, 0.08) * 0.04;
+    crAmbientNativePreRoll.push(b64);
+    if (crAmbientNativePreRoll.length > 8) crAmbientNativePreRoll.shift();
   }
   const threshold = Math.max(0.018, crAmbientNoiseFloor * 3.0);
   const isSpeech = level > threshold;
   if (isSpeech) crAmbientSpeechFrames += 1;
   else crAmbientSpeechFrames = 0;
 
-  if (!crAmbientNativeRecording && !crAmbientEvaluating && crAmbientSpeechFrames >= 3) {
+  if (!crAmbientNativeRecording && !crAmbientEvaluating && crAmbientSpeechFrames >= 2) {
     crAmbientNativeRecording = true;
-    crAmbientNativeSegmentChunks = [];
-    crAmbientSegmentStartedAt = now;
+    crAmbientDiscardSegment = false;
+    crAmbientNativeSegmentChunks = crAmbientNativePreRoll.slice();
+    crAmbientNativePreRoll = [];
+    crAmbientSegmentStartedAt = now - crAmbientNativeSegmentChunks.length * 100;
     crAmbientSilenceStartedAt = 0;
     crAmbientSetStatus('听到人声', 'on');
   }
@@ -1946,7 +2204,7 @@ function crAmbientOnNativeChunk(b64) {
     crAmbientSilenceStartedAt = now;
   }
 
-  if ((crAmbientSilenceStartedAt && now - crAmbientSilenceStartedAt > 950)
+  if ((crAmbientSilenceStartedAt && now - crAmbientSilenceStartedAt > 1100)
       || now - crAmbientSegmentStartedAt > 16000) {
     crAmbientStopNativeSegment();
   }
@@ -1954,15 +2212,19 @@ function crAmbientOnNativeChunk(b64) {
 
 function crAmbientStopNativeSegment(updateStatus = true) {
   if (!crAmbientNativeRecording) return;
-  const duration = (Date.now() - crAmbientSegmentStartedAt) / 1000;
+  const end = Date.now();
+  const duration = (end - crAmbientSegmentStartedAt) / 1000;
   const chunks = crAmbientNativeSegmentChunks.slice();
   const discard = crAmbientDiscardSegment;
   crAmbientNativeRecording = false;
   crAmbientNativeSegmentChunks = [];
   if (!discard && chunks.length) {
-    crAmbientQueueBlob(_crBuildWav(chunks), duration, crAmbientSegmentStartedAt, Date.now());
+    crAmbientQueueBlob(_crBuildWav(chunks), duration, crAmbientSegmentStartedAt, end);
   }
-  if (updateStatus) crAmbientSetStatus(crAmbientWakePendingUntil > Date.now() ? '即时侦听' : '侦听中', 'on');
+  if (updateStatus) {
+    const active = crAmbientWakeFragments.length > 0 || crAmbientWakePendingUntil > Date.now();
+    crAmbientSetStatus(active ? '正在听你讲' : (crAmbientFollowupUntil > Date.now() ? '续聊中' : '侦听中'), active ? 'warn' : 'on');
+  }
 }
 
 function crAmbientStop(updateStatus = true) {
@@ -1984,7 +2246,17 @@ function crAmbientStop(updateStatus = true) {
     crAmbientVadTimer = null;
   }
   crAmbientDiscardSegment = true;
+  if (crAmbientPcmRecording) crAmbientStopPcmSegment(false);
+  if (crAmbientPcmNode) {
+    try { crAmbientPcmNode.disconnect(); } catch {}
+    crAmbientPcmNode.onaudioprocess = null;
+    crAmbientPcmNode = null;
+  }
+  crAmbientPcmSource = null;
+  crAmbientPcmPreRoll = [];
+  crAmbientPcmSegment = [];
   if (crAmbientNativeRecording) crAmbientStopNativeSegment(false);
+  crAmbientNativePreRoll = [];
   if (crAmbientUseNative) {
     const bridge = crAmbientNativeBridge();
     if (bridge) try { bridge.stop(); } catch(e) {}
@@ -2005,7 +2277,7 @@ function crAmbientStop(updateStatus = true) {
   crAmbientChunks = [];
   crAmbientTranscriptBuffer = [];
   crAmbientUpdateBufferView();
-  crAmbientWakePendingUntil = 0;
+  crAmbientResetWakeState();
   if (crAmbientStream) {
     crAmbientStream.getTracks().forEach(t => t.stop());
     crAmbientStream = null;
@@ -2145,16 +2417,36 @@ async function crAmbientTranscribe(blob, signal) {
   return '';
 }
 
+function crAmbientNormalizePhrase(text) {
+  return String(text || '').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+}
+
+function crAmbientSplitPhrases(raw) {
+  return String(raw || '').split(/[,，、;\n]+/).map(s => s.trim()).filter(Boolean);
+}
+
 function crAmbientTextHasPhrase(text, phrase) {
-  const wake = (phrase || '').trim();
-  if (!wake) return false;
-  const compactText = text.replace(/\s+/g, '');
-  const compactWake = wake.replace(/\s+/g, '');
-  return text.includes(wake) || (compactWake && compactText.includes(compactWake));
+  const hay = crAmbientNormalizePhrase(text);
+  if (!hay) return false;
+  return crAmbientSplitPhrases(phrase).some(item => {
+    const needle = crAmbientNormalizePhrase(item);
+    return needle && hay.includes(needle);
+  });
+}
+
+function crAmbientMatchWakeTarget(text) {
+  const hitAion = crAmbientTextHasPhrase(text, crAmbientAionWakeWord);
+  const hitConnor = crAmbientTextHasPhrase(text, crAmbientConnorWakeWord);
+  const hitGeneral = crAmbientTextHasPhrase(text, crAmbientWakeWord);
+  if (hitAion && hitConnor) return { target: 'both', matched: true };
+  if (hitAion) return { target: 'aion', matched: true };
+  if (hitConnor) return { target: 'connor', matched: true };
+  if (hitGeneral) return { target: 'auto', matched: true };
+  return null;
 }
 
 function crAmbientTextHasWakeWord(text) {
-  return crAmbientTextHasPhrase(text, crAmbientWakeWord);
+  return !!crAmbientMatchWakeTarget(text);
 }
 
 function crAmbientTextHasStopWord(text) {
@@ -2162,25 +2454,137 @@ function crAmbientTextHasStopWord(text) {
 }
 
 function crAmbientRemoveWakeWord(text) {
-  const wake = (crAmbientWakeWord || '').trim();
-  if (!wake) return text.trim();
-  return text.replaceAll(wake, '').replace(/\s+/g, ' ').trim();
+  const phrases = [
+    ...crAmbientSplitPhrases(crAmbientAionWakeWord),
+    ...crAmbientSplitPhrases(crAmbientConnorWakeWord),
+    ...crAmbientSplitPhrases(crAmbientWakeWord),
+  ].sort((a, b) => b.length - a.length);
+  let out = String(text || '');
+  for (const phrase of phrases) {
+    const chars = Array.from(crAmbientNormalizePhrase(phrase)).map(ch => ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    if (!chars.length) continue;
+    const pattern = new RegExp(chars.join('[\\s\\p{P}\\p{S}]*'), 'giu');
+    out = out.replace(pattern, ' ');
+  }
+  return out.replace(/^[\s\p{P}\p{S}]+/gu, '').replace(/\s+/g, ' ').trim();
+}
+
+function crAmbientResetWakeState() {
+  if (crAmbientWakeCollectTimer) {
+    clearTimeout(crAmbientWakeCollectTimer);
+    crAmbientWakeCollectTimer = null;
+  }
+  crAmbientWakePendingUntil = 0;
+  crAmbientWakeFragments = [];
+  crAmbientWakeStartedAt = 0;
+  crAmbientWakeTarget = 'auto';
+  crAmbientWakeTriggerKind = 'wake_word';
+}
+
+function crAmbientIsSpeechInProgress() {
+  return !!(crAmbientRecording || crAmbientNativeRecording || crAmbientPcmRecording || crAmbientSpeechSegments?.isActive?.());
+}
+
+function crAmbientPlayWakeChime() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, now);
+    osc.frequency.exponentialRampToValueAtTime(990, now + 0.08);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.06, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.16);
+    setTimeout(() => { ctx.close?.().catch?.(() => {}); }, 250);
+  } catch {}
+}
+
+function crAmbientPlayConfirmChime() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const now = ctx.currentTime;
+    const notes = [[587.33, 0, 0.08], [880, 0.09, 0.11]];
+    for (const [freq, offset, dur] of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + offset);
+      gain.gain.setValueAtTime(0.001, now + offset);
+      gain.gain.exponentialRampToValueAtTime(0.07, now + offset + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + dur + 0.02);
+    }
+    setTimeout(() => { ctx.close?.().catch?.(() => {}); }, 320);
+  } catch {}
+}
+
+async function crAmbientFlushWakeCollection() {
+  if (crAmbientWakeCollectTimer) {
+    clearTimeout(crAmbientWakeCollectTimer);
+    crAmbientWakeCollectTimer = null;
+  }
+  const text = crAmbientWakeFragments.join(' ').replace(/\s+/g, ' ').trim();
+  const targetSpeaker = crAmbientWakeTarget || 'auto';
+  const triggerKind = crAmbientWakeTriggerKind || (targetSpeaker === 'auto' ? 'wake_word' : 'dedicated_wake');
+  crAmbientResetWakeState();
+  if (!text || !crAmbientCanRun()) return;
+  await crAmbientEvaluate(text, true, { targetSpeaker, triggerKind });
+}
+
+function crAmbientScheduleWakeFlush(delayMs = 2400) {
+  if (crAmbientWakeCollectTimer) {
+    clearTimeout(crAmbientWakeCollectTimer);
+    crAmbientWakeCollectTimer = null;
+  }
+  crAmbientWakeCollectTimer = setTimeout(async () => {
+    crAmbientWakeCollectTimer = null;
+    if (!crAmbientWakeFragments.length || !crAmbientCanRun()) return;
+    const elapsed = crAmbientWakeStartedAt ? Date.now() - crAmbientWakeStartedAt : 0;
+    if ((crAmbientIsSpeechInProgress() || crAmbientTranscribeController) && elapsed < 60000) {
+      crAmbientScheduleWakeFlush(1000);
+      return;
+    }
+    await crAmbientFlushWakeCollection();
+  }, delayMs);
 }
 
 async function crAmbientHandleTranscript(text, start = Date.now(), end = start) {
   const cleaned = text.replace(/\s+/g, ' ').trim();
   if (!cleaned || !crAmbientCanRun()) return;
-  const isWakeWord = crAmbientTextHasWakeWord(cleaned);
+  const wakeMatch = crAmbientMatchWakeTarget(cleaned);
+  const isWakeWord = !!wakeMatch;
   const isStopWord = crAmbientTextHasStopWord(cleaned);
   const spoken = cleaned.replace(/[\s\p{P}\p{S}]/gu, '');
   if (!isWakeWord && !isStopWord && (!spoken || /^[嗯恩唔哦噢喔呃额啊呀哎诶欸唉]+$/.test(spoken))) {
-    crAmbientSetStatus(crAmbientWakePendingUntil > Date.now() ? '即时侦听' : '侦听中', 'on');
+    const active = crAmbientWakePendingUntil > Date.now() || crAmbientWakeFragments.length > 0;
+    crAmbientSetStatus(active ? '正在听你讲' : (crAmbientFollowupUntil > Date.now() ? '续聊中' : '侦听中'), active ? 'warn' : 'on');
     return;
   }
+  const inWakeOrFollowup = isWakeWord || crAmbientWakeFragments.length > 0 || crAmbientWakePendingUntil > Date.now() || crAmbientFollowupUntil > Date.now();
+  if (crAmbientMode === 'wake_only' && !inWakeOrFollowup && !isStopWord) {
+    crAmbientSetStatus('侦听中', 'on');
+    return;
+  }
+  crAmbientLastSpeechEndAt = Math.max(crAmbientLastSpeechEndAt, Number.isFinite(end) ? end : Date.now());
   crAmbientRecordEvent({ kind: 'speech', text: cleaned, start, end });
   if (isStopWord) {
-    const wasPending = crAmbientWakePendingUntil > Date.now();
-    crAmbientWakePendingUntil = 0;
+    const wasPending = crAmbientWakePendingUntil > Date.now() || crAmbientWakeFragments.length > 0 || crAmbientFollowupUntil > Date.now();
+    crAmbientResetWakeState();
+    crAmbientFollowupUntil = 0;
+    crAmbientPendingFollowup = null;
     crAmbientTranscriptBuffer = [];
     crAmbientUpdateBufferView();
     crAmbientSetStatus(wasPending ? '即时已结束' : '侦听中', wasPending ? 'warn' : 'on');
@@ -2192,29 +2596,57 @@ async function crAmbientHandleTranscript(text, start = Date.now(), end = start) 
   }
   if (isWakeWord) {
     const rest = crAmbientRemoveWakeWord(cleaned);
+    crAmbientFollowupUntil = 0;
+    crAmbientPendingFollowup = null;
     crAmbientTranscriptBuffer = [];
     crAmbientUpdateBufferView();
-    if (rest.length >= 4) {
-      await crAmbientEvaluate(rest, true);
+    crAmbientWakeTarget = wakeMatch.target;
+    crAmbientWakeTriggerKind = wakeMatch.target === 'auto' ? 'wake_word' : 'dedicated_wake';
+    if (!crAmbientWakeStartedAt) crAmbientWakeStartedAt = Date.now();
+    if (rest.length >= 2) {
+      crAmbientWakeFragments.push(rest);
+      crAmbientWakePendingUntil = 0;
+      crAmbientSetStatus('正在听你讲', 'warn');
+      crAmbientScheduleWakeFlush(2200);
     } else {
-      crAmbientWakePendingUntil = Date.now() + 20000;
-      crAmbientSetStatus('即时侦听', 'warn');
+      crAmbientPlayWakeChime();
+      crAmbientWakePendingUntil = Date.now() + 25000;
+      crAmbientSetStatus('正在听你讲', 'warn');
     }
     return;
   }
-  if (crAmbientWakePendingUntil > Date.now()) {
+  if (crAmbientWakeFragments.length > 0 || crAmbientWakePendingUntil > Date.now()) {
     crAmbientWakePendingUntil = 0;
-    await crAmbientEvaluate(cleaned, true);
+    if (!crAmbientWakeStartedAt) crAmbientWakeStartedAt = Date.now();
+    crAmbientWakeFragments.push(cleaned);
+    crAmbientSetStatus('正在听你讲', 'warn');
+    if (Date.now() - crAmbientWakeStartedAt >= 55000) {
+      await crAmbientFlushWakeCollection();
+    } else {
+      crAmbientScheduleWakeFlush(2600);
+    }
+    return;
+  }
+  if (crAmbientFollowupUntil > Date.now()) {
+    crAmbientFollowupUntil = 0;
+    crAmbientWakeTarget = crAmbientFollowupTarget || 'auto';
+    crAmbientWakeTriggerKind = 'followup';
+    crAmbientWakeStartedAt = Date.now();
+    crAmbientWakeFragments = [cleaned];
+    crAmbientSetStatus('正在听你讲', 'warn');
+    crAmbientScheduleWakeFlush(2200);
     return;
   }
 
   await crAmbientMaybeEvaluate();
 }
 
-async function crAmbientEvaluate(transcript, forced) {
+async function crAmbientEvaluate(transcript, forced, options = {}) {
   if (!currentRoom || currentRoom.type !== 'group') return;
+  const targetSpeaker = options.targetSpeaker || (forced ? 'auto' : '');
+  const triggerKind = options.triggerKind || (forced ? (targetSpeaker && targetSpeaker !== 'auto' ? 'dedicated_wake' : 'wake_word') : 'sentinel');
   if (crAmbientEvaluating) {
-    if (forced) crAmbientPendingWake = { transcript, room: currentRoom.id, epoch: crAmbientCaptureEpoch };
+    if (forced) crAmbientPendingWake = { transcript, room: currentRoom.id, epoch: crAmbientCaptureEpoch, targetSpeaker, triggerKind };
     return;
   }
   if (!crAmbientOwned) {
@@ -2233,7 +2665,10 @@ async function crAmbientEvaluate(transcript, forced) {
       body: JSON.stringify({
         transcript,
         forced,
-        events: crAmbientGetTimeline().events(),
+        target_speaker: targetSpeaker,
+        trigger_kind: triggerKind,
+        ambient_mode: crAmbientMode,
+        events: crAmbientMode === 'wake_only' ? [] : crAmbientGetTimeline().events(),
         utc_offset_minutes: -new Date().getTimezoneOffset(),
         listener_client_id: crAmbientClientId,
         listener_source: src.source,
@@ -2249,10 +2684,19 @@ async function crAmbientEvaluate(transcript, forced) {
     if (currentRoom?.id !== room) return;
     if (result.debug) crHandleDebug(result.debug);
     if (result.triggered) {
-      const speakerName = crName(result.speaker);
+      if (forced) crAmbientPlayConfirmChime();
+      const speakerName = result.speaker === 'both' ? `${crName('aion')} & ${crName('connor')}` : crName(result.speaker);
+      if (forced && crAmbientFollowupSec > 0) {
+        crAmbientPendingFollowup = {
+          room,
+          target: result.speaker || targetSpeaker || 'auto',
+          armedAt: Date.now(),
+          replyDone: false,
+        };
+      }
       crAmbientSetStatus(`${speakerName} 已唤醒`, 'warn');
       toast(`${speakerName} 听见了，正在插话`);
-      setTimeout(() => { if (crAmbientCanRun()) crAmbientSetStatus('侦听中', 'on'); }, 2500);
+      setTimeout(() => { if (crAmbientCanRun() && !crAmbientFollowupUntil) crAmbientSetStatus('侦听中', 'on'); }, 2500);
     } else if (result.skipped === 'cooldown') {
       crAmbientSetStatus(`冷却 ${result.cooldown_remaining || ''}s`, 'warn');
     } else if (result.skipped === 'listener_lost' || result.skipped === 'listener_required' || result.skipped === 'listener_expired') {
@@ -2268,7 +2712,7 @@ async function crAmbientEvaluate(transcript, forced) {
     const pending = crAmbientPendingWake;
     crAmbientPendingWake = null;
     if (pending && pending.room === currentRoom?.id && pending.epoch === crAmbientCaptureEpoch && crAmbientCanRun()) {
-      await crAmbientEvaluate(pending.transcript, true);
+      await crAmbientEvaluate(pending.transcript, true, { targetSpeaker: pending.targetSpeaker, triggerKind: pending.triggerKind });
     }
   }
 }
@@ -2452,6 +2896,7 @@ async function crCopyAllSystemLogs() {
 function crAmbientSkipLabel(reason) {
   return ({
     sentinel_rejected: '哨兵未放行',
+    wake_only: '仅唤醒模式',
     cooldown: '冷却中',
     already_generating: '已有插话生成中',
     not_group_room: '不在群聊',
@@ -2464,14 +2909,20 @@ function crBuildAmbientLogEntry(d, detailId) {
   const skipped = d.ambient_skipped || '';
   const status = d.ambient_should_wake ? '已唤醒' : (skipped ? crAmbientSkipLabel(skipped) : '未唤醒');
   const statusCls = d.ambient_should_wake ? 'wake' : (skipped === 'sentinel_rejected' ? 'reject' : 'skip');
-  const speaker = d.ambient_speaker ? `，唤醒 ${esc(crName(d.ambient_speaker))}` : '';
+  const speakerLabel = d.ambient_speaker === 'both'
+    ? `${crName('aion')} & ${crName('connor')}`
+    : (d.ambient_speaker ? crName(d.ambient_speaker) : '');
+  const speaker = speakerLabel ? `，唤醒 ${esc(speakerLabel)}` : '';
   const topic = d.ambient_topic ? `，话题：${esc(d.ambient_topic)}` : '';
   const reason = d.ambient_reason || skipped || '';
   let detailHtml = '';
   if (d.has_error && d.error_text) {
     detailHtml += `<div style="color:#f44336;margin-bottom:8px;word-break:break-all;">${esc(d.error_text)}</div>`;
   }
-  detailHtml += `<div class="debug-recall-keywords">模式: ${d.ambient_forced ? '即时唤醒（不经过哨兵）' : '普通环境哨兵'}</div>`;
+  detailHtml += `<div class="debug-recall-keywords">模式: ${d.ambient_forced ? '即时唤醒（不经过滤）' : '普通环境哨兵'}${d.ambient_mode ? ` · ${esc(d.ambient_mode)}` : ''}</div>`;
+  if (d.ambient_trigger_kind || d.ambient_scene) {
+    detailHtml += `<div class="debug-recall-keywords">触发: ${esc(d.ambient_trigger_kind || '-')}${d.ambient_scene ? ` · 场景: ${esc(d.ambient_scene)}` : ''}</div>`;
+  }
   if (d.ambient_source) detailHtml += `<div class="debug-recall-keywords">音源: ${esc(d.ambient_source)}</div>`;
   detailHtml += `<div class="debug-recall-keywords">判定: <span class="ambient-log-status ${statusCls}">${esc(status)}</span>${speaker}</div>`;
   if (reason) detailHtml += `<div class="debug-recall-keywords">原因: ${esc(reason)}</div>`;
@@ -4063,6 +4514,7 @@ function msgHTML(m, nextMessage = null) {
         ${crMsgMenuHtml('system', msgId)}
       </div>
       ${window.TaobaoCards ? window.TaobaoCards.render(m.attachments, {returnTo: '/chatroom?room=' + encodeURIComponent(m.room_id || currentRoom?.id || '')}) : ''}
+      ${window.AutonomyCards ? window.AutonomyCards.render(m.attachments, {returnTo: '/chatroom?room=' + encodeURIComponent(m.room_id || currentRoom?.id || '')}) : ''}
     </div>`;
   }
 
@@ -5502,11 +5954,15 @@ function crCurrentSettingsConfig() {
     connor_random_models: crConnorRandomModels,
     reply_order: chatroomReplyOrder,
     ambient_voice_enabled: crAmbientVoiceEnabled,
+    ambient_voice_mode: crAmbientMode,
+    ambient_voice_aion_wake_word: crAmbientAionWakeWord,
+    ambient_voice_connor_wake_word: crAmbientConnorWakeWord,
     ambient_voice_wake_word: crAmbientWakeWord,
     ambient_voice_stop_word: crAmbientStopWord,
     ambient_voice_min_chars: crAmbientMinChars,
     ambient_voice_interval_seconds: crAmbientIntervalSec,
     ambient_voice_cooldown_seconds: crAmbientCooldownSec,
+    ambient_voice_followup_seconds: crAmbientFollowupSec,
   };
 }
 
@@ -5539,6 +5995,8 @@ function crPopulateSettings(room, cfg = {}) {
 
   document.getElementById('optAion').textContent = `${crAiName} 优先`;
   document.getElementById('optConnor').textContent = `${crConnorName} 优先`;
+  if (document.getElementById('labelAmbientAionWake')) document.getElementById('labelAmbientAionWake').textContent = crAiName;
+  if (document.getElementById('labelAmbientConnorWake')) document.getElementById('labelAmbientConnorWake').textContent = crConnorName;
   chatroomReplyOrder = cfg.reply_order || chatroomReplyOrder || 'random';
   document.getElementById('setReplyOrder').value = chatroomReplyOrder;
   updateHeaderActions();
@@ -6901,6 +7359,14 @@ function connectWS() {
       }
       if (data.type === 'pong') return;
 
+      if (data.type === 'schedule_alarm' || data.type === 'schedule_alarm_dismissed') {
+        import('/static/home-popups.js?v=20261223-alarm3').then(() => {
+          window.AionHomePopups?.setSocketProvider?.(() => crWs);
+          window.AionHomePopups?.handleEvent(data);
+        });
+        return;
+      }
+
       if (data.type === 'proactive_companionship_changed') {
         crApplyProactiveCompanionshipStatus(data.data);
         return;
@@ -6939,6 +7405,14 @@ function connectWS() {
 
       if (data.type === 'ambient_voice_listener' && data.data) {
         crAmbientApplyListenerState(data.data);
+      }
+      if (data.type === 'ambient_voice_reply_done' && data.data) {
+        if (crAmbientPendingFollowup && data.data.room_id === crAmbientPendingFollowup.room) {
+          crAmbientPendingFollowup.replyDone = true;
+          if (!crAmbientPausedForTts && !crAmbientTtsIsPlaying()) {
+            crAmbientActivateFollowupIfReady();
+          }
+        }
       }
       if (data.type === 'rps_updated' && data.data) window.AionRps?.onUpdate(data.data);
       if (data.type === 'msg_reaction_updated' && data.data) crApplyReactionUpdate(data.data);
@@ -7575,6 +8049,8 @@ function renderAttachments(atts, options = {}) {
       html += crBuildLinkPreviewCard(item);
     } else if (type === 'xhs_note_card') {
       html += window.XhsCards?.render(item) || '';
+    } else if (type === 'autonomy_activity_card') {
+      html += window.AutonomyCards?.render(item) || '';
     } else if (type === 'agy_surprise_card') {
       html += window.AgySurpriseCards?.render(item) || '';
     } else if (type === 'wish_fulfillment') {

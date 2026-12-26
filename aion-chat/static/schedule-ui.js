@@ -47,12 +47,19 @@
     const deleteHtml = history
       ? ''
       : `<button class="sch-del-btn" onclick="deleteSchedule(decodeURIComponent('${encodedId}'))" aria-label="${deleteLabel}" title="删除">✕</button>`;
+    const voiceUrl = item.voice_audio_url || '/public/alarm_default.mp3';
+    const voiceQuote = String(item.voice_text || '').trim();
+    const encodedVoiceUrl = encodeURIComponent(String(voiceUrl)).replaceAll("'", '%27');
+    const voiceHtml = item.type === 'alarm'
+      ? `<div class="sch-voice-meta">${voiceQuote ? `<span class="sch-voice-text">🎙 ${escapeHtml(voiceQuote)}</span>` : '<span class="sch-voice-text">🎙 默认语音</span>'}<button type="button" class="sch-voice-play" onclick="previewAlarmAudio(decodeURIComponent('${encodedVoiceUrl}'))" aria-label="试听闹铃语音">▶ 试听</button></div>`
+      : '';
 
     return `<div class="sch-item${history ? ' sch-history-item' : ''}">
       <span class="sch-icon">${type.icon}</span>
       <div class="sch-body">
         <div>${originHtml}<span class="sch-content">${escapeHtml(item.content || '')}</span><span class="sch-type ${type.className}">${type.label}</span>${historyHtml}</div>
         <div class="sch-time">${escapeHtml(triggerAt)}</div>
+        ${voiceHtml}
       </div>
       ${deleteHtml}
     </div>`;

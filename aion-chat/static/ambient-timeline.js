@@ -37,15 +37,19 @@
     return { add, events, text, clear() { items = []; } };
   }
 
-  function createSpeechSegments(onClip) {
-    let chunks = [], start = 0, end = 0, previous = null;
+  function createSpeechSegments(onClip, options = {}) {
+    const maxSilenceFrames = Math.max(1, Number(options.maxSilenceFrames) || 1);
+    const maxDurationMs = Math.max(5000, Number(options.maxDurationMs) || 15000);
+    let chunks = [], start = 0, end = 0, previous = null, silenceFrames = 0;
     function flush() {
       if (chunks.length) onClip({ chunks, start, end });
       chunks = [];
+      silenceFrames = 0;
     }
     function push(frame) {
       if (chunks.length && frame.start - end > 1500) flush();
       if (frame.kind === 'speech') {
+        silenceFrames = 0;
         if (!chunks.length) {
           start = frame.start;
           // One quiet frame keeps the first phoneme if it crossed the model window.
@@ -56,14 +60,20 @@
         }
         chunks.push(frame.pcm);
         end = frame.end;
-        if (end - start >= 15000) flush();
+        if (end - start >= maxDurationMs) flush();
       } else if (chunks.length) {
-        if (frame.kind === 'background') { chunks.push(frame.pcm); end = frame.end; }
-        flush();
+        if (frame.kind === 'background') {
+          chunks.push(frame.pcm);
+          end = frame.end;
+          silenceFrames += 1;
+          if (silenceFrames >= maxSilenceFrames || end - start >= maxDurationMs) flush();
+        } else {
+          flush();
+        }
       }
       previous = frame;
     }
-    return { push, reset() { chunks = []; previous = null; } };
+    return { push, flush, isActive: () => chunks.length > 0, reset() { chunks = []; previous = null; silenceFrames = 0; } };
   }
   return { createTimeline, createSpeechSegments, labels };
 });

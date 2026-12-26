@@ -116,16 +116,58 @@ class MiBandAiHealthContextTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("最近30分钟：活动2分钟，20步", summary)
         self.assertIn("最近60分钟：活动3分钟，22步", summary)
         self.assertIn(
-            "睡眠:总计5m 小睡09:00-09:03(3m) 小睡10:00-10:02(2m) 深睡2m 浅睡2m REM1m",
+            "睡眠:总计5m\n小睡:09:00-09:03 | 3m\n小睡:10:00-10:02 | 2m\n深睡:2m | 浅睡:2m | REM:1m",
             summary,
         )
-        self.assertIn("体重:64.4kg", summary)
+        self.assertIn("体重:7月17日 64.4kg", summary)
+        self.assertNotIn("2026-07-17", summary)
         self.assertIn("上次例假:2026-06-24", summary)
         self.assertNotIn("血压", summary)
         self.assertNotIn("血氧", summary)
         self.assertNotIn("HRV", summary)
         self.assertNotIn("心率:61", summary)
         self.assertNotIn("深睡79m", summary)
+
+    async def test_weight_summary_includes_month_day_without_year(self):
+        cases = [
+            (
+                "2026-12-19",
+                64.1,
+                "早 64.10kg (08:35) · 晚 65.05kg (22:40)",
+                "体重:12月19日 64.1kg(早 64.10kg (08:35) · 晚 65.05kg (22:40))",
+                "2026-12-19",
+            ),
+            (
+                "2026-12-20",
+                63.8,
+                "早 63.80kg (09:05)",
+                "体重:12月20日 63.8kg(早 63.80kg (09:05))",
+                "2026-12-20",
+            ),
+            (
+                "2026-07-05",
+                64.2,
+                "",
+                "体重:7月5日 64.2kg",
+                "2026-07-05",
+            ),
+        ]
+        for entry_date, weight_kg, note, expected, forbidden_date in cases:
+            with self.subTest(entry_date=entry_date):
+                async with aiosqlite.connect(self.db_path) as db:
+                    await db.execute("DELETE FROM health_weight_entries")
+                    await db.execute(
+                        "INSERT INTO health_weight_entries VALUES(?,?,?,?,?)",
+                        (entry_date, weight_kg, note, self.now, self.now),
+                    )
+                    await db.commit()
+                with patch.object(context_builder, "get_db", self.get_db), \
+                     patch.object(context_builder, "is_capability_enabled", return_value=True), \
+                     patch.object(context_builder.time, "time", return_value=self.now):
+                    summary = await context_builder.build_health_summary()
+                self.assertIn(expected, summary)
+                self.assertNotIn("2026年", summary)
+                self.assertNotIn(forbidden_date, summary)
 
 
 if __name__ == "__main__":

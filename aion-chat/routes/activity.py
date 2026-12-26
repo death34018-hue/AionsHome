@@ -369,6 +369,7 @@ async def list_family_timeline_items(since: float, limit: int = 300, until: Opti
                 title, detail, r["id"], photo_urls,
             )
             item["action"] = str(meta.get("selected_action") or r["action"] or "")
+            item["has_chat_card"] = bool(meta.get("chat_card_msg_id"))
             items.append(item)
 
     user_groups = await list_grouped_user_events(since=cutoff, limit=limit)

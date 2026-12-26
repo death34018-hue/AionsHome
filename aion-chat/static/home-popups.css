@@ -1,17 +1,43 @@
-/* ── 闹铃弹窗（全屏遮罩，必须点击确认） ── */
-.alarm-overlay { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.7); z-index:100; align-items:center; justify-content:center; }
+/* ── 闹铃浮层（居中纯透明毛玻璃悬浮卡，无蓝底，不遮挡全屏） ── */
+.alarm-overlay { display:none; position:fixed; inset:0; padding:24px 16px; pointer-events:none; background:transparent; z-index:2200; align-items:center; justify-content:center; }
 .alarm-overlay.show { display:flex; }
-.alarm-box { background:var(--surface); border:2px solid #f59e0b; border-radius:16px; padding:24px 28px; max-width:380px; width:90%; text-align:center; animation:alarmPulse 1s ease-in-out infinite alternate; }
-.alarm-box h3 { font-size:20px; margin-bottom:12px; }
-.alarm-box .alarm-icon { font-size:48px; margin-bottom:8px; }
-.alarm-box .alarm-content { font-size:15px; margin-bottom:6px; line-height:1.5; }
-.alarm-box .alarm-time { font-size:12px; color:var(--text3); margin-bottom:16px; }
-.alarm-box button { padding:10px 32px; border:none; border-radius:8px; background:#f59e0b; color:#000; font-size:14px; font-weight:600; cursor:pointer; }
-.alarm-box button:hover { background:#d97706; }
-@keyframes alarmPulse { from { box-shadow:0 0 20px rgba(245,158,11,0.3); } to { box-shadow:0 0 40px rgba(245,158,11,0.6); } }
+.alarm-box {
+  pointer-events:auto;
+  position:relative;
+  width:min(340px, 100%);
+  padding:22px 22px 18px;
+  border-radius:24px;
+  border:1px solid rgba(255, 255, 255, 0.55);
+  background:rgba(255, 255, 255, 0.22);
+  -webkit-backdrop-filter:blur(18px) saturate(135%);
+  backdrop-filter:blur(18px) saturate(135%);
+  box-shadow:0 8px 32px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  color:#fff;
+  text-align:center;
+  animation:alarmFloatIn 0.26s cubic-bezier(.22,1,.36,1) both;
+}
+.alarm-head { display:flex; align-items:center; justify-content:center; gap:8px; margin-bottom:10px; }
+.alarm-icon { font-size:20px; line-height:1; }
+.alarm-badge { font-size:12px; font-weight:700; letter-spacing:0.04em; color:#fff; background:rgba(255, 255, 255, 0.24); border:1px solid rgba(255, 255, 255, 0.5); padding:3px 10px; border-radius:999px; text-shadow:0 1px 4px rgba(0, 0, 0, 0.45); }
+.alarm-time { font-size:12px; color:rgba(255, 255, 255, 0.92); font-variant-numeric:tabular-nums; text-shadow:0 1px 4px rgba(0, 0, 0, 0.5); }
+.alarm-box h3 { font-size:19px; line-height:1.4; margin:0 0 10px; font-weight:700; color:#fff; text-shadow:0 1px 8px rgba(0, 0, 0, 0.55); }
+.alarm-voice-quote { font-size:14px; line-height:1.55; margin:0 0 16px; padding:10px 12px; border-radius:14px; background:rgba(0, 0, 0, 0.18); color:rgba(255, 255, 255, 0.96); text-shadow:0 1px 6px rgba(0, 0, 0, 0.5); }
+.alarm-box button { width:100%; min-height:44px; padding:10px 24px; border:1px solid rgba(255, 255, 255, 0.72); border-radius:14px; background:rgba(255, 255, 255, 0.30); color:#fff; font-size:15px; font-weight:700; cursor:pointer; text-shadow:0 1px 6px rgba(0, 0, 0, 0.45); transition:transform 0.12s ease, background 0.15s ease; }
+.alarm-box button:hover { background:rgba(255, 255, 255, 0.38); }
+.alarm-box button:active { transform:scale(0.98); }
+body[data-theme="dark"] .alarm-box {
+  border-color:rgba(255, 255, 255, 0.55);
+  background:rgba(255, 255, 255, 0.22);
+  color:#fff;
+}
+body[data-theme="dark"] .alarm-badge { color:#fff; background:rgba(255, 255, 255, 0.24); border-color:rgba(255, 255, 255, 0.5); }
+body[data-theme="dark"] .alarm-time { color:rgba(255, 255, 255, 0.92); }
+body[data-theme="dark"] .alarm-box h3 { color:#fff; }
+body[data-theme="dark"] .alarm-voice-quote { background:rgba(0, 0, 0, 0.22); color:rgba(255, 255, 255, 0.96); }
+@keyframes alarmFloatIn { from { opacity:0; transform:scale(0.95); } to { opacity:1; transform:scale(1); } }
 
 /* ── 礼物弹窗 ── */
-.gift-overlay { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.75); z-index:300; align-items:center; justify-content:center; opacity:0; transition:opacity 0.4s; }
+.gift-overlay { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.75); z-index:1000; align-items:center; justify-content:center; opacity:0; transition:opacity 0.4s; color:#fff; }
 .gift-overlay.show { display:flex; opacity:1; }
 .gift-scene { display:flex; flex-direction:column; align-items:center; transition:all 0.6s cubic-bezier(.4,0,.2,1); }
 .gift-scene.fly-away { transform:scale(0.1) translate(200px,-400px); opacity:0; }
@@ -41,12 +67,3 @@
 .gift-receive-btn { display:none; padding:12px 36px; border:none; border-radius:24px; background:linear-gradient(135deg,#ff8359,#ff6b9d); color:#fff; font-size:15px; font-weight:600; cursor:pointer; opacity:0; transform:translateY(12px); transition:all 0.4s ease-out; box-shadow:0 4px 16px rgba(255,107,157,0.4); }
 .gift-receive-btn.show { opacity:1; transform:translateY(0); }
 .gift-receive-btn:hover { transform:translateY(-2px); box-shadow:0 6px 20px rgba(255,107,157,0.5); }
-
-
-/* Scoped colors: Home does not load the chat page theme variables. */
-.alarm-overlay { z-index: 1100; color: #302a32; }
-.alarm-box { background: #fff9f5; }
-.alarm-box .alarm-time { color: #706777; }
-body[data-theme="dark"] .alarm-box { background: #151a30; color: #edf0ff; }
-body[data-theme="dark"] .alarm-time { color: #aeb6d1; }
-.gift-overlay { z-index: 1000; color: #fff; }

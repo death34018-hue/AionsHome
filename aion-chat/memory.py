@@ -564,6 +564,44 @@ def _extract_gemini_final_text(data: dict) -> str:
     return "\n".join(text.strip() for text in visible if text.strip()).strip()
 
 
+def _sentinel_chat_completions_url(base_url: str) -> str:
+    base = str(base_url or "").strip().rstrip("/")
+    if not base:
+        return ""
+    if base.endswith("/chat/completions"):
+        return base
+    if base.endswith("/v1"):
+        return f"{base}/chat/completions"
+    return f"{base}/v1/chat/completions"
+
+
+def _is_minimax_sentinel(url: str, model: str) -> bool:
+    host = (httpx.URL(url).host or "").lower() if url else ""
+    model_lower = str(model or "").strip().lower()
+    return (
+        host == "api.minimax.cn"
+        or host.endswith(".minimax.cn")
+        or host == "api.minimax.io"
+        or host.endswith(".minimax.io")
+        or host == "api.minimaxi.chat"
+        or host.endswith(".minimaxi.chat")
+        or model_lower.startswith("minimax-")
+    )
+
+
+def _build_openai_sentinel_payload(scfg: dict, messages: list, url: str) -> dict:
+    payload = {
+        "model": scfg["model"],
+        "messages": messages,
+        "max_tokens": 4096,
+    }
+    if _is_minimax_sentinel(url, scfg.get("model", "")):
+        payload["reasoning_effort"] = scfg.get("reasoning_effort") or "low"
+    else:
+        payload["enable_thinking"] = False
+    return payload
+
+
 @logged_ai_call("sentinel_text")
 async def _call_sentinel_text(scfg: dict, prompt: str, timeout: int = 60) -> str | None:
     """统一调用哨兵模型（纯文本），支持 Gemini 原生和 OpenAI 兼容格式"""
@@ -575,14 +613,9 @@ async def _call_sentinel_text(scfg: dict, prompt: str, timeout: int = 60) -> str
             timeout=timeout,
         )
     if scfg.get("use_openai"):
-        url = f"{scfg['base_url']}/v1/chat/completions"
+        url = _sentinel_chat_completions_url(scfg.get("base_url", ""))
         headers = {"Authorization": f"Bearer {scfg['api_key']}", "Content-Type": "application/json"}
-        payload = {
-            "model": scfg["model"],
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": 4096,
-            "enable_thinking": False,
-        }
+        payload = _build_openai_sentinel_payload(scfg, [{"role": "user", "content": prompt}], url)
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(url, json=payload, headers=headers)
             if resp.status_code != 200:
@@ -620,17 +653,13 @@ async def _call_sentinel_vision(scfg: dict, prompt: str, img_b64: str, mime_type
             timeout=timeout,
         )
     if scfg.get("use_openai"):
-        url = f"{scfg['base_url']}/v1/chat/completions"
+        url = _sentinel_chat_completions_url(scfg.get("base_url", ""))
         headers = {"Authorization": f"Bearer {scfg['api_key']}", "Content-Type": "application/json"}
-        payload = {
-            "model": scfg["model"],
-            "messages": [{"role": "user", "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{img_b64}"}}
-            ]}],
-            "max_tokens": 4096,
-            "enable_thinking": False,
-        }
+        messages = [{"role": "user", "content": [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{img_b64}"}},
+        ]}]
+        payload = _build_openai_sentinel_payload(scfg, messages, url)
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(url, json=payload, headers=headers)
             if resp.status_code != 200:

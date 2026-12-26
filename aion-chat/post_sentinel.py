@@ -25,6 +25,8 @@ from user_profile_policy import STATE_MAX_CHARS
 log = logging.getLogger(__name__)
 KEY_RE = re.compile(r'^[a-zA-Z0-9_.-]{1,100}$')
 BUDGET_ERROR = '近期清单超过约800 tokens或10项，请先清理已翻篇或合并旧事项'
+LEGACY_BUDGET_ERRORS = ('近期清单超过约2000 tokens或24项，请先合并同一事项、精简正文；未完成待办不能省略',)
+FAILED_VISIBLE_DAYS = 7
 _worker: asyncio.Task | None = None
 _enqueue_tasks: set[asyncio.Task] = set()
 _processing = asyncio.Lock()
@@ -103,26 +105,33 @@ async def _read(db):
 
 
 async def snapshot(*, query=''):
+    now = time.time()
+    failed_since = now - FAILED_VISIBLE_DAYS * 86400
     async with get_db() as db:
         row, document = await _read(db)
         pending = (await (await db.execute(
             "SELECT count(*) FROM post_sentinel_jobs WHERE status IN ('pending','running')"
         )).fetchone())[0]
         errors = await (await db.execute(
-            "SELECT error FROM post_sentinel_jobs WHERE error!='' AND status IN ('pending','failed') "
-            'ORDER BY source_ts DESC LIMIT 1'
+            "SELECT error FROM post_sentinel_jobs "
+            "WHERE epoch=? AND error!='' AND (status='pending' OR (status='failed' AND source_ts>=?)) "
+            'ORDER BY source_ts DESC LIMIT 1',
+            (row['epoch'], failed_since),
         )).fetchone()
-        failed = (await (await db.execute("SELECT count(*) FROM post_sentinel_jobs WHERE status='failed'")).fetchone())[0]
+        failed = (await (await db.execute(
+            "SELECT count(*) FROM post_sentinel_jobs WHERE epoch=? AND status='failed' AND source_ts>=?",
+            (row['epoch'], failed_since),
+        )).fetchone())[0]
         digest_pending = (await (await db.execute("SELECT count(*) FROM post_sentinel_digest_jobs WHERE status='pending'")).fetchone())[0]
         digest_error = await (await db.execute("SELECT error FROM post_sentinel_digest_jobs WHERE error!='' AND status='pending' ORDER BY created_at DESC LIMIT 1")).fetchone()
-    now = time.time()
     context, included = render_context(document, _profile_user_name(), now, query=query, include_state=False)
     within_budget = len(included) <= MAX_ENTRIES and estimate_tokens(context) <= PROMPT_LIMIT
 
     def visible_error(error):
         # Keep retry diagnostics intact; only hide an obsolete instruction to delete content.
         if within_budget:
-            error = re.sub(r'(?:画像：|状态：|ValueError：)?' + re.escape(BUDGET_ERROR), '', error)
+            for message in (BUDGET_ERROR, *LEGACY_BUDGET_ERRORS):
+                error = re.sub(r'(?:画像：|状态：|ValueError：)?' + re.escape(message), '', error)
         return '；'.join(part for part in error.split('；') if part)
 
     last_error = '；'.join(filter(None, (
@@ -406,6 +415,23 @@ def _normalize_analysis(parsed, sources):
             except (ValueError, TypeError):
                 ttl = 60
             value['ttl_minutes'] = min(ttl, 600)
+        else:
+            if isinstance(value.get('sustained'), str):
+                flag = value['sustained'].strip().casefold()
+                if flag in ('true', 'false'):
+                    value['sustained'] = flag == 'true'
+            if ('sustained' not in value and value.get('subcategory') == 'state'
+                    and value.get('kind') in (None, 'context')):
+                raw_days = value.get('duration_days')
+                has_multi_day = False
+                if raw_days is not None and not isinstance(raw_days, bool):
+                    try:
+                        days = float(raw_days)
+                        has_multi_day = math.isfinite(days) and days >= 1
+                    except (ValueError, TypeError):
+                        pass
+                if has_multi_day or value.get('expires_at') not in (None, ''):
+                    value['sustained'] = True
         return value
 
     return {'updates': [item(v) for v in updates],

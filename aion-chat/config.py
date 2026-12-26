@@ -2,7 +2,7 @@
 全局配置：路径、常量、settings / worldbook / chat_status 读写
 """
 
-import atexit, json, os, re, shutil, sys, tempfile, time
+import atexit, json, os, re, shutil, sys, tempfile, time, uuid
 from pathlib import Path
 
 # ── 路径 ─────────────────────────────────────────
@@ -59,6 +59,10 @@ THEATER_TTS_CACHE_DIR.mkdir(exist_ok=True)
 THEATER_TTS_SEGMENT_DELETE_DELAY_SECONDS = 2 * 60 * 60
 DIARY_TTS_CACHE_DIR = DATA_DIR / "diary_tts_cache"
 DIARY_TTS_CACHE_DIR.mkdir(exist_ok=True)
+ALARM_TTS_DIR = (_TEST_DB_DIR if _is_test_process() else DATA_DIR) / "alarm_tts"
+ALARM_TTS_DIR.mkdir(parents=True, exist_ok=True)
+DEFAULT_ALARM_AUDIO_URL = "/public/alarm_default.mp3"
+DEFAULT_ALARM_VOICE_TEXT = "小鬣狗，闹铃响了，快起来看看，别耽误事儿了。"
 
 SETTINGS_PATH = DATA_DIR / "settings.json"
 WORLDBOOK_PATH = DATA_DIR / "worldbook.json"
@@ -102,9 +106,44 @@ def load_settings():
     save_settings(keys)
     return keys
 
+SETTINGS_BACKUP_KEEP = 20
+
+
+def _backup_settings_file(settings_path: Path, new_payload: str) -> None:
+    if not settings_path.exists():
+        return
+    try:
+        old_payload = settings_path.read_text(encoding="utf-8")
+        if not old_payload or old_payload == new_payload:
+            return
+        backup_dir = settings_path.parent / "settings_backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        backup_name = f"settings.{time.strftime('%Y%m%d-%H%M%S')}_{uuid.uuid4().hex[:8]}.json"
+        (backup_dir / backup_name).write_text(old_payload, encoding="utf-8")
+        backups = sorted(
+            backup_dir.glob("settings.*.json"),
+            key=lambda p: (p.stat().st_mtime, p.name),
+        )
+        for stale in backups[:-SETTINGS_BACKUP_KEEP] if SETTINGS_BACKUP_KEEP > 0 else backups:
+            stale.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"[settings] backup failed: {exc}")
+
+
 def save_settings(data: dict):
-    with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    payload = json.dumps(data, ensure_ascii=False, indent=2)
+    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    _backup_settings_file(SETTINGS_PATH, payload)
+    tmp_path = SETTINGS_PATH.with_name(f".{SETTINGS_PATH.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, SETTINGS_PATH)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 SETTINGS = load_settings()
 
@@ -304,6 +343,11 @@ def antigravity_model_supports_video(model: str) -> bool:
 def is_agy_strip_prompt_enabled() -> bool:
     """Whether AGY ACP strips official default system prompts/tools (default: False = standard official mode)."""
     return bool(SETTINGS.get("agy_strip_prompt", False))
+
+
+def is_agy_reuse_session_enabled() -> bool:
+    """Whether AGY ACP reuses logical sessions across turns for main chat and games (default: True)."""
+    return bool(SETTINGS.get("agy_reuse_session", True))
 
 
 def _read_antigravity_models() -> dict:
@@ -564,10 +608,27 @@ DEFAULT_CAM_CFG = {
     "quiet_hours_enabled": False,
     "quiet_hours_start": "00:00",
     "quiet_hours_end": "09:00",
+    "alert_sound_quiet_enabled": False,
+    "alert_sound_quiet_start": "23:00",
+    "alert_sound_quiet_end": "08:00",
     "wake_mode": "aion",
 }
 
 CAM_WAKE_MODES = {"aion", "connor", "smart"}
+
+
+def normalize_hhmm(value: object, default: str) -> str:
+    text = str(value or "").strip()
+    parts = text.split(":")
+    if len(parts) != 2:
+        return default
+    try:
+        hour, minute = int(parts[0]), int(parts[1])
+    except (TypeError, ValueError):
+        return default
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return default
+    return f"{hour:02d}:{minute:02d}"
 
 
 def normalize_camera_wake_mode(value: object) -> str:
@@ -588,6 +649,15 @@ def load_cam_config() -> dict:
         for k, v in DEFAULT_CAM_CFG.items():
             cfg.setdefault(k, v)
         cfg["wake_mode"] = normalize_camera_wake_mode(cfg.get("wake_mode"))
+        cfg["alert_sound_quiet_enabled"] = bool(cfg.get("alert_sound_quiet_enabled", False))
+        cfg["alert_sound_quiet_start"] = normalize_hhmm(
+            cfg.get("alert_sound_quiet_start"),
+            DEFAULT_CAM_CFG["alert_sound_quiet_start"],
+        )
+        cfg["alert_sound_quiet_end"] = normalize_hhmm(
+            cfg.get("alert_sound_quiet_end"),
+            DEFAULT_CAM_CFG["alert_sound_quiet_end"],
+        )
         return cfg
     return dict(DEFAULT_CAM_CFG)
 

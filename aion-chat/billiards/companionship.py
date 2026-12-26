@@ -101,7 +101,8 @@ async def model_text(actor, game, instruction):
         '最近桌边对话：\n' + '\n'.join(f"{labels.get(m['sender'], m['sender'])}：{table_context_text(m['text'])}" for m in game['messages'][-12:])
         + '\n\n' + instruction
     )})
-    return (await asyncio.wait_for(_call_actor(actor, context), 150)).strip()
+    meta = {'_agy_session': {'key': f"game:billiards:{game['id']}", 'kind': 'game'}} if actor == 'aion' and game.get('id') else None
+    return (await asyncio.wait_for(_call_actor(actor, context, meta=meta), 150)).strip()
 
 
 async def append_message(service, sid, sender, text, *, rack=None):

@@ -948,7 +948,13 @@ async def _process_chatroom_commands(
         full_text, source_type="chatroom", source_id=room_id,
         sender=who_identity, source_msg_id=msg_id, on_saved=_save_pat_event,
     )
-    full_text = await process_ambience_commands(full_text, sender=who_identity)
+    full_text = await process_ambience_commands(
+        full_text,
+        sender=who_identity,
+        save_system_message=lambda text: _chatroom_sys_msg(
+            room_id, text, _q, after_msg_id=msg_id
+        ),
+    )
     full_text = await process_desktop_commands(
         full_text,
         sender=who_identity,
@@ -1561,7 +1567,8 @@ async def _chatroom_cam_check(
     try:
         if sender == "aion":
             _temp = SETTINGS.get("temperature")
-            async for chunk in stream_ai(messages, model_key, temperature=_temp):
+            _meta = {"_agy_session": {"key": f"chatroom:{room_id}", "kind": "chat"}}
+            async for chunk in stream_ai(messages, model_key, meta=_meta, temperature=_temp):
                 if chunk.startswith(CLI_STATUS_PREFIX):
                     await _broadcast_chatroom_ai_status(room_id, sender, chunk[len(CLI_STATUS_PREFIX):])
                     continue
@@ -1635,7 +1642,8 @@ async def _chatroom_activity_check(room_id: str, sender: str, model_key: str, n:
     try:
         if sender == "aion":
             _temp = SETTINGS.get("temperature")
-            async for chunk in stream_ai(messages, model_key, temperature=_temp):
+            _meta = {"_agy_session": {"key": f"chatroom:{room_id}", "kind": "chat"}}
+            async for chunk in stream_ai(messages, model_key, meta=_meta, temperature=_temp):
                 if chunk.startswith(CLI_STATUS_PREFIX):
                     continue
                 full_text += chunk
@@ -1754,7 +1762,8 @@ async def _chatroom_poi_check(room_id: str, sender: str, model_key: str, categor
     try:
         if sender == "aion":
             _temp = SETTINGS.get("temperature")
-            async for chunk in stream_ai(messages, model_key, temperature=_temp):
+            _meta = {"_agy_session": {"key": f"chatroom:{room_id}", "kind": "chat"}}
+            async for chunk in stream_ai(messages, model_key, meta=_meta, temperature=_temp):
                 if chunk.startswith(CLI_STATUS_PREFIX):
                     continue
                 full_text += chunk
@@ -1843,7 +1852,8 @@ async def _chatroom_web_search(room_id: str, sender: str, model_key: str, payloa
     try:
         if sender == "aion":
             _temp = SETTINGS.get("temperature")
-            async for chunk in stream_ai(messages, model_key, temperature=_temp):
+            _meta = {"_agy_session": {"key": f"chatroom:{room_id}", "kind": "chat"}}
+            async for chunk in stream_ai(messages, model_key, meta=_meta, temperature=_temp):
                 if chunk.startswith(CLI_STATUS_PREFIX):
                     continue
                 full_text += chunk
@@ -1944,7 +1954,8 @@ async def _chatroom_memory_search(room_id: str, sender: str, model_key: str, pay
         nonlocal full_text
         full_text = ''
         if actor == "aion":
-            async for chunk in stream_ai(search_messages, model_key, temperature=SETTINGS.get("temperature")):
+            _meta = {"_agy_session": {"key": f"chatroom:{room_id}", "kind": "chat"}}
+            async for chunk in stream_ai(search_messages, model_key, meta=_meta, temperature=SETTINGS.get("temperature")):
                 if not chunk.startswith(CLI_STATUS_PREFIX):
                     full_text += chunk
         else:
@@ -2388,6 +2399,9 @@ def _ambient_voice_debug_payload(
         "ambient_skipped": skipped,
         "ambient_should_wake": should_wake,
         "ambient_speaker": speaker,
+        "ambient_scene": str(d.get("scene") or "")[:40],
+        "ambient_mode": str(d.get("ambient_mode") or "")[:40],
+        "ambient_trigger_kind": str(d.get("trigger_kind") or "")[:40],
         "ambient_source": str(d.get("source_label") or d.get("source") or "")[:80],
         "ambient_topic": str(d.get("topic") or "")[:120],
         "ambient_reason": str(d.get("reason") or skipped or "")[:240],
@@ -2478,52 +2492,151 @@ def _ambient_excerpt(text: str, max_chars: int = 2400) -> str:
     return cleaned[-max_chars:]
 
 
-async def _judge_ambient_voice(transcript: str, timeline: str = "") -> dict:
+def _format_recent_room_messages(msgs: list | None, max_items: int = 4) -> str:
+    if not msgs:
+        return ""
+    user_name, ai_name, connor_name = get_chatroom_names()
+    name_map = {"user": user_name, "aion": ai_name, "connor": connor_name}
+    rows = []
+    for msg in msgs:
+        sender = str(msg.get("sender") or "")
+        if sender == "system":
+            continue
+        content = _ambient_excerpt(str(msg.get("content") or ""), 120)
+        if not content:
+            continue
+        rows.append(f"{name_map.get(sender, sender)}：{content}")
+    return "\n".join(rows[-max_items:])
+
+
+def _normalize_ambient_speaker(raw: object) -> str:
+    val = str(raw or "").strip().lower()
+    return val if val in ("aion", "connor", "both") else ""
+
+
+def _normalize_ambient_mode(raw: object) -> str:
+    val = str(raw or "daily").strip().lower()
+    return val if val in ("daily", "party", "wake_only") else "daily"
+
+
+async def _pick_ambient_wake_speaker(
+    transcript: str,
+    timeline: str = "",
+    *,
+    recent_messages: list | None = None,
+) -> tuple[str, str]:
+    """通用唤醒词（如喊老公）绝不拒答，由哨兵挑最合适的一位或两人；失败时随机降级。"""
+    from memory import _call_sentinel_text
+
+    fallback = random.choice(["aion", "connor"])
+    scfg = get_sentinel_config()
+    if not scfg.get("ready"):
+        return fallback, "wake_word_random"
+
+    user_name, ai_name, connor_name = get_chatroom_names()
+    recent_text = _format_recent_room_messages(recent_messages, 4)
+    prompt = (
+        "你是 AionsHome 的唤醒分流哨兵。用户刚喊了通用唤醒词找伴侣说话，必须唤醒，不要拒绝。\n"
+        f"群聊参与者：{user_name}（用户）、{ai_name}（speaker=aion）、{connor_name}（speaker=connor）。\n"
+        "请根据刚才的话和最近上下文，决定由谁回应最合适：\n"
+        "- 只针对一方、语气/话题明显偏向某位时选 \"aion\" 或 \"connor\"；\n"
+        "- 明确在叫两个人、分享给全家或适合一唱一和时选 \"both\"；\n"
+        "- 拿不准时在 \"aion\" 和 \"connor\" 中任选一位。\n"
+        "严格只输出 JSON：{\"speaker\": \"aion|connor|both\", \"reason\": \"简短原因\"}\n\n"
+        f"用户刚说：\n{_ambient_excerpt(transcript, 1200) or '（刚喊了唤醒词）'}\n\n"
+        f"最近五分钟：\n{timeline or '无'}\n\n"
+        f"最近群聊：\n{recent_text or '无'}"
+    )
+    try:
+        raw = await _call_sentinel_text(scfg, prompt, timeout=12)
+        data = _extract_json_object(raw)
+    except Exception as e:
+        print(f"[AMBIENT_VOICE] wake speaker pick failed: {e}")
+        return fallback, "wake_word_random"
+
+    speaker = _normalize_ambient_speaker(data.get("speaker"))
+    reason = str(data.get("reason") or "").strip()[:120]
+    if not speaker:
+        return fallback, "wake_word_random"
+    return speaker, reason or "wake_word_sentinel"
+
+
+async def _judge_ambient_voice(
+    transcript: str,
+    timeline: str = "",
+    *,
+    recent_messages: list | None = None,
+    ambient_mode: str = "daily",
+) -> dict:
     from memory import _call_sentinel_text
 
     scfg = get_sentinel_config()
     if not scfg.get("ready"):
         return {
             "should_wake": False,
+            "speaker": "",
+            "scene": "solo",
             "summary": "",
             "topic": "",
             "reason": "哨兵模型未就绪",
             "importance": 0.0,
         }
 
+    mode = _normalize_ambient_mode(ambient_mode)
     user_name, ai_name, connor_name = get_chatroom_names()
+    recent_text = _format_recent_room_messages(recent_messages, 4)
+    mode_hint = (
+        "当前为【聚会扯淡模式】：用户可能正和朋友在家里聊天。遇到有趣、好接梗、有反差或适合插一句吐槽/凑热闹的话题可以适当放宽标准主动插嘴；但要注意别重复群里刚接过的话题。"
+        if mode == "party"
+        else "当前为【日常陪伴模式】：请非常克制，避免把无意义碎片交给大模型。"
+    )
     prompt = (
-        "你是 AionsHome 的环境语音哨兵。输入是麦克风的声音分类时间线和 ASR 转写，可能包含误识别、歌词、叹气、宠物/客人背景声、"
+        "你是 AionsHome 的环境语音哨兵。输入是麦克风的声音分类时间线、ASR 转写和最近群聊消息，可能包含误识别、歌词、叹气、宠物/客人背景声、"
         "用户自言自语、朋友聊天，或电脑外放的 AI/TTS 回声。\n"
-        "你的任务是判断是否值得让群聊里的一位 AI 自然插一句。请非常克制，避免把无意义碎片交给大模型。\n\n"
+        f"{mode_hint}\n\n"
         "判定规则：\n"
-        "1. 明确话题、有情绪、有决策、有分享欲、在讨论计划/作品/宠物/家庭动态/关系/烦恼/灵感时，可以 should_wake=true。\n"
+        "1. 明确话题、有情绪、有决策、有分享欲、在讨论计划/作品/宠物/家庭动态/关系/烦恼/灵感或朋友间有趣的梗时，可以 should_wake=true。\n"
         "2. 纯噪声、重复歌词、无上下文感叹、很短的嗯啊、明显电视/电脑外放/AI 回复回声、无法判断主题时 should_wake=false。\n"
         "3. 如果适合唤醒，请只提炼去噪后的摘要，不要保留无关口癖，不要把 ASR 错字当成事实。\n"
         "4. 结合时间线判断活动与变化。普通哼歌、唱歌、鼾声通常保持安静；持续咳嗽等明显变化可简短关心。描述实际声音，不做情绪或健康诊断。\n"
-        f"5. 当前群聊参与者是：{user_name}、{ai_name}、{connor_name}。摘要描述刚刚听到的活动和谈话。\n\n"
+        f"5. 当前群聊参与者是：{user_name}、{ai_name}（aion）、{connor_name}（connor）。若适合插话，请选最契合的 speaker（\"aion\" / \"connor\" / 偶尔适合一唱一和时 \"both\"），并判断 scene（\"friends_chat\"=和朋友闲聊、\"direct_call\"=对AI说话、\"solo\"=独处或环境声）。\n"
+        "6. 参考最近群聊记录，避免刚吐槽过同一个梗又重复插嘴。\n\n"
         "严格只输出 JSON，不要加解释。格式：\n"
-        "{\"should_wake\": boolean, \"topic\": \"短话题\", \"summary\": \"给大模型看的去噪摘要\", "
-        "\"reason\": \"短原因\", \"importance\": 0到1}\n\n"
+        "{\"should_wake\": boolean, \"speaker\": \"aion|connor|both\", \"scene\": \"friends_chat|solo|direct_call\", "
+        "\"topic\": \"短话题\", \"summary\": \"给大模型看的去噪摘要\", \"reason\": \"短原因\", \"importance\": 0到1}\n\n"
         f"本轮新增谈话：\n{_ambient_excerpt(transcript) or '无'}\n\n"
-        f"最近五分钟（时间顺序）：\n{timeline or '无声音分类记录'}"
+        f"最近五分钟（时间顺序）：\n{timeline or '无声音分类记录'}\n\n"
+        f"最近群聊：\n{recent_text or '无'}"
     )
     try:
         raw = await _call_sentinel_text(scfg, prompt, timeout=25)
         data = _extract_json_object(raw)
     except Exception as e:
         print(f"[AMBIENT_VOICE] sentinel failed: {e}")
-        return {"should_wake": False, "summary": "", "topic": "", "reason": str(e), "importance": 0.0}
+        return {
+            "should_wake": False,
+            "speaker": "",
+            "scene": "solo",
+            "summary": "",
+            "topic": "",
+            "reason": str(e),
+            "importance": 0.0,
+        }
 
     summary = str(data.get("summary") or "").strip()
     topic = str(data.get("topic") or "").strip()
     reason = str(data.get("reason") or "").strip()
+    speaker = _normalize_ambient_speaker(data.get("speaker"))
+    raw_scene = str(data.get("scene") or "solo").strip().lower()
+    scene = raw_scene if raw_scene in ("friends_chat", "solo", "direct_call") else "solo"
     try:
         importance = float(data.get("importance") or 0.0)
     except (TypeError, ValueError):
         importance = 0.0
     return {
         "should_wake": bool(data.get("should_wake")),
+        "speaker": speaker,
+        "scene": scene,
         "summary": summary[:600],
         "topic": topic[:120],
         "reason": reason[:240],
@@ -2532,7 +2645,15 @@ async def _judge_ambient_voice(transcript: str, timeline: str = "") -> dict:
 
 
 def _ambient_voice_notice(decision: dict, *, forced: bool) -> str:
-    kind = "环境语音即时唤醒" if forced else "环境语音触发"
+    trigger_kind = str(decision.get("trigger_kind") or "").strip()
+    if forced and trigger_kind == "followup":
+        kind = "语音续聊"
+    elif forced and trigger_kind == "dedicated_wake":
+        kind = "专属语音唤醒"
+    elif forced:
+        kind = "环境语音即时唤醒"
+    else:
+        kind = "环境语音触发"
     summary = (decision.get("summary") or "").strip()
     topic = (decision.get("topic") or "").strip()
     lines = [f"{kind}：{summary or topic or '检测到用户刚刚有一段现场谈话'}"]
@@ -2546,8 +2667,24 @@ def _ambient_voice_prompt(decision: dict, *, forced: bool) -> str:
     summary = (decision.get("summary") or "").strip()
     topic = (decision.get("topic") or "").strip()
     source_label = (decision.get("source_label") or "当前设备麦克风").strip()
-    source = "唤醒词触发的即时侦听" if forced else "环境语音哨兵筛选"
+    scene = str(decision.get("scene") or "solo").strip().lower()
+    ambient_mode = _normalize_ambient_mode(decision.get("ambient_mode"))
+    trigger_kind = str(decision.get("trigger_kind") or "").strip()
+    if forced and trigger_kind == "followup":
+        source = "免唤醒续聊窗"
+    elif forced and trigger_kind == "dedicated_wake":
+        source = "专属唤醒词点名"
+    elif forced:
+        source = "唤醒词触发的即时侦听"
+    else:
+        source = "环境语音哨兵筛选"
     timeline = str(decision.get("timeline") or "").strip()
+    if not forced and (scene == "friends_chat" or ambient_mode == "party"):
+        style_hint = "你正在客厅旁听她和朋友闲聊，抓准梗简短接 1~2 句口语（适合语音外放），别抢戏也别写长文。"
+    elif forced:
+        style_hint = "她刚主动喊了你并说了一段话，自然直接回应她。"
+    else:
+        style_hint = "请把它当作刚刚发生的生活上下文，自然插一句。"
     return (
         "[环境语音]\n"
         f"这是刚刚通过{source_label}听到的现场谈话摘要，来源：{source}。\n"
@@ -2555,8 +2692,7 @@ def _ambient_voice_prompt(decision: dict, *, forced: bool) -> str:
         f"话题：{topic or '未命名话题'}\n"
         f"摘要：{summary or topic}\n\n"
         + (f"最近五分钟（时间顺序）：\n{timeline}\n\n" if timeline else "")
-        +
-        "请把它当作刚刚发生的生活上下文，自然插一句。不要说明你收到了系统提示，不要复述“环境语音”这个来源。"
+        + f"{style_hint}不要说明你收到了系统提示，不要复述“环境语音”这个来源。"
     )
 
 
@@ -2590,32 +2726,56 @@ async def _run_ambient_voice_reply(
 
         context_limit = room.get("context_minutes", 30)
         query_text = decision.get("summary") or decision.get("topic") or ""
-        ambient_context = _ambient_voice_prompt(decision, forced=forced)
-        _q: asyncio.Queue = GenerationQueue()
+        base_prompt = _ambient_voice_prompt(decision, forced=forced)
 
-        if speaker == "aion":
-            await _reply_aion(
-                room_id, msgs, context_limit, query_text, model_key, _q,
-                tts_enabled=tts_enabled,
-                tts_voice=tts_aion_voice,
-                ambient_context=ambient_context,
-                random_pool=aion_from_pool,
-            )
+        if speaker == "both":
+            reply_order = str(load_chatroom_config().get("reply_order") or "random").strip().lower()
+            if reply_order == "aion":
+                sequence = ["aion", "connor"]
+            elif reply_order == "connor":
+                sequence = ["connor", "aion"]
+            else:
+                sequence = ["aion", "connor"] if random.random() < 0.5 else ["connor", "aion"]
         else:
-            await _reply_connor(
-                room_id, msgs, context_limit, query_text, _q,
-                connor_model_key=connor_model_key,
-                tts_enabled=tts_enabled,
-                tts_voice=tts_connor_voice,
-                ambient_context=ambient_context,
-                random_pool=connor_from_pool,
-            )
+            sequence = [speaker]
+
+        for idx, actor in enumerate(sequence):
+            if idx > 0:
+                _, msgs = await _load_room_and_messages(room_id)
+                ambient_context = base_prompt + "\n另一位伴侣刚才已经先接了一句，请自然搭茬，不要重复对方说过的话。"
+            else:
+                ambient_context = base_prompt
+            _q: asyncio.Queue = GenerationQueue()
+            if actor == "aion":
+                await _reply_aion(
+                    room_id, msgs, context_limit, query_text, model_key, _q,
+                    tts_enabled=tts_enabled,
+                    tts_voice=tts_aion_voice,
+                    ambient_context=ambient_context,
+                    random_pool=aion_from_pool,
+                )
+            else:
+                await _reply_connor(
+                    room_id, msgs, context_limit, query_text, _q,
+                    connor_model_key=connor_model_key,
+                    tts_enabled=tts_enabled,
+                    tts_voice=tts_connor_voice,
+                    ambient_context=ambient_context,
+                    random_pool=connor_from_pool,
+                )
     except Exception as e:
         print(f"[AMBIENT_VOICE] reply failed: {e}")
         import traceback
         traceback.print_exc()
     finally:
         _AMBIENT_GENERATING_ROOMS.discard(room_id)
+        try:
+            await manager.broadcast({
+                "type": "ambient_voice_reply_done",
+                "data": {"room_id": room_id, "speaker": speaker, "forced": forced},
+            })
+        except Exception:
+            pass
 
 
 # ── Pydantic 模型 ──
@@ -2678,6 +2838,9 @@ class AmbientVoiceEvaluate(BaseModel):
     events: List[Dict] = Field(default_factory=list, max_length=300)
     utc_offset_minutes: int = Field(default=480, ge=-720, le=840)
     forced: bool = False
+    target_speaker: str = ""
+    trigger_kind: str = ""
+    ambient_mode: str = ""
     listener_client_id: str = ""
     listener_source: str = ""
     listener_label: str = ""
@@ -2904,11 +3067,15 @@ class ConfigUpdate(BaseModel):
     connor_random_model_enabled: Optional[bool] = None
     connor_random_models: Optional[List[str]] = None
     ambient_voice_enabled: Optional[bool] = None
+    ambient_voice_mode: Optional[str] = None
+    ambient_voice_aion_wake_word: Optional[str] = None
+    ambient_voice_connor_wake_word: Optional[str] = None
     ambient_voice_wake_word: Optional[str] = None
     ambient_voice_stop_word: Optional[str] = None
     ambient_voice_min_chars: Optional[int] = None
     ambient_voice_interval_seconds: Optional[int] = None
     ambient_voice_cooldown_seconds: Optional[int] = None
+    ambient_voice_followup_seconds: Optional[int] = None
 
 
 class ChatroomSettingsUpdate(ConfigUpdate):
@@ -2925,8 +3092,11 @@ def _apply_config_update(cfg: dict, body: ConfigUpdate) -> dict:
         "connor_persona_extra", "connor_persona_extra_enabled", "tts_enabled",
         "tts_aion_voice", "tts_connor_voice", "connor_model", "aion_model",
         "aion_random_model_enabled", "connor_random_model_enabled",
-        "ambient_voice_enabled", "ambient_voice_wake_word", "ambient_voice_stop_word",
-        "ambient_voice_min_chars", "ambient_voice_interval_seconds", "ambient_voice_cooldown_seconds",
+        "ambient_voice_enabled", "ambient_voice_mode",
+        "ambient_voice_aion_wake_word", "ambient_voice_connor_wake_word",
+        "ambient_voice_wake_word", "ambient_voice_stop_word",
+        "ambient_voice_min_chars", "ambient_voice_interval_seconds",
+        "ambient_voice_cooldown_seconds", "ambient_voice_followup_seconds",
     }
     for key in allowed:
         if key in values:
@@ -2941,16 +3111,24 @@ def _apply_config_update(cfg: dict, body: ConfigUpdate) -> dict:
         cfg["aion_random_models"] = normalize_random_model_pool(body.aion_random_models)
     if body.connor_random_models is not None:
         cfg["connor_random_models"] = normalize_random_model_pool(body.connor_random_models)
+    if body.ambient_voice_mode is not None:
+        cfg["ambient_voice_mode"] = _normalize_ambient_mode(body.ambient_voice_mode)
+    if body.ambient_voice_aion_wake_word is not None:
+        cfg["ambient_voice_aion_wake_word"] = (body.ambient_voice_aion_wake_word or "").strip()[:120]
+    if body.ambient_voice_connor_wake_word is not None:
+        cfg["ambient_voice_connor_wake_word"] = (body.ambient_voice_connor_wake_word or "").strip()[:120]
     if body.ambient_voice_wake_word is not None:
         cfg["ambient_voice_wake_word"] = (body.ambient_voice_wake_word or "").strip() or "现在立刻唤醒"
     if body.ambient_voice_stop_word is not None:
         cfg["ambient_voice_stop_word"] = (body.ambient_voice_stop_word or "").strip() or "结束立刻唤醒"
     if body.ambient_voice_min_chars is not None:
-        cfg["ambient_voice_min_chars"] = _clamp_int(body.ambient_voice_min_chars, 500, 80, 2000)
+        cfg["ambient_voice_min_chars"] = _clamp_int(body.ambient_voice_min_chars, 500, 40, 2000)
     if body.ambient_voice_interval_seconds is not None:
-        cfg["ambient_voice_interval_seconds"] = _clamp_int(body.ambient_voice_interval_seconds, 120, 20, 600)
+        cfg["ambient_voice_interval_seconds"] = _clamp_int(body.ambient_voice_interval_seconds, 120, 15, 600)
     if body.ambient_voice_cooldown_seconds is not None:
-        cfg["ambient_voice_cooldown_seconds"] = _clamp_int(body.ambient_voice_cooldown_seconds, 180, 30, 1800)
+        cfg["ambient_voice_cooldown_seconds"] = _clamp_int(body.ambient_voice_cooldown_seconds, 180, 20, 1800)
+    if body.ambient_voice_followup_seconds is not None:
+        cfg["ambient_voice_followup_seconds"] = _clamp_int(body.ambient_voice_followup_seconds, 0, 0, 60)
     return cfg
 
 
@@ -3214,12 +3392,15 @@ async def update_room(room_id: str, body: RoomUpdate):
 
 @router.delete("/rooms/{room_id}")
 async def delete_room(room_id: str):
+    import antigravity_acp
+    antigravity_acp.bump_session_epoch(f"chatroom:{room_id}")
     async with get_db() as db:
         await db.execute("PRAGMA foreign_keys = ON")
         await db.execute("DELETE FROM chatroom_rooms WHERE id=?", (room_id,))
         # 清理锚点（记忆跨房间共享，不随房间删除）
         await db.execute("DELETE FROM chatroom_digest_anchors WHERE room_id=?", (room_id,))
         await db.commit()
+    await antigravity_acp.invalidate_session(f"chatroom:{room_id}")
     await manager.broadcast({"type": "chatroom_room_deleted", "data": {"id": room_id}})
     return {"ok": True}
 
@@ -3333,6 +3514,8 @@ async def delete_message(msg_id: str):
         cur = await db.execute("SELECT room_id FROM chatroom_messages WHERE id=?", (msg_id,))
         row = await cur.fetchone()
         if row:
+            import antigravity_acp
+            antigravity_acp.bump_session_epoch(f"chatroom:{row['room_id']}")
             await db.execute("DELETE FROM chatroom_messages WHERE id=?", (msg_id,))
             await clear_message_reactions_and_reads(db, "chatroom", [msg_id])
             await db.commit()
@@ -3357,6 +3540,8 @@ async def update_message(msg_id: str, body: MsgUpdate):
         await db.commit()
         data = _chatroom_message_dict(msg)
         data["content"] = body.content
+    import antigravity_acp
+    antigravity_acp.bump_session_epoch(f"chatroom:{data['room_id']}")
     await broadcast_synced(manager, {"type": "chatroom_msg_updated", "data": data})
     return {"ok": True, "message": data}
 
@@ -3833,7 +4018,7 @@ async def ambient_voice_evaluate(room_id: str, body: AmbientVoiceEvaluate):
     if not listener.get("active") and listener_client_id:
         return {"ok": True, "triggered": False, "skipped": "listener_expired", "listener": listener}
 
-    room, _ = await _load_room_and_messages(room_id, limit=5)
+    room, recent_msgs = await _load_room_and_messages(room_id, limit=8)
     if not room:
         return {"ok": False, "triggered": False, "error": "room_not_found"}
     if room.get("type") != "group":
@@ -3844,9 +4029,27 @@ async def ambient_voice_evaluate(room_id: str, body: AmbientVoiceEvaluate):
         return {"ok": True, "triggered": False, "skipped": "already_generating", "debug": debug_payload}
 
     forced = bool(body.forced)
+    effective_mode = _normalize_ambient_mode(body.ambient_mode or cfg.get("ambient_voice_mode"))
+    target_speaker = _normalize_ambient_speaker(body.target_speaker)
+    raw_trigger_kind = str(body.trigger_kind or "").strip()
     source_label = (body.listener_label or body.listener_source or "当前设备麦克风").strip()[:80]
+    if not forced and effective_mode == "wake_only":
+        debug_payload = await _emit_ambient_voice_debug(
+            room_id=room_id,
+            transcript=transcript,
+            skipped="wake_only",
+            decision={
+                "should_wake": False,
+                "reason": "仅唤醒词模式",
+                "ambient_mode": effective_mode,
+                "source_label": source_label,
+                "source": (body.listener_source or "").strip()[:40],
+            },
+        )
+        return {"ok": True, "triggered": False, "skipped": "wake_only", "debug": debug_payload}
+
     now = time.time()
-    cooldown = _clamp_int(cfg.get("ambient_voice_cooldown_seconds"), 180, 30, 1800)
+    cooldown = _clamp_int(cfg.get("ambient_voice_cooldown_seconds"), 180, 20, 1800)
     last = _AMBIENT_LAST_TRIGGER_BY_ROOM.get(room_id, 0)
     if not forced and last and now - last < cooldown:
         remaining = max(0, int(cooldown - (now - last)))
@@ -3858,6 +4061,7 @@ async def ambient_voice_evaluate(room_id: str, body: AmbientVoiceEvaluate):
                 "should_wake": False,
                 "reason": f"冷却中，剩余 {remaining} 秒",
                 "importance": 0.0,
+                "ambient_mode": effective_mode,
                 "source_label": source_label,
                 "source": (body.listener_source or "").strip()[:40],
             },
@@ -3871,16 +4075,33 @@ async def ambient_voice_evaluate(room_id: str, body: AmbientVoiceEvaluate):
         }
 
     if forced:
+        if target_speaker:
+            speaker = target_speaker
+            trigger_kind = raw_trigger_kind or "dedicated_wake"
+            wake_reason = "followup" if trigger_kind == "followup" else f"dedicated_wake:{target_speaker}"
+        else:
+            speaker, wake_reason = await _pick_ambient_wake_speaker(
+                transcript, timeline, recent_messages=recent_msgs,
+            )
+            trigger_kind = raw_trigger_kind or "wake_word"
         decision = {
             "should_wake": True,
-            "topic": "即时语音唤醒",
+            "speaker": speaker,
+            "scene": "direct_call",
+            "topic": "语音续聊" if trigger_kind == "followup" else "即时语音唤醒",
             "summary": transcript[:600],
-            "reason": "wake_word",
+            "reason": wake_reason,
             "importance": 1.0,
         }
     else:
-        decision = await _judge_ambient_voice(transcript, timeline)
+        trigger_kind = "sentinel"
+        decision = await _judge_ambient_voice(
+            transcript, timeline, recent_messages=recent_msgs, ambient_mode=effective_mode,
+        )
+        speaker = _normalize_ambient_speaker(decision.get("speaker")) or random.choice(["aion", "connor"])
     decision["timeline"] = timeline
+    decision["ambient_mode"] = effective_mode
+    decision["trigger_kind"] = trigger_kind
     decision["source_label"] = source_label
     decision["source"] = (body.listener_source or "").strip()[:40]
     if not forced:
@@ -3893,7 +4114,6 @@ async def ambient_voice_evaluate(room_id: str, body: AmbientVoiceEvaluate):
             )
             return {"ok": True, "triggered": False, "decision": decision, "debug": debug_payload}
 
-    speaker = random.choice(["aion", "connor"])
     debug_payload = await _emit_ambient_voice_debug(
         room_id=room_id,
         transcript=transcript,
@@ -3923,6 +4143,7 @@ async def ambient_voice_evaluate(room_id: str, body: AmbientVoiceEvaluate):
         "ok": True,
         "triggered": True,
         "speaker": speaker,
+        "trigger_kind": trigger_kind,
         "decision": decision,
         "forced": forced,
         "debug": debug_payload,
@@ -3968,6 +4189,8 @@ async def edit_resend_chatroom_message(msg_id: str, body: MsgEditResend):
         updated["attachments"] = json.loads(updated.get("attachments") or "[]") if updated.get("attachments") else []
     except Exception:
         updated["attachments"] = []
+    import antigravity_acp
+    antigravity_acp.bump_session_epoch(f"chatroom:{room_id}")
     await broadcast_synced(manager, {"type": "chatroom_msg_updated", "data": updated})
     await broadcast_reaction_update("chatroom", room_id, msg_id, {"reactions": [], "read_receipts": []})
     for lm in later_msgs:
@@ -4045,6 +4268,8 @@ async def regenerate_chatroom_message(msg_id: str, body: MsgRegenerate):
         await db.execute("UPDATE chatroom_rooms SET updated_at=? WHERE id=?", (time.time(), room_id))
         await db.commit()
 
+    import antigravity_acp
+    antigravity_acp.bump_session_epoch(f"chatroom:{room_id}")
     await broadcast_synced(manager, {"type": "chatroom_msg_deleted", "data": {"id": msg_id, "room_id": room_id}})
 
     room, msgs = await _load_room_and_messages(room_id)
@@ -4468,7 +4693,10 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
     has_error = False
     error_text = None
     tts_from_model = True
-    usage_meta: dict = {"_room_log":{"room_id":room_id,"msg_id":aion_msg_id,"actor":"aion","model_key":model_key,"random_pool":bool(random_pool)}}
+    usage_meta: dict = {
+        "_room_log": {"room_id": room_id, "msg_id": aion_msg_id, "actor": "aion", "model_key": model_key, "random_pool": bool(random_pool)},
+        "_agy_session": {"key": f"chatroom:{room_id}", "kind": "chat", "pending_ai_msg_id": aion_msg_id},
+    }
     transport_mode = resolve_model_transport_mode(model_key)
     live_tts = None
     if transport_mode == "safe_live" and tts_enabled and tts_voice:

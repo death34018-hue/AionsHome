@@ -124,6 +124,7 @@ class CodexCliMinimalModeTests(unittest.TestCase):
         self.assertEqual(parsed["web_search"], "disabled")
         self.assertEqual(parsed["model_reasoning_summary"], ai_providers._codex_reasoning_summary())
         self.assertTrue(parsed["features"]["view_image"])
+        self.assertFalse(parsed["features"]["tool_suggest"])
         self.assertFalse(parsed["tools"]["experimental_request_user_input"]["enabled"])
         self.assertFalse(parsed["tools"]["update_plan"]["enabled"])
         self.assertEqual(

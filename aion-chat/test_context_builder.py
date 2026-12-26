@@ -86,6 +86,39 @@ def test_lounge_report_summary_remains_visible_in_later_model_timeline():
     assert any(summary in item["content"] for item in rendered)
 
 
+def test_reply_failure_placeholders_are_excluded_from_model_timeline():
+    messages = [
+        {"source": "group", "sender": "user", "content": "早安", "created_at": 1, "attachments": "[]"},
+        {
+            "source": "group",
+            "sender": "connor",
+            "content": "Connor 本次回复失败：[CodexCLI错误] Reconnecting... 1/5",
+            "created_at": 2,
+            "attachments": json.dumps([{"type": "chatroom_reply_failure", "sender": "connor"}]),
+        },
+        {
+            "source": "group",
+            "sender": "connor",
+            "content": "Connor 本次回复超时，请重试。",
+            "created_at": 3,
+            "attachments": [{"type": "chatroom_reply_failure", "sender": "connor"}],
+        },
+        {"source": "group", "sender": "aion", "content": "早安，小鬣狗。", "created_at": 4, "attachments": []},
+    ]
+    with (
+        patch("context_builder.load_worldbook", return_value={"ai_name": "Aion", "user_name": "Ithil"}),
+        patch("chatroom.load_chatroom_config", return_value={"connor_name": "Connor"}),
+    ):
+        rendered = render_merged_timeline(messages, "connor")
+
+    combined = "\n".join(item["content"] for item in rendered)
+    assert "早安" in combined
+    assert "早安，小鬣狗。" in combined
+    assert "本次回复失败" not in combined
+    assert "Reconnecting" not in combined
+    assert "本次回复超时" not in combined
+
+
 class GroupWindowContinuityTest(unittest.IsolatedAsyncioTestCase):
     async def test_new_group_uses_global_timeline_and_configured_limit(self):
         import chatroom

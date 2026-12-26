@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -41,6 +42,18 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
             "metadata": '{"autonomy_wake_internal":true}', "actor": "aion", "title": "查看了监控",
         }
         self.assertIsNone(autonomy._idle_event_home_title(row, set(), set()))
+
+    async def test_collect_drops_provider_error_output_and_keeps_normal_text(self):
+        async def err_stream():
+            yield "[CodexCLI错误] 连接中断，自动重连未成功"
+
+        async def ok_stream():
+            yield "\x00CLI_STATUS:connecting"
+            yield "正常"
+            yield "回复"
+
+        self.assertEqual(await autonomy._collect(err_stream()), "")
+        self.assertEqual(await autonomy._collect(ok_stream()), "正常回复")
 
     def test_old_private_chat_wake_summary_uses_objective_timeline_title(self):
         from routes import activity
@@ -335,20 +348,76 @@ class IndependentAutonomyTests(unittest.IsolatedAsyncioTestCase):
     async def test_due_wake_defers_to_chat_quiet_window_when_user_recently_chatted(self):
         manager = autonomy.IdleAutonomyManager()
         timer = {"actor": "connor", "enabled": True, "timer_started_at": 1_000, "next_wake_at": 1_950}
+        other_timer = {"actor": "aion", "enabled": True, "next_wake_at": None}
+
+        async def get_cfg(actor):
+            return timer if actor == "connor" else other_timer
+
         with patch.object(autonomy.time, "time", return_value=2_000), \
-             patch.object(autonomy, "get_actor_config", new=AsyncMock(return_value=timer)), \
+             patch.object(autonomy, "get_actor_config", side_effect=get_cfg), \
              patch.object(autonomy, "_latest_user_message_ts_for_actor", new=AsyncMock(return_value=1_500)), \
              patch.object(autonomy, "defer_actor_wake", new=AsyncMock()) as defer, \
              patch.object(autonomy, "claim_due_wake", new=AsyncMock()) as claim, \
              patch.object(autonomy, "schedule_actor_wake", new=AsyncMock()) as schedule:
             result = await manager.run_actor_once("connor", manual=False)
 
-        expected_until = 1_500 + autonomy.CHAT_QUIET_MINUTES * 60
+        quiet_min = 1_500 + autonomy.CHAT_QUIET_MINUTES * 60
+        quiet_max = quiet_min + autonomy.CHAT_QUIET_JITTER_MAX_MINUTES * 60
         self.assertEqual("active_chat_deferred", result["skipped"])
-        self.assertEqual(expected_until, result["deferred_until"])
-        defer.assert_awaited_once_with("connor", wake_at=expected_until)
+        self.assertGreaterEqual(result["deferred_until"], quiet_min)
+        self.assertLessEqual(result["deferred_until"], quiet_max)
+        defer.assert_awaited_once_with("connor", wake_at=result["deferred_until"])
         claim.assert_not_awaited()
         schedule.assert_not_awaited()
+
+    async def test_concurrent_active_chat_deferrals_stagger_actors_apart(self):
+        quiet_min = 1_500 + autonomy.CHAT_QUIET_MINUTES * 60
+        quiet_max = quiet_min + autonomy.CHAT_QUIET_JITTER_MAX_MINUTES * 60
+        min_stagger = autonomy.CHAT_DEFER_MIN_STAGGER_MINUTES * 60
+        for _ in range(20):
+            manager = autonomy.IdleAutonomyManager()
+            configs = {
+                "aion": {"actor": "aion", "enabled": True, "timer_started_at": 1_000, "next_wake_at": 1_950.0},
+                "connor": {"actor": "connor", "enabled": True, "timer_started_at": 1_000, "next_wake_at": 1_950.0},
+            }
+
+            async def get_cfg(actor):
+                return dict(configs[actor])
+
+            async def defer_wake(actor, *, wake_at):
+                if wake_at > configs[actor]["next_wake_at"]:
+                    configs[actor]["next_wake_at"] = float(wake_at)
+                return dict(configs[actor])
+
+            with patch.object(autonomy.time, "time", return_value=2_000), \
+                 patch.object(autonomy, "get_actor_config", side_effect=get_cfg), \
+                 patch.object(autonomy, "_latest_user_message_ts_for_actor", new=AsyncMock(return_value=1_500)), \
+                 patch.object(autonomy, "defer_actor_wake", side_effect=defer_wake):
+                aion_res, connor_res = await asyncio.gather(
+                    manager.run_actor_once("aion", manual=False),
+                    manager.run_actor_once("connor", manual=False),
+                )
+
+            self.assertEqual("active_chat_deferred", aion_res["skipped"])
+            self.assertEqual("active_chat_deferred", connor_res["skipped"])
+            for wake in (aion_res["deferred_until"], connor_res["deferred_until"]):
+                self.assertGreaterEqual(wake, quiet_min)
+                self.assertLessEqual(wake, quiet_max)
+            self.assertGreaterEqual(
+                abs(aion_res["deferred_until"] - connor_res["deferred_until"]),
+                min_stagger,
+            )
+
+    def test_compute_active_chat_deferred_wake_avoids_other_actor_collision(self):
+        base = 2_400.0
+        max_wake = base + autonomy.CHAT_QUIET_JITTER_MAX_MINUTES * 60
+        min_stagger = autonomy.CHAT_DEFER_MIN_STAGGER_MINUTES * 60
+        for other_wake in (base, (base + max_wake) / 2, max_wake):
+            for _ in range(10):
+                wake = autonomy._compute_active_chat_deferred_wake(base, other_wake_at=other_wake)
+                self.assertGreaterEqual(wake, base)
+                self.assertLessEqual(wake, max_wake)
+                self.assertGreaterEqual(abs(wake - other_wake), min_stagger)
 
     async def test_actor_chat_timestamps_are_isolated_for_private_and_shared_for_group(self):
         async with aiosqlite.connect(":memory:") as db:

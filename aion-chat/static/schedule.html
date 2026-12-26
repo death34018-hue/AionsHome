@@ -59,6 +59,13 @@ body[data-theme="dark"] .schedule-page { --sch-muted:#c5c9ef; --sch-subtle:#aeb5
 .sch-add-row2 select { flex-shrink:0; min-height:46px; padding:8px 10px; border:1px solid var(--border); border-radius:12px; background:var(--surface2); color:var(--text); font-size:14px; }
 .sch-add-row2 button { flex-shrink:0; min-height:46px; padding:8px 18px; border:none; border-radius:12px; background:var(--sch-add-bg); color:var(--sch-add-fg); font-size:14px; font-weight:700; white-space:nowrap; cursor:pointer; box-shadow:none; }
 .sch-add-row2 button:active { filter:brightness(.95); }
+.sch-voice-row { display:flex; gap:8px; align-items:center; margin-bottom:8px; }
+.sch-voice-row[hidden] { display:none; }
+.sch-voice-row select { flex-shrink:0; min-height:42px; padding:6px 10px; border:1px solid var(--border); border-radius:12px; background:var(--surface2); color:var(--text); font-size:13px; }
+.sch-voice-row input { flex:1; min-width:0; min-height:42px; margin-bottom:0 !important; padding:8px 12px; border:1px solid var(--border); border-radius:12px; background:var(--surface2); color:var(--text); font-size:14px; }
+.sch-voice-meta { display:flex; align-items:center; gap:6px; margin-top:6px; font-size:12px; color:var(--sch-subtle); }
+.sch-voice-text { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sch-voice-play { flex-shrink:0; border:1px solid var(--border); border-radius:999px; background:var(--surface2); color:var(--sch-accent-text); font-size:11px; font-weight:600; padding:2px 9px; cursor:pointer; }
 .sch-add-section input:focus,.sch-add-section select:focus { border-color:var(--accent); outline:2px solid color-mix(in srgb,var(--accent) 18%,transparent); outline-offset:1px; }
 
 /* 快捷备忘 */
@@ -197,9 +204,16 @@ body[data-theme="dark"] .schedule-page { --sch-muted:#c5c9ef; --sch-subtle:#aeb5
           <div class="sch-add-section">
             <div class="sch-add-title">添加一个新安排</div>
             <input type="text" id="schAddContent" placeholder="有什么需要提醒的事？" aria-label="日程内容">
+            <div class="sch-voice-row" id="schVoiceRow">
+              <select id="schAddVoiceSpeaker" aria-label="提醒语音人">
+                <option value="aion">Aion 语音</option>
+                <option value="connor">Connor 语音</option>
+              </select>
+              <input type="text" id="schAddVoiceText" placeholder="提醒台词（留空播默认语音）" aria-label="闹铃语音台词">
+            </div>
             <div class="sch-add-row2">
               <input type="datetime-local" id="schAddTime" aria-label="提醒时间">
-              <select id="schAddType" aria-label="日程类型">
+              <select id="schAddType" aria-label="日程类型" onchange="toggleScheduleVoiceRow()">
                 <option value="alarm">🔔 闹铃</option>
                 <option value="reminder">📋 日程</option>
                 <option value="monitor">👁 监督</option>
@@ -235,7 +249,7 @@ body[data-theme="dark"] .schedule-page { --sch-muted:#c5c9ef; --sch-subtle:#aeb5
 </div>
 <script src="/static/theme.js?v=theme-20260606"></script>
 <script src="/static/common.js?v=20261206-weaknet"></script>
-<script src="/static/schedule-ui.js?v=20261107-unified"></script>
+<script src="/static/schedule-ui.js?v=20261223-alarm"></script>
 <script src="/static/routine-ui.js?v=20261206-weaknet"></script>
 <script>
 const sharedScheduleStorage = {
@@ -605,12 +619,20 @@ async function addScheduleManual() {
   const content = $("schAddContent").value.trim();
   const triggerAt = $("schAddTime").value;
   const type = $("schAddType").value;
+  const voiceSpeaker = type === "alarm" ? ($("schAddVoiceSpeaker")?.value || "aion") : "";
+  const voiceText = type === "alarm" ? ($("schAddVoiceText")?.value.trim() || "") : "";
   if (!content || !triggerAt) { alert("请填写内容和时间"); return; }
   try {
-    const created = await api("POST", "/api/schedules", { type, trigger_at: triggerAt, content });
+    const payload = { type, trigger_at: triggerAt, content };
+    if (type === "alarm") {
+      payload.voice_speaker = voiceSpeaker;
+      payload.voice_text = voiceText;
+    }
+    const created = await api("POST", "/api/schedules", payload);
     lastSelfScheduleWriteAt = Date.now();
     $("schAddContent").value = "";
     $("schAddTime").value = "";
+    if ($("schAddVoiceText")) $("schAddVoiceText").value = "";
     if (created && created.id) {
       activeSchedules = [...activeSchedules.filter(item => item.id !== created.id), created]
         .sort((a, b) => String(a.trigger_at || '').localeCompare(String(b.trigger_at || '')));
@@ -620,9 +642,46 @@ async function addScheduleManual() {
       loadActiveSchedulesOnly();
     }
     switchScheduleTab("active");
-    showToast("✅ 已添加");
+    showToast(type === "alarm" && voiceText ? "✅ 已添加，正在合成语音" : "✅ 已添加");
   } catch(e) { alert("添加失败：" + e.message); }
 }
+
+function toggleScheduleVoiceRow() {
+  const row = $("schVoiceRow");
+  if (row) row.hidden = $("schAddType")?.value !== "alarm";
+}
+
+let _alarmPreviewAudio = null;
+function previewAlarmAudio(url) {
+  if (_alarmPreviewAudio) {
+    try { _alarmPreviewAudio.pause(); } catch (_) {}
+    _alarmPreviewAudio = null;
+  }
+  const src = url || "/public/alarm_default.mp3";
+  const audio = new Audio(src);
+  _alarmPreviewAudio = audio;
+  audio.onerror = () => {
+    if (src !== "/public/alarm_default.mp3") {
+      new Audio("/public/alarm_default.mp3").play().catch(() => {});
+    }
+  };
+  audio.play().catch(() => {});
+}
+
+(function loadAlarmVoiceNames() {
+  toggleScheduleVoiceRow();
+  fetch("/api/chatroom/config")
+    .then(r => r.json())
+    .then(cfg => {
+      const sel = $("schAddVoiceSpeaker");
+      if (!sel || !cfg) return;
+      const aionOpt = sel.querySelector('option[value="aion"]');
+      const connorOpt = sel.querySelector('option[value="connor"]');
+      if (aionOpt && cfg.ai_name) aionOpt.textContent = cfg.ai_name + " 语音";
+      if (connorOpt && cfg.connor_name) connorOpt.textContent = cfg.connor_name + " 语音";
+    })
+    .catch(() => {});
+})();
 
 async function deleteSchedule(id) {
   if (!confirm("确定删除此日程？")) return;

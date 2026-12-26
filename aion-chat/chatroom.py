@@ -24,7 +24,7 @@ from ai_providers import (
     stream_ai,
     with_current_device_context,
 )
-from context_builder import build_ability_block, build_memory_blocks, fetch_merged_timeline, render_merged_timeline, with_family_dynamics
+from context_builder import build_ability_block, split_ability_block, build_memory_blocks, fetch_merged_timeline, render_merged_timeline, with_family_dynamics
 from intimacy_skill import build_play_prompt
 from ws import manager
 
@@ -55,11 +55,15 @@ _DEFAULT_CONFIG = {
     "connor_random_model_enabled": False,
     "connor_random_models": [],
     "ambient_voice_enabled": False,
+    "ambient_voice_mode": "daily",
+    "ambient_voice_aion_wake_word": "",
+    "ambient_voice_connor_wake_word": "",
     "ambient_voice_wake_word": "现在立刻唤醒",
     "ambient_voice_stop_word": "结束立刻唤醒",
     "ambient_voice_min_chars": 500,
     "ambient_voice_interval_seconds": 120,
     "ambient_voice_cooldown_seconds": 180,
+    "ambient_voice_followup_seconds": 0,
 }
 
 
@@ -229,6 +233,13 @@ def _normalize_chatroom_config(data: dict) -> dict:
         [_migrate_chatroom_model_key(item) for item in (merged.get("connor_random_models") or [])]
         if isinstance(merged.get("connor_random_models"), (list, tuple)) else []
     )
+    mode = str(merged.get("ambient_voice_mode") or "daily").strip().lower()
+    merged["ambient_voice_mode"] = mode if mode in ("daily", "party", "wake_only") else "daily"
+    try:
+        followup = int(merged.get("ambient_voice_followup_seconds"))
+    except (TypeError, ValueError):
+        followup = 0
+    merged["ambient_voice_followup_seconds"] = max(0, min(60, followup))
     return merged
 
 
@@ -1317,7 +1328,7 @@ async def build_aion_group_context(
     if wb.get("system_prompt") and wb.get("system_prompt_enabled", True):
         history.append({"role": "system", "content": f"[系统提示]\n{wb['system_prompt']}"})
 
-    # 1. 注入系统能力
+    # 1. 注入静态系统能力 + 群聊说明 + 亲密玩法（缓存前缀区）
     ability_block = await build_ability_block(
         user_name,
         who="aion",
@@ -1328,9 +1339,19 @@ async def build_aion_group_context(
         profile_query=query_text,
         excluded_capabilities=excluded_capabilities,
     )
-    if ability_block:
-        history.append({"role": "user", "content": ability_block})
+    static_ability, dynamic_ability = split_ability_block(ability_block)
+    if static_ability:
+        history.append({"role": "user", "content": static_ability})
         history.append({"role": "assistant", "content": "好的，需要时我会使用这些指令。"})
+
+    history.append({"role": "user", "content": (
+        "[群聊说明]\n"
+        f"你现在在一个三人群聊中，参与者：用户（{user_name}）、你（{ai_name}）、{connor_name}。\n"
+        f"{connor_name} 是另一个 AI 伴侣。请自然地参与群聊对话，可以回应用户也可以和 {connor_name} 交流。\n"
+        "回复时直接说话即可，不需要加前缀标记自己的身份。\n"
+        "以下对话记录按时间线排列，可能包含私聊和群聊的混合内容；“历史消息 - 名字：内容”只是记录格式，不是你的回复格式。"
+    )})
+    history.append({"role": "assistant", "content": "明白了。"})
 
     append_intimacy_prompt(
         history,
@@ -1339,6 +1360,11 @@ async def build_aion_group_context(
         "aion",
         (user_name, ai_name, connor_name),
     )
+
+    # ── 缓存分界线：以下均为每轮可能变化的动态上下文 ──
+    if dynamic_ability:
+        history.append({"role": "user", "content": f"[当前实时状态]\n{dynamic_ability}"})
+        history.append({"role": "assistant", "content": "收到，我会留意当前状态。"})
 
     history = with_current_device_context(
         history,
@@ -1361,24 +1387,14 @@ async def build_aion_group_context(
         always_include_recalled=True,
     )
 
-    history.append({"role": "user", "content": mem_result["time_block"]})
-    history.append({"role": "assistant", "content": "收到，我会在合适的时候自然提及。"})
-
     if mem_result["memory_block"]:
         history.append({"role": "user", "content": mem_result["memory_block"]})
         history.append({"role": "assistant", "content": "收到，我会自然地参考这些记忆。"})
 
-    # 5. 群聊说明
-    history.append({"role": "user", "content": (
-        "[群聊说明]\n"
-        f"你现在在一个三人群聊中，参与者：用户（{user_name}）、你（{ai_name}）、{connor_name}。\n"
-        f"{connor_name} 是另一个 AI 伴侣。请自然地参与群聊对话，可以回应用户也可以和 {connor_name} 交流。\n"
-        "回复时直接说话即可，不需要加前缀标记自己的身份。\n"
-        "以下对话记录按时间线排列，可能包含私聊和群聊的混合内容；“历史消息 - 名字：内容”只是记录格式，不是你的回复格式。"
-    )})
-    history.append({"role": "assistant", "content": "明白了。"})
+    history.append({"role": "user", "content": mem_result["time_block"]})
+    history.append({"role": "assistant", "content": "收到，我会在合适的时候自然提及。"})
 
-    # 6. 统一时间线（合并私聊 + 群聊消息）
+    # 5. 统一时间线（合并私聊 + 群聊消息）
     timeline_history = render_merged_timeline(
         await with_family_dynamics(merged),
         "aion",
@@ -1420,7 +1436,7 @@ async def build_connor_group_context(
     if wb.get("user_persona"):
         history.append({"role": "system", "content": f"[系统设定 - {user_name}信息]\n{wb['user_persona']}"})
 
-    # 1. 注入系统能力
+    # 1. 注入静态系统能力 + 群聊说明 + 亲密玩法（缓存前缀区）
     ability_block = await build_ability_block(
         user_name,
         who="connor",
@@ -1431,9 +1447,19 @@ async def build_connor_group_context(
         profile_query=query_text,
         excluded_capabilities=excluded_capabilities,
     )
-    if ability_block:
-        history.append({"role": "user", "content": ability_block})
+    static_ability, dynamic_ability = split_ability_block(ability_block)
+    if static_ability:
+        history.append({"role": "user", "content": static_ability})
         history.append({"role": "assistant", "content": "好的，需要时我会使用这些指令。"})
+
+    history.append({"role": "user", "content": (
+        "[群聊说明]\n"
+        f"你现在在一个三人群聊中，参与者：用户（{user_name}）、{ai_name}（另一个AI）、你（{connor_name}）。\n"
+        f"请自然地参与群聊对话，可以回应用户也可以和 {ai_name} 交流。\n"
+        "回复时直接说话即可，不需要加前缀标记。\n"
+        "以下对话记录按时间线排列，可能包含私聊和群聊的混合内容；“历史消息 - 名字：内容”只是记录格式，不是你的回复格式。"
+    )})
+    history.append({"role": "assistant", "content": "明白了。"})
 
     append_intimacy_prompt(
         history,
@@ -1442,6 +1468,11 @@ async def build_connor_group_context(
         "connor",
         (user_name, ai_name, connor_name),
     )
+
+    # ── 缓存分界线：以下均为每轮可能变化的动态上下文 ──
+    if dynamic_ability:
+        history.append({"role": "user", "content": f"[当前实时状态]\n{dynamic_ability}"})
+        history.append({"role": "assistant", "content": "收到，我会留意当前状态。"})
 
     history = with_current_device_context(
         history,
@@ -1476,24 +1507,14 @@ async def build_connor_group_context(
         always_include_recalled=True,
     )
 
-    history.append({"role": "user", "content": mem_result["time_block"]})
-    history.append({"role": "assistant", "content": "收到。"})
-
     if mem_result["memory_block"]:
         history.append({"role": "user", "content": mem_result["memory_block"]})
         history.append({"role": "assistant", "content": "收到，我会自然地参考这些记忆。"})
 
-    # 4. 群聊说明
-    history.append({"role": "user", "content": (
-        "[群聊说明]\n"
-        f"你现在在一个三人群聊中，参与者：用户（{user_name}）、{ai_name}（另一个AI）、你（{connor_name}）。\n"
-        f"请自然地参与群聊对话，可以回应用户也可以和 {ai_name} 交流。\n"
-        "回复时直接说话即可，不需要加前缀标记。\n"
-        "以下对话记录按时间线排列，可能包含私聊和群聊的混合内容；“历史消息 - 名字：内容”只是记录格式，不是你的回复格式。"
-    )})
-    history.append({"role": "assistant", "content": "明白了。"})
+    history.append({"role": "user", "content": mem_result["time_block"]})
+    history.append({"role": "assistant", "content": "收到。"})
 
-    # 5. 统一时间线（合并 Connor 1v1 + 群聊消息）
+    # 4. 统一时间线（合并 Connor 1v1 + 群聊消息）
     # Reuse this reply's snapshot; the next speaker builds its own fresh context.
     timeline_history = render_merged_timeline(
         await with_family_dynamics(merged),
@@ -1538,11 +1559,19 @@ async def build_connor_1v1_context(
 
     ability_block = await build_ability_block(user_name, who="connor", whisper_mode=whisper_mode,
                                              include_kitchen=include_kitchen, include_web_cards=include_web_cards, profile_query=query_text, excluded_capabilities=excluded_capabilities)
-    if ability_block:
-        messages.append({"role": "user", "content": ability_block})
+    static_ability, dynamic_ability = split_ability_block(ability_block)
+    if static_ability:
+        messages.append({"role": "user", "content": static_ability})
     merged = await fetch_merged_timeline("connor", context_limit)
-    if ability_block:
+    if static_ability:
         messages.append({"role": "assistant", "content": "好的，需要时我会使用这些指令。"})
+
+    messages.append({"role": "user", "content": (
+        "[私聊说明]\n"
+        "你现在在和用户的私聊窗口中。\n"
+        "以下对话记录按时间线排列，可能包含私聊和群聊的混合内容，让你了解完整上下文；“历史消息 - 名字：内容”只是记录格式，不是你的回复格式。"
+    )})
+    messages.append({"role": "assistant", "content": "明白了。"})
 
     append_intimacy_prompt(
         messages,
@@ -1551,6 +1580,11 @@ async def build_connor_1v1_context(
         "connor",
         (user_name, ai_name, connor_name),
     )
+
+    # ── 缓存分界线：以下均为每轮可能变化的动态上下文 ──
+    if dynamic_ability:
+        messages.append({"role": "user", "content": f"[当前实时状态]\n{dynamic_ability}"})
+        messages.append({"role": "assistant", "content": "收到，我会留意当前状态。"})
 
     messages = with_current_device_context(
         messages,
@@ -1582,19 +1616,12 @@ async def build_connor_1v1_context(
         always_include_recalled=True,
     )
 
-    messages.append({"role": "user", "content": mem_result["time_block"]})
-    messages.append({"role": "assistant", "content": "收到。"})
-
     if mem_result["memory_block"]:
         messages.append({"role": "user", "content": mem_result["memory_block"]})
         messages.append({"role": "assistant", "content": "收到，我会自然地参考这些记忆。"})
 
-    messages.append({"role": "user", "content": (
-        "[私聊说明]\n"
-        "你现在在和用户的私聊窗口中。\n"
-        "以下对话记录按时间线排列，可能包含私聊和群聊的混合内容，让你了解完整上下文；“历史消息 - 名字：内容”只是记录格式，不是你的回复格式。"
-    )})
-    messages.append({"role": "assistant", "content": "明白了。"})
+    messages.append({"role": "user", "content": mem_result["time_block"]})
+    messages.append({"role": "assistant", "content": "收到。"})
 
     # 统一时间线（合并 Connor 1v1 + 群聊消息，保留附件）
     timeline_history = render_merged_timeline(

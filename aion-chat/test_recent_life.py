@@ -155,12 +155,32 @@ class RecentLifePolicyTests(unittest.TestCase):
         doc = {'entries': {}}
         sentinel_text = sentinel_prompt(doc, [], {}, '', 'Mira')
         self.assertNotIn('大模型后续会二次校对', sentinel_text)
+        self.assertIn('"sustained":true', sentinel_text)
         for text in (sentinel_text, digest_prompt(doc, 'Sol', 'Mira')):
             self.assertIn('5天', text)
             self.assertIn('14天', text)
             self.assertIn('下一步', text)
             self.assertIn('10', text)
             self.assertNotIn('profile 核心画像', text)
+
+    def test_state_entry_accepts_string_sustained_or_multi_day_duration(self):
+        now = time.time()
+        doc = {'entries': {}}
+        updates = [
+            {'category': 'recent', 'subcategory': 'state', 'kind': 'context',
+             'sustained': 'true', 'content': '这几天换季过敏有点犯困', 'reason': '近期需留意状态', 'sources': ['U1']},
+            {'category': 'recent', 'subcategory': 'state', 'kind': 'context',
+             'duration_days': 4, 'content': '换了新枕头开始实测睡眠', 'reason': '近几天需观察体验', 'sources': ['U1']},
+            {'category': 'recent', 'subcategory': 'state', 'kind': 'context',
+             'content': '午饭吃了番茄蛋面', 'reason': '日常吃喝', 'sources': ['U1']},
+        ]
+        profile._apply_analysis(doc, {'updates': updates}, {'U1': 'private:one'}, {'source_ts': now})
+        self.assertEqual(doc['_analysis_errors'], [])
+        self.assertEqual(
+            [e['content'] for e in doc['entries'].values()],
+            ['这几天换季过敏有点犯困', '换了新枕头开始实测睡眠'],
+        )
+        self.assertTrue(all(e['sustained'] is True for e in doc['entries'].values()))
 
     def test_render_context_marks_silent_days_and_pending_confirmation(self):
         now = time.time()

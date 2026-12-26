@@ -10,9 +10,11 @@ from pydantic import BaseModel
 from typing import Optional
 
 from config import (
+    DEFAULT_CAM_CFG,
     SCREENSHOTS_DIR,
     MONITOR_LOGS_DIR,
     normalize_camera_wake_mode,
+    normalize_hhmm,
     save_cam_config,
 )
 from camera import cam, detect_cameras, read_monitor_logs
@@ -30,6 +32,9 @@ class CamConfigUpdate(BaseModel):
     quiet_hours_enabled: Optional[bool] = None
     quiet_hours_start: Optional[str] = None
     quiet_hours_end: Optional[str] = None
+    alert_sound_quiet_enabled: Optional[bool] = None
+    alert_sound_quiet_start: Optional[str] = None
+    alert_sound_quiet_end: Optional[str] = None
     esp32_cam_url: Optional[str] = None
     wake_mode: Optional[str] = None
 
@@ -69,6 +74,16 @@ async def cam_status():
         "quiet_hours_start": cam.cfg.get("quiet_hours_start", "00:00"),
         "quiet_hours_end": cam.cfg.get("quiet_hours_end", "09:00"),
         "is_quiet_hours": cam._is_quiet_hours(),
+        "alert_sound_quiet_enabled": bool(cam.cfg.get("alert_sound_quiet_enabled", False)),
+        "alert_sound_quiet_start": cam.cfg.get(
+            "alert_sound_quiet_start",
+            DEFAULT_CAM_CFG["alert_sound_quiet_start"],
+        ),
+        "alert_sound_quiet_end": cam.cfg.get(
+            "alert_sound_quiet_end",
+            DEFAULT_CAM_CFG["alert_sound_quiet_end"],
+        ),
+        "is_alert_sound_muted": cam.is_alert_sound_muted(),
         "next_capture_in": round(remaining),
         "wake_mode": normalize_camera_wake_mode(cam.cfg.get("wake_mode")),
         "ai_name": ai_name,
@@ -132,12 +147,24 @@ async def update_cam_config(body: CamConfigUpdate):
         cam.cfg["quiet_hours_start"] = body.quiet_hours_start
     if body.quiet_hours_end is not None:
         cam.cfg["quiet_hours_end"] = body.quiet_hours_end
+    if body.alert_sound_quiet_enabled is not None:
+        cam.cfg["alert_sound_quiet_enabled"] = bool(body.alert_sound_quiet_enabled)
+    if body.alert_sound_quiet_start is not None:
+        cam.cfg["alert_sound_quiet_start"] = normalize_hhmm(
+            body.alert_sound_quiet_start,
+            cam.cfg.get("alert_sound_quiet_start", DEFAULT_CAM_CFG["alert_sound_quiet_start"]),
+        )
+    if body.alert_sound_quiet_end is not None:
+        cam.cfg["alert_sound_quiet_end"] = normalize_hhmm(
+            body.alert_sound_quiet_end,
+            cam.cfg.get("alert_sound_quiet_end", DEFAULT_CAM_CFG["alert_sound_quiet_end"]),
+        )
     if body.esp32_cam_url is not None:
         cam.cfg["esp32_cam_url"] = body.esp32_cam_url.strip()
     if body.wake_mode is not None:
         cam.cfg["wake_mode"] = normalize_camera_wake_mode(body.wake_mode)
     save_cam_config(cam.cfg)
-    return {"ok": True}
+    return {"ok": True, "is_alert_sound_muted": cam.is_alert_sound_muted()}
 
 @router.get("/api/cam/frame")
 async def cam_frame():

@@ -848,7 +848,7 @@ body[data-theme="light"] .image-preset-badge {
     <div class="settings-dock">
       <div class="dock-actions">
         <button class="action-btn secondary" onclick="location.href='/'">取消</button>
-        <button class="action-btn primary" onclick="saveSettings()">保存全部设置</button>
+        <button class="action-btn primary" id="saveAllSettingsBtn" onclick="saveSettings()" disabled>保存全部设置</button>
       </div>
     </div>
 
@@ -1035,6 +1035,11 @@ body[data-theme="light"] .image-preset-badge {
           开启精简去壳模式（剥离 AGY 官方默认提示词与内置工具）
         </label>
         <p class="hint">默认关闭：保留 AGY 官方完整系统提示词与原生工具（仅隔离本机开发插件/MCP，并用 Hook 拦截误触），更贴合官方条款；每轮多约 5k 输入 token。若感觉新模型语气偏差，可打开切回原精简模式。保存后下一轮对话自动热切换，无需重启，建议稳定使用勿频繁来回开关。</p>
+        <label class="check-field" style="margin-top:10px;">
+          <input type="checkbox" id="agyReuseSessionInput" onchange="updateAgyStripPromptSummary()">
+          复用 AGY ACP 对话窗口（私聊 / 群聊 / 游戏同窗续聊，推荐）
+        </label>
+        <p class="hint">默认开启：避免每句新建并立刻关闭会话，让主聊（含闹铃/监督/监控）与牌局台球在同一窗口内自然续聊；遇到重生成、编辑、删除、报错、取消、人设变更或达到轮数/token/闲置上限时会自动换新窗。关闭后立刻切回单轮无状态模式。</p>
       </div>
     </details>
 
@@ -1333,6 +1338,14 @@ if (!window.AionLocalVoice.available()) {
 var customModelRoutes = [];
 var imageGenPresets = [];
 var imageGenActivePresetId = "";
+var settingsLoaded = false;
+var settingsLoadError = "";
+
+function setSettingsSaveUnlocked(unlocked) {
+  settingsLoaded = !!unlocked;
+  var btn = $("saveAllSettingsBtn");
+  if (btn) btn.disabled = !settingsLoaded;
+}
 
 function escHtml(value) {
   var div = document.createElement("div");
@@ -1360,10 +1373,13 @@ function collectModelTransportModes() {
 function updateAgyStripPromptSummary() {
   var el = $("agyStripPromptSummary");
   var input = $("agyStripPromptInput");
+  var reuseInput = $("agyReuseSessionInput");
   if (!el || !input) return;
-  el.textContent = input.checked
+  var modeText = input.checked
     ? "精简去壳模式（剥离官方提示词，省约 5k token）"
     : "标准官方模式（保留官方提示词与工具，推荐）";
+  var reuseText = (reuseInput && !reuseInput.checked) ? " · 单轮无状态" : " · 复用窗口";
+  el.textContent = modeText + reuseText;
 }
 
 function newCustomModel() {
@@ -1871,92 +1887,6 @@ function updateAsrProviderUi(usePreset) {
   }
 }
 
-(async function init() {
-  var s = await api("GET", "/api/settings");
-  $("geminiKeyInput").value = s.gemini_key || "";
-  $("geminiFreeKeyInput").value = s.gemini_free_key || "";
-  $("sentinelRouteInput").value = s.sentinel_route === "codex_luna" ? "codex_luna" : "original";
-  $("sentinelBaseUrlInput").value = s.sentinel_base_url || "";
-  $("sentinelApiKeyInput").value = s.sentinel_api_key || "";
-  $("sentinelModelInput").value = s.sentinel_model || "";
-  updateSentinelRouteUi();
-  $("embeddingBaseUrlInput").value = s.embedding_base_url || "";
-  $("embeddingApiKeyInput").value = s.embedding_api_key || "";
-  $("embeddingModelInput").value = s.embedding_model || "";
-  $("imageGenProviderInput").value = ["codex", "flowai", "gemini"].includes(s.image_gen_provider) ? s.image_gen_provider : "existing";
-  var flowModel = s.flowai_image_model || "gpt_image2_5_flare";
-  var flowSelect = $("flowaiModelInput");
-  flowSelect.value = flowModel;
-  if (flowSelect.selectedIndex === -1) {
-    flowSelect.value = "";
-    $("flowaiCustomModelInput").value = flowModel;
-  }
-  updateImageGenProviderUi();
-  var rawImagePresets = Array.isArray(s.image_gen_api_presets) ? s.image_gen_api_presets : [];
-  if (!rawImagePresets.length && s.image_gen_base_url && s.image_gen_api_key && s.image_gen_model) {
-    rawImagePresets = [{
-      id: "default",
-      name: s.image_gen_model,
-      base_url: s.image_gen_base_url,
-      api_key: s.image_gen_api_key,
-      model: s.image_gen_model
-    }];
-  }
-  imageGenPresets = normalizeImagePresetsForUi(rawImagePresets);
-  imageGenActivePresetId = s.image_gen_active_preset_id || (imageGenPresets[0] ? imageGenPresets[0].id : "");
-  renderImageGenPresets();
-  $("asrProviderInput").value = s.asr_provider === "dashscope" ? "dashscope" : "openai";
-  $("asrBaseUrlInput").value = s.asr_base_url || "";
-  $("asrApiKeyInput").value = s.asr_api_key || "";
-  $("asrModelInput").value = s.asr_model || "";
-  updateAsrProviderUi(false);
-  $("sfKeyInput").value = s.siliconflow_key || "";
-  $("minimaxTtsKeyInput").value = s.minimax_tts_key || "";
-  $("elevenKey").value = s.elevenlabs_tts_key || "";
-  $("elevenModel").value = s.elevenlabs_tts_model || "eleven_v4";
-  $("elevenAion").value = s.elevenlabs_aion_voice_id || "";
-  $("elevenConnor").value = s.elevenlabs_connor_voice_id || "";
-  $("elevenAionLabel").textContent = (s.minimax_aion_name || "AI") + " 的主动语音音色";
-  $("elevenConnorLabel").textContent = (s.minimax_connor_name || "第二 AI") + " 的主动语音音色";
-  $("minimaxTtsModelInput").value = s.minimax_tts_model || "speech-2.8-hd";
-  $("minimaxAionVoiceInput").value = s.minimax_aion_voice_id || "";
-  $("minimaxConnorVoiceInput").value = s.minimax_connor_voice_id || "";
-  $("minimaxAionVoiceLabel").textContent = (s.minimax_aion_name || "AI") + " 的克隆音色 ID";
-  $("minimaxConnorVoiceLabel").textContent = (s.minimax_connor_name || "第二 AI") + " 的克隆音色 ID";
-  minimaxExtraVoices = Array.isArray(s.minimax_extra_voices)
-    ? s.minimax_extra_voices.map(function(item) {
-        return { name: String(item?.name || ""), voice_id: String(item?.voice_id || "") };
-      })
-    : [];
-  renderMinimaxExtraVoices();
-  $("tavilyApiKeyInput").value = s.tavily_api_key || "";
-  $("neteaseMusicUInput").value = s.netease_music_u || "";
-  $("luckinMcpEnabledInput").checked = !!s.luckin_mcp_enabled;
-  $("luckinMcpTokenInput").value = s.luckin_mcp_token || "";
-  $("luckinLongitudeInput").value = s.luckin_default_longitude || "";
-  $("luckinLatitudeInput").value = s.luckin_default_latitude || "";
-  $("luckinShopKeywordInput").value = s.luckin_default_shop_keyword || "";
-  customModelRoutes = normalizeRoutesForUi(s.custom_model_routes || []);
-  renderCustomRoutes();
-  renderModelTransportModes();
-  $("agyStripPromptInput").checked = !!s.agy_strip_prompt;
-  updateAgyStripPromptSummary();
-  refreshPhoneScreenStatus();
-  refreshFloatingChatStatus();
-  refreshMediaCacheStatus();
-  var openSection = new URLSearchParams(location.search).get("section");
-  if (location.hash === "#siliconflowVoicesSection" || openSection === "siliconflow-voices") {
-    var sfSection = $("siliconflowVoicesSection");
-    if (sfSection) {
-      sfSection.open = true;
-      loadSiliconflowVoices();
-      setTimeout(function() {
-        try { sfSection.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (_) {}
-      }, 60);
-    }
-  }
-})();
-
 function elevenSettings() {
   return {elevenlabs_tts_key: $("elevenKey").value.trim(), elevenlabs_tts_model: $("elevenModel").value,
     elevenlabs_aion_voice_id: $("elevenAion").value.trim(), elevenlabs_connor_voice_id: $("elevenConnor").value.trim()};
@@ -1977,6 +1907,10 @@ async function loadElevenVoices() {
 }
 
 async function saveSettings() {
+  if (!settingsLoaded) {
+    showToast(settingsLoadError || "设置尚未加载完成，请稍候或刷新页面后再保存");
+    return;
+  }
   var asrConfig = {
     asr_provider: $("asrProviderInput").value,
     asr_base_url: $("asrBaseUrlInput").value.trim(),
@@ -2061,7 +1995,8 @@ async function saveSettings() {
     luckin_default_shop_keyword: $("luckinShopKeywordInput").value.trim(),
     custom_model_routes: customRoutes,
     model_transport_modes: collectModelTransportModes(),
-    agy_strip_prompt: $("agyStripPromptInput").checked
+    agy_strip_prompt: $("agyStripPromptInput").checked,
+    agy_reuse_session: $("agyReuseSessionInput").checked
   });
   imageGenPresets = normalizeImagePresetsForUi(
     saveRes.image_gen_api_presets || collectedImagePresets.presets,
@@ -2584,6 +2519,103 @@ async function loadSiliconflowVoices() {
     if (!visible) stopSiliconflowVoicePreview();
     if (typeof prevVisibilityHook === "function") prevVisibilityHook(visible);
   };
+})();
+
+(async function init() {
+  setSettingsSaveUnlocked(false);
+  try {
+    var s = await api("GET", "/api/settings");
+    $("geminiKeyInput").value = s.gemini_key || "";
+    $("geminiFreeKeyInput").value = s.gemini_free_key || "";
+    $("sentinelRouteInput").value = s.sentinel_route === "codex_luna" ? "codex_luna" : "original";
+    $("sentinelBaseUrlInput").value = s.sentinel_base_url || "";
+    $("sentinelApiKeyInput").value = s.sentinel_api_key || "";
+    $("sentinelModelInput").value = s.sentinel_model || "";
+    updateSentinelRouteUi();
+    $("embeddingBaseUrlInput").value = s.embedding_base_url || "";
+    $("embeddingApiKeyInput").value = s.embedding_api_key || "";
+    $("embeddingModelInput").value = s.embedding_model || "";
+    $("imageGenProviderInput").value = ["codex", "flowai", "gemini"].includes(s.image_gen_provider) ? s.image_gen_provider : "existing";
+    var flowModel = s.flowai_image_model || "gpt_image2_5_flare";
+    var flowSelect = $("flowaiModelInput");
+    flowSelect.value = flowModel;
+    if (flowSelect.selectedIndex === -1) {
+      flowSelect.value = "";
+      $("flowaiCustomModelInput").value = flowModel;
+    }
+    updateImageGenProviderUi();
+    var rawImagePresets = Array.isArray(s.image_gen_api_presets) ? s.image_gen_api_presets : [];
+    if (!rawImagePresets.length && s.image_gen_base_url && s.image_gen_api_key && s.image_gen_model) {
+      rawImagePresets = [{
+        id: "default",
+        name: s.image_gen_model,
+        base_url: s.image_gen_base_url,
+        api_key: s.image_gen_api_key,
+        model: s.image_gen_model
+      }];
+    }
+    imageGenPresets = normalizeImagePresetsForUi(rawImagePresets);
+    imageGenActivePresetId = s.image_gen_active_preset_id || (imageGenPresets[0] ? imageGenPresets[0].id : "");
+    renderImageGenPresets();
+    $("asrProviderInput").value = s.asr_provider === "dashscope" ? "dashscope" : "openai";
+    $("asrBaseUrlInput").value = s.asr_base_url || "";
+    $("asrApiKeyInput").value = s.asr_api_key || "";
+    $("asrModelInput").value = s.asr_model || "";
+    updateAsrProviderUi(false);
+    $("sfKeyInput").value = s.siliconflow_key || "";
+    $("minimaxTtsKeyInput").value = s.minimax_tts_key || "";
+    $("elevenKey").value = s.elevenlabs_tts_key || "";
+    $("elevenModel").value = s.elevenlabs_tts_model || "eleven_v4";
+    $("elevenAion").value = s.elevenlabs_aion_voice_id || "";
+    $("elevenConnor").value = s.elevenlabs_connor_voice_id || "";
+    $("elevenAionLabel").textContent = (s.minimax_aion_name || "AI") + " 的主动语音音色";
+    $("elevenConnorLabel").textContent = (s.minimax_connor_name || "第二 AI") + " 的主动语音音色";
+    $("minimaxTtsModelInput").value = s.minimax_tts_model || "speech-2.8-hd";
+    $("minimaxAionVoiceInput").value = s.minimax_aion_voice_id || "";
+    $("minimaxConnorVoiceInput").value = s.minimax_connor_voice_id || "";
+    $("minimaxAionVoiceLabel").textContent = (s.minimax_aion_name || "AI") + " 的克隆音色 ID";
+    $("minimaxConnorVoiceLabel").textContent = (s.minimax_connor_name || "第二 AI") + " 的克隆音色 ID";
+    minimaxExtraVoices = Array.isArray(s.minimax_extra_voices)
+      ? s.minimax_extra_voices.map(function(item) {
+          return { name: String(item?.name || ""), voice_id: String(item?.voice_id || "") };
+        })
+      : [];
+    renderMinimaxExtraVoices();
+    $("tavilyApiKeyInput").value = s.tavily_api_key || "";
+    $("neteaseMusicUInput").value = s.netease_music_u || "";
+    $("luckinMcpEnabledInput").checked = !!s.luckin_mcp_enabled;
+    $("luckinMcpTokenInput").value = s.luckin_mcp_token || "";
+    $("luckinLongitudeInput").value = s.luckin_default_longitude || "";
+    $("luckinLatitudeInput").value = s.luckin_default_latitude || "";
+    $("luckinShopKeywordInput").value = s.luckin_default_shop_keyword || "";
+    customModelRoutes = normalizeRoutesForUi(s.custom_model_routes || []);
+    renderCustomRoutes();
+    renderModelTransportModes();
+    $("agyStripPromptInput").checked = !!s.agy_strip_prompt;
+    $("agyReuseSessionInput").checked = s.agy_reuse_session !== false;
+    updateAgyStripPromptSummary();
+    settingsLoadError = "";
+    setSettingsSaveUnlocked(true);
+    refreshPhoneScreenStatus();
+    refreshFloatingChatStatus();
+    refreshMediaCacheStatus();
+    var openSection = new URLSearchParams(location.search).get("section");
+    if (location.hash === "#siliconflowVoicesSection" || openSection === "siliconflow-voices") {
+      var sfSection = $("siliconflowVoicesSection");
+      if (sfSection) {
+        sfSection.open = true;
+        loadSiliconflowVoices();
+        setTimeout(function() {
+          try { sfSection.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (_) {}
+        }, 60);
+      }
+    }
+  } catch (err) {
+    settingsLoadError = "设置加载未完成，已锁定保存以防误覆盖，请刷新页面重试";
+    setSettingsSaveUnlocked(false);
+    console.error("[settings] init failed:", err);
+    showToast(settingsLoadError);
+  }
 })();
 </script>
 </body>

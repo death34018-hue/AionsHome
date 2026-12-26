@@ -1711,9 +1711,15 @@ function _playReplayChunk(btn, token = replayToken) {
 
 
 // ── 日程管理 → 已拆分为独立页面 ──
-const _homePopups = import('/static/home-popups.js?v=20260923').then(() => window.AionHomePopups);
+const _homePopups = import('/static/home-popups.js?v=20261223-alarm3').then(() => {
+  window.AionHomePopups?.setSocketProvider?.(() => (typeof ws !== 'undefined' ? ws : null));
+  return window.AionHomePopups;
+});
 function showAlarmPopup(data) {
-  _homePopups.then(ui => ui.handleEvent({ type: 'schedule_alarm', data }));
+  _homePopups.then(ui => ui?.handleEvent({ type: 'schedule_alarm', data }));
+}
+function dismissAlarmPopup(data) {
+  _homePopups.then(ui => ui?.handleEvent({ type: 'schedule_alarm_dismissed', data }));
 }
 
 async function api(method, url, body, options = {}) {
@@ -2222,7 +2228,7 @@ function handleSync(msg) {
   } else if (type === "cam_check") {
     // 通过 WebSocket 收到 cam_check（语音发送时前端没有 SSE 流）
     if (data.conv_id === currentConvId && !streamingAiId) {
-      handleCamCheck(data.conv_id, data.model_key, data.msg_id);
+      handleCamCheck(data.conv_id, data.model_key, data.msg_id, data);
     }
   } else if (type === "poi_search") {
     // 通过 WebSocket 收到 poi_search
@@ -2266,9 +2272,11 @@ function handleSync(msg) {
     }
   } else if (type === "schedule_alarm") {
     showAlarmPopup(data);
+  } else if (type === "schedule_alarm_dismissed") {
+    dismissAlarmPopup(data);
   } else if (type === "monitor_alert") {
     // 定时监控即将触发，播放提示音
-    if (!data.phone_camera_native_capture) {
+    if (!data.phone_camera_native_capture && !data.mute_alert_sound) {
       if (window.AionTtsAudio && typeof window.AionTtsAudio.playMonitorAlert === 'function') {
         window.AionTtsAudio.playMonitorAlert();
       } else {
@@ -2279,7 +2287,7 @@ function handleSync(msg) {
     const body = data.origin_name
       ? `【${data.origin_name}】设定的监督：${data.content || '哨兵监控即将分析'}`
       : (data.content || '哨兵监控即将分析');
-    sendSystemNotification('📷 监控提醒', body);
+    sendSystemNotification('📷 监控提醒', body, { silent: Boolean(data.mute_alert_sound) });
   } else if (type === "schedule_changed") {
     // 日程管理已拆分为独立页面
   } else if (type === "moment_new") {
@@ -2568,6 +2576,7 @@ function privateSystemMessageHTML(m, nextMessage = null) {
       </div>
     </div>
     ${window.TaobaoCards ? window.TaobaoCards.render(m.attachments, {returnTo: '/chat?conv=' + encodeURIComponent(m.conv_id || currentConvId)}) : ''}
+    ${window.AutonomyCards ? window.AutonomyCards.render(m.attachments, {returnTo: '/chat?conv=' + encodeURIComponent(m.conv_id || currentConvId)}) : ''}
   </div>`;
 }
 
@@ -4061,7 +4070,7 @@ async function _processSSEStream(res) {
             msgDebugData[aiMsgId] = data;
             renderDebugBar(aiMsgId);
           } else if (data.type === "cam_check") {
-            handleCamCheck(data.conv_id, data.model_key, aiMsgId);
+            handleCamCheck(data.conv_id, data.model_key, aiMsgId, data);
           } else if (data.type === "cam_offline") {
             showCamOfflineNotice();
           } else if (data.type === "activity_check") {
@@ -4265,7 +4274,7 @@ async function saveEdit(id) {
             msgDebugData[aiMsgId] = data;
             renderDebugBar(aiMsgId);
           } else if (data.type === 'cam_check') {
-            handleCamCheck(data.conv_id, data.model_key, aiMsgId);
+            handleCamCheck(data.conv_id, data.model_key, aiMsgId, data);
           } else if (data.type === 'cam_offline') {
             showCamOfflineNotice();
           } else if (data.type === 'activity_check') {
@@ -4400,7 +4409,7 @@ async function regenerateMsg(aiMsgId) {
             msgDebugData[newId] = d;
             renderDebugBar(newId);
           } else if (d.type === "cam_check") {
-            handleCamCheck(d.conv_id, d.model_key, newId);
+            handleCamCheck(d.conv_id, d.model_key, newId, d);
           } else if (d.type === "cam_offline") {
             showCamOfflineNotice();
           } else if (d.type === "activity_check") {
@@ -4535,7 +4544,7 @@ function dismissCamCheckIndicator() {
   const el = document.getElementById('cam_check_loading');
   if (el) el.remove();
 }
-function handleCamCheck(convId, modelKey, msgId) {
+function handleCamCheck(convId, modelKey, msgId, options = null) {
   // 去重：防止 SSE + WebSocket 双通道重复触发 UI
   if (_camCheckInProgress) return;
   _camCheckInProgress = true;
@@ -4561,11 +4570,13 @@ function handleCamCheck(convId, modelKey, msgId) {
   // 保底30秒安全超时：防止AI无响应时提示一直卡着
   camCheckSafetyTimer = setTimeout(() => dismissCamCheckIndicator(), 30000);
 
-  if (window.AionTtsAudio && typeof window.AionTtsAudio.playMonitorAlert === 'function') {
-    window.AionTtsAudio.playMonitorAlert();
-  } else {
-    const audio = new Audio('/public/AionMonitoralart.mp3');
-    audio.play().catch(() => {});
+  if (!options?.phone_camera_native_capture && !options?.mute_alert_sound) {
+    if (window.AionTtsAudio && typeof window.AionTtsAudio.playMonitorAlert === 'function') {
+      window.AionTtsAudio.playMonitorAlert();
+    } else {
+      const audio = new Audio('/public/AionMonitoralart.mp3');
+      audio.play().catch(() => {});
+    }
   }
   // 监控查看由服务端直接触发，前端只负责 UI 显示
 }
@@ -5255,6 +5266,8 @@ function renderAttachments(atts) {
       mediaHtml += buildLinkPreviewCard(item);
     } else if (typeof item === 'object' && item.type === 'xhs_note_card') {
       mediaHtml += window.XhsCards?.render(item) || '';
+    } else if (typeof item === 'object' && item.type === 'autonomy_activity_card') {
+      mediaHtml += window.AutonomyCards?.render(item) || '';
     } else if (typeof item === 'object' && item.type === 'agy_surprise_card') {
       mediaHtml += window.AgySurpriseCards?.render(item) || '';
     } else if (typeof item === 'object' && item.type === 'wish_fulfillment') {

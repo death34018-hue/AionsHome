@@ -246,8 +246,12 @@ async def _ask_ai(state, player):
     messages, _ = await builder(room_id, history, room.get('context_minutes', 30),
                                 f'{tabletop.KINDS[state["kind"]]}牌桌 JSON 决策')
     messages = list(messages) + [{'role': 'user', 'content': _prompt(state, player)}]
+    game_session_key = f"game:table:{state.get('kind', '')}:{state.get('id', '')}" if state.get('id') else ''
     for attempt in range(2):
-        raw = await companion._collect_ai_text(messages, player, state.get('model') or DEFAULT_MODEL)
+        raw = await companion._collect_ai_text(
+            messages, player, state.get('model') or DEFAULT_MODEL,
+            agy_session_key=game_session_key,
+        )
         try:
             decision = companion._extract_json_object(raw)
             decision['speech'] = spoken_text(str(decision.get('speech') or ''))[:160]
@@ -304,7 +308,14 @@ async def _chat_reply(state, player):
         '如果牌局包含 wallet，所有金额数字都是整数分（100分=1元），对话里请换算成元。'
         f'\n真实可见牌局与最近桌边对话：{json.dumps(visible, ensure_ascii=False)}'
     )})
-    raw = await asyncio.wait_for(companion._collect_ai_text(messages, player, state.get('model') or DEFAULT_MODEL), 150)
+    game_session_key = f"game:table:{state.get('kind', '')}:{state.get('id', '')}" if state.get('id') else ''
+    raw = await asyncio.wait_for(
+        companion._collect_ai_text(
+            messages, player, state.get('model') or DEFAULT_MODEL,
+            agy_session_key=game_session_key,
+        ),
+        150,
+    )
     text = spoken_text(raw).strip()
     if not text:
         raise ValueError('没有收到可显示的回复')
@@ -384,7 +395,11 @@ async def new_table(kind: str, body: NewTable):
     _check_kind(kind)
     players = _resolve_players(body)
     names = await _player_names()
+    old_id = ''
     async with _locks[kind]:
+        old_state = _load(kind)
+        if old_state and old_state.get('id'):
+            old_id = str(old_state['id'])
         try:
             stake = body.stake if body.stake is not None else Decimal('50' if kind == 'liars-dice' else '200')
             state = wallet.open_table(DB_PATH, kind, players, body.wild, int(stake * 100))
@@ -394,7 +409,10 @@ async def new_table(kind: str, body: NewTable):
         _save(state)
         if state.get('wallet'):
             await _notify_wallets()
-        return _response(state, names)
+    if old_id:
+        import antigravity_acp
+        await antigravity_acp.invalidate_session(f'game:table:{kind}:{old_id}')
+    return _response(state, names)
 
 
 @router.post('/{kind}/action')
@@ -472,4 +490,8 @@ async def cashout(kind: str, body: Turn):
             await _deliver_reports()
         if state.get('wallet'):
             await _notify_wallets()
-        return _response(state, names)
+        table_id = state.get('id')
+    if table_id:
+        import antigravity_acp
+        await antigravity_acp.invalidate_session(f'game:table:{kind}:{table_id}')
+    return _response(state, names)

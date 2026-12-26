@@ -13,13 +13,14 @@
 <script>
 if (navigator.userAgent.includes('AionChatApp')) document.documentElement.classList.add('aion-app');
 </script>
-<link rel="stylesheet" href="/static/chatroom.css?v=20261206-img-fast">
+<link rel="stylesheet" href="/static/chatroom.css?v=20261225-ambient-v4">
 <link rel="stylesheet" href="/static/ai-message-editor.css?v=20260920">
 <link rel="stylesheet" href="/static/pat.css?v=inline-order-20260910">
 <link rel="stylesheet" href="/static/memory-editor.css?v=20260905">
 <link rel="stylesheet" href="/static/proactive-orbit.css?v=20260817f">
 <link rel="stylesheet" href="/static/taobao-card.css?v=20260831-bubble-aligned">
 <link rel="stylesheet" href="/static/xhs-card.css?v=20261123">
+<link rel="stylesheet" href="/static/autonomy-card.css?v=20261221-glass">
 <link rel="stylesheet" href="/static/agy-surprise-card.css?v=20261218">
 <link rel="stylesheet" href="/static/voice-call.css?v=voice-call-polish-20260704g">
 <link rel="stylesheet" href="/static/chat-font-size.css?v=20260912">
@@ -29,6 +30,7 @@ if (navigator.userAgent.includes('AionChatApp')) document.documentElement.classL
 <link rel="stylesheet" href="/static/local-voice.css?v=20261024">
 <link rel="stylesheet" href="/static/chat-day-glass.css?v=20261204-select-dark">
   <link rel="stylesheet" href="/static/message-reactions.css?v=20261204-msg-menu-zindex">
+<link rel="stylesheet" href="/static/home-popups.css?v=20261223-alarm2">
 </head>
 <body>
   <div class="app">
@@ -274,11 +276,33 @@ if (navigator.userAgent.includes('AionChatApp')) document.documentElement.classL
               <span class="toggle-slider"></span>
             </label>
           </div>
+          <div class="field ambient-mode-row" id="crAmbientModeRow" style="display:none">
+            <label>侦听范围</label>
+            <select id="setAmbientMode" onchange="crOnAmbientModeChange()">
+              <option value="wake_only">仅唤醒词侦听（防误触/不录碎碎念）</option>
+              <option value="daily">全量侦听 · 日常陪伴</option>
+              <option value="party">全量侦听 · 聚会扯淡</option>
+            </select>
+          </div>
           <details class="settings-fold ambient-settings-fold">
             <summary>侦听细项<span class="fold-hint">唤醒词 · 检查频率</span></summary>
+          <div class="field">
+            <label>续聊窗（秒，默认0=单句）</label>
+            <input id="setAmbientFollowupSec" type="number" min="0" max="60" value="0" onchange="crSaveAmbientVoiceSettings()">
+          </div>
+          <div class="settings-inline-row">
+            <div class="field">
+              <label><span id="labelAmbientAionWake">AI</span> 专属唤醒词</label>
+              <input id="setAmbientAionWakeWord" type="text" placeholder="可逗号分隔多个" onchange="crSaveAmbientVoiceSettings()">
+            </div>
+            <div class="field">
+              <label><span id="labelAmbientConnorWake">第二AI</span> 专属唤醒词</label>
+              <input id="setAmbientConnorWakeWord" type="text" placeholder="可逗号分隔多个" onchange="crSaveAmbientVoiceSettings()">
+            </div>
+          </div>
           <div class="settings-inline-row">
           <div class="field">
-            <label>唤醒词</label>
+            <label>通用唤醒词（哨兵选人）</label>
             <input id="setAmbientWakeWord" type="text" placeholder="现在立刻唤醒" onchange="crSaveAmbientVoiceSettings()">
           </div>
           <div class="field">
@@ -286,14 +310,18 @@ if (navigator.userAgent.includes('AionChatApp')) document.documentElement.classL
             <input id="setAmbientStopWord" type="text" placeholder="结束立刻唤醒" onchange="crSaveAmbientVoiceSettings()">
           </div>
           </div>
-          <div class="settings-inline-row">
+          <div class="settings-inline-row three-col">
             <div class="field">
               <label>累计字数</label>
-              <input id="setAmbientMinChars" type="number" min="80" max="2000" value="500" onchange="crSaveAmbientVoiceSettings()">
+              <input id="setAmbientMinChars" type="number" min="40" max="2000" value="500" onchange="crSaveAmbientVoiceSettings()">
             </div>
             <div class="field">
               <label>检查间隔（秒）</label>
-              <input id="setAmbientIntervalSec" type="number" min="20" max="600" value="120" onchange="crSaveAmbientVoiceSettings()">
+              <input id="setAmbientIntervalSec" type="number" min="15" max="600" value="120" onchange="crSaveAmbientVoiceSettings()">
+            </div>
+            <div class="field">
+              <label>冷却（秒）</label>
+              <input id="setAmbientCooldownSec" type="number" min="20" max="1800" value="180" onchange="crSaveAmbientVoiceSettings()">
             </div>
           </div>
           <div class="ambient-buffer-panel">
@@ -548,6 +576,7 @@ if (navigator.userAgent.includes('AionChatApp')) document.documentElement.classL
   <script src="/static/chat-image-album.js?v=20260830"></script>
   <script src="/static/taobao-card.js?v=20260831-compact"></script>
   <script src="/static/xhs-card.js?v=20261123"></script>
+  <script src="/static/autonomy-card.js?v=20261221"></script>
   <script src="/static/agy-surprise-card.js?v=20261218"></script>
   <script src="/static/native-tts-audio.js?v=20261030-weak-network"></script>
   <script src="/static/native-message-sync.js?v=20261030-weak-network"></script>
@@ -573,12 +602,12 @@ if (navigator.userAgent.includes('AionChatApp')) document.documentElement.classL
 <link rel="stylesheet" href="/static/kitchen-cards.css?v=20261103-lookup2">
 <script src="/static/kitchen-cards.js?v=20261130-subpage-link"></script>
 <script src="/static/socket-recovery.js?v=20261114-tts"></script>
-<script src="/static/ambient-timeline.js?v=20261112"></script>
+<script src="/static/ambient-timeline.js?v=20261225-ambient-v2"></script>
 <script src="/static/family-dynamics-inline.js?v=20261219-xhs"></script>
 <link rel="stylesheet" href="/static/chat-web-cards.css?v=8">
 <script src="/static/chat-web-cards.js?v=8"></script>
   <script src="/static/music-mutex.js?v=20261213-2"></script>
-  <script src="/static/chatroom.js?v=20261214-regen-ai-only"></script>
+  <script src="/static/chatroom.js?v=20261225-ambient-v4"></script>
   <script src="/static/voice-call-policy.js?v=voice-latency-20260902a"></script>
   <script src="/static/voice-call.js?v=voice-latency-20260902a"></script>
 </body>

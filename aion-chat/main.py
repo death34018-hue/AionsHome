@@ -35,7 +35,7 @@ logging.getLogger("uvicorn.access").addFilter(_QuietCamFilter())
 logging.getLogger("asyncio").setLevel(logging.CRITICAL)
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
-from config import BASE_DIR, DATA_DIR, PUBLIC_DIR, UPLOADS_DIR, ALBUM_IMAGES_DIR, IMAGE_ANCHORS_DIR, SONGS_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, load_cam_config
+from config import BASE_DIR, DATA_DIR, PUBLIC_DIR, UPLOADS_DIR, ALBUM_IMAGES_DIR, IMAGE_ANCHORS_DIR, SONGS_DIR, CODEX_UPLOADS_DIR, SCREENSHOTS_DIR, ALARM_TTS_DIR, load_cam_config
 from database import init_db, get_db
 from active_window_state import restore_active_windows
 from agy_usage import UsageMonitor, monitor as agy_usage_monitor
@@ -138,43 +138,81 @@ codex_usage_monitor = UsageMonitor(query_codex_quota, "Codex")
 
 
 # ── 自动记忆总结定时任务 ──────────────────────────
-async def _auto_digest_loop():
-    """每 30 分钟检查一次，若用户已 30 分钟未发消息（Aion 私聊+群聊）则自动总结"""
+AUTO_DIGEST_CHECK_INTERVAL_SECONDS = 5 * 60
+AUTO_DIGEST_IDLE_SECONDS = 30 * 60
+AUTO_DIGEST_FAILURE_COOLDOWN_SECONDS = 30 * 60
+
+
+def _auto_digest_needs_retry(result: dict | None) -> bool:
+    if not isinstance(result, dict) or not result.get("ok"):
+        return True
+    message = str(result.get("message") or "")
+    return "锚点停在" in message or "锚点未变" in message
+
+
+async def _run_auto_digest_check(
+    state: dict,
+    *,
+    now_ts: float | None = None,
+    get_db_fn=None,
+    auto_digest_fn=None,
+) -> str:
     import aiosqlite, time as _time
+
+    db_getter = get_db_fn or get_db
+    digest_call = auto_digest_fn or auto_digest
+    latest_ts = 0.0
+    async with db_getter() as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute(
+            "SELECT created_at FROM messages WHERE role='user' ORDER BY created_at DESC LIMIT 1"
+        )
+        row = await cur.fetchone()
+        if row:
+            latest_ts = max(latest_ts, float(row["created_at"]))
+        cur = await db.execute(
+            "SELECT m.created_at FROM chatroom_messages m "
+            "JOIN chatroom_rooms r ON r.id = m.room_id "
+            "WHERE (m.sender='user' AND r.type='group') OR r.type='peer_dm' "
+            "ORDER BY m.created_at DESC LIMIT 1"
+        )
+        row = await cur.fetchone()
+        if row:
+            latest_ts = max(latest_ts, float(row["created_at"]))
+    if latest_ts == 0:
+        return "empty"
+    if latest_ts <= float(state.get("settled_ts") or 0.0):
+        return "already_settled"
+    now = _time.time() if now_ts is None else float(now_ts)
+    elapsed = now - latest_ts
+    if elapsed < AUTO_DIGEST_IDLE_SECONDS:
+        return "active"
+    if now < float(state.get("retry_after") or 0.0):
+        return "cooldown"
+    print(f"[auto_digest] 用户已 {elapsed/60:.0f} 分钟未对话，开始自动总结")
+    result = await digest_call()
+    print(f"[auto_digest] {result.get('message', '')}")
+    if _auto_digest_needs_retry(result):
+        state["retry_after"] = now + AUTO_DIGEST_FAILURE_COOLDOWN_SECONDS
+        return "retry_scheduled"
+    state["settled_ts"] = latest_ts
+    state["retry_after"] = 0.0
+    return "settled"
+
+
+async def _auto_digest_loop():
+    """每 5 分钟检查一次，若用户已 30 分钟未发消息（Aion 私聊+群聊）则自动总结"""
+    import time as _time
+
+    state = {"settled_ts": 0.0, "retry_after": 0.0}
     while True:
-        await asyncio.sleep(30 * 60)  # 30 分钟
+        await asyncio.sleep(AUTO_DIGEST_CHECK_INTERVAL_SECONDS)
         try:
-            # 检查最后一条用户消息的时间（Aion 私聊 + 群聊取最新的）
-            latest_ts = 0
-            async with get_db() as db:
-                db.row_factory = aiosqlite.Row
-                cur = await db.execute(
-                    "SELECT created_at FROM messages WHERE role='user' ORDER BY created_at DESC LIMIT 1"
-                )
-                row = await cur.fetchone()
-                if row:
-                    latest_ts = max(latest_ts, row["created_at"])
-                cur = await db.execute(
-                    "SELECT m.created_at FROM chatroom_messages m "
-                    "JOIN chatroom_rooms r ON r.id = m.room_id "
-                    "WHERE (m.sender='user' AND r.type='group') OR r.type='peer_dm' "
-                    "ORDER BY m.created_at DESC LIMIT 1"
-                )
-                row = await cur.fetchone()
-                if row:
-                    latest_ts = max(latest_ts, row["created_at"])
-            if latest_ts == 0:
-                continue
-            elapsed = _time.time() - latest_ts
-            if elapsed < 30 * 60:
-                print(f"[auto_digest] 用户 {elapsed/60:.0f} 分钟前仍在对话，跳过")
-                continue
-            print(f"[auto_digest] 用户已 {elapsed/60:.0f} 分钟未对话，开始自动总结")
-            result = await auto_digest()
-            print(f"[auto_digest] {result.get('message', '')}")
+            await _run_auto_digest_check(state)
         except asyncio.CancelledError:
             break
         except Exception as e:
+            state["retry_after"] = _time.time() + AUTO_DIGEST_FAILURE_COOLDOWN_SECONDS
             print(f"[auto_digest] ❌ 异常: {e}")
 
 
@@ -355,6 +393,7 @@ app.mount("/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")
 app.mount("/songs", StaticFiles(directory=str(SONGS_DIR)), name="songs")
 app.mount("/cr-uploads", StaticFiles(directory=str(CODEX_UPLOADS_DIR)), name="cr-uploads")
 app.mount("/public", StaticFiles(directory=str(PUBLIC_DIR)), name="public")
+app.mount("/alarm-tts", StaticFiles(directory=str(ALARM_TTS_DIR)), name="alarm-tts")
 app.mount("/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")
 app.mount("/aion-pet", StaticFiles(directory=str(BASE_DIR.parent / "AionPet")), name="aion-pet")
 
@@ -764,6 +803,11 @@ async def websocket_endpoint(ws: WebSocket):
                 elif msg.get("type") == "step_diag":
                     # 手机回传的步数传感器诊断 → 转发给所有浏览器客户端
                     await manager.broadcast(msg, exclude=ws)
+                elif msg.get("type") == "alarm_dismissed":
+                    await manager.broadcast(
+                        {"type": "schedule_alarm_dismissed", "data": {"id": str(msg.get("id") or "")}},
+                        exclude=ws,
+                    )
             except (json.JSONDecodeError, Exception):
                 pass
     except WebSocketDisconnect:

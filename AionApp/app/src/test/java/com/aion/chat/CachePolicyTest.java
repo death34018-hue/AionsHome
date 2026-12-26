@@ -47,6 +47,7 @@ public class CachePolicyTest {
         assertTrue(MediaCacheStore.isCacheablePath("/uploads/voice-message.m4a"));
         assertTrue(MediaCacheStore.isCacheablePath("/cr-uploads/2026-06-21/photo.jpg"));
         assertTrue(MediaCacheStore.isCacheablePath("/api/tts/audio/message-1"));
+        assertTrue(MediaCacheStore.isCacheablePath("/alarm-tts/sch_123.mp3"));
         assertTrue(MediaCacheStore.isCacheablePath("/api/theater/tts/audio/message-2"));
         assertTrue(MediaCacheStore.isCacheablePath("/api/theater/studio/audio/na_0123/4"));
         assertTrue(MediaCacheStore.isCacheablePath("/api/gift/thumbnail/gift-1"));

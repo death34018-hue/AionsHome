@@ -156,7 +156,7 @@ THEATER_ITEM_PATTERN = re.compile(r'\[剧场道具[：:]([^\]]+)\]')
 _SYSTEM_MSG_CONTEXT_KEYWORDS = ('查看了监控', '搜索了', '点歌', '点了一首', '推荐了', '查看了动态', '视频通话', '本条为微信消息')
 from context_builder import (
     fetch_merged_timeline, render_merged_timeline, with_family_dynamics, build_health_summary,
-    build_ability_block, WISH_CMD_PATTERN, _build_recall_query, strip_tool_commands,
+    build_ability_block, split_ability_block, WISH_CMD_PATTERN, _build_recall_query, strip_tool_commands,
     BAND_VIBRATE_CMD_PATTERN, collect_user_reference_images,
 )
 from music import search_songs, get_audio_url
@@ -251,8 +251,9 @@ async def _insert_private_ability_block(
         include_web_cards=True,
         excluded_capabilities=excluded_capabilities,
     )
-    if ability_block:
-        history.insert(cap_idx + inject_offset, {"role": "user", "content": ability_block})
+    static_ability, dynamic_ability = split_ability_block(ability_block)
+    if static_ability:
+        history.insert(cap_idx + inject_offset, {"role": "user", "content": static_ability})
         history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "好的，需要时我会使用这些指令。"})
         inject_offset += 2
 
@@ -272,6 +273,11 @@ async def _insert_private_ability_block(
                 {"role": "assistant", "content": "收到，我会顺着当前上下文自然发挥。"},
             )
             inject_offset += 2
+
+    if dynamic_ability:
+        history.insert(cap_idx + inject_offset, {"role": "user", "content": f"[当前实时状态]\n{dynamic_ability}"})
+        history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "收到，我会留意当前状态。"})
+        inject_offset += 2
 
     before_count = len(history)
     history[:] = with_current_device_context(
@@ -1292,10 +1298,13 @@ async def get_luckin_order_detail(order_id: str):
 @router.delete("/api/conversations/{conv_id}")
 async def delete_conversation(conv_id: str):
     from routes.files import delete_exported_file
+    import antigravity_acp
+    antigravity_acp.bump_session_epoch(f"private:{conv_id}")
     async with get_db() as db:
         await db.execute("PRAGMA foreign_keys = ON")
         await db.execute("DELETE FROM conversations WHERE id=?", (conv_id,))
         await db.commit()
+    await antigravity_acp.invalidate_session(f"private:{conv_id}")
     await manager.broadcast({"type": "conv_deleted", "data": {"id": conv_id}})
     delete_exported_file(conv_id)
     return {"ok": True}
@@ -1341,6 +1350,8 @@ async def delete_message(msg_id: str):
             await db.commit()
             await manager.broadcast({"type": "msg_deleted", "data": {"id": msg_id, "conv_id": conv_id}})
     if conv_id:
+        import antigravity_acp
+        antigravity_acp.bump_session_epoch(f"private:{conv_id}")
         await export_conversation(conv_id)
     return {"ok": True}
 
@@ -1360,6 +1371,8 @@ async def update_message(msg_id: str, body: MsgUpdate):
         await db.commit()
         d = _message_dict_from_row(msg)
         d["content"] = body.content
+    import antigravity_acp
+    antigravity_acp.bump_session_epoch(f"private:{d['conv_id']}")
     await manager.broadcast({"type": "msg_updated", "data": d})
     await export_conversation(d["conv_id"])
     return {"ok": True, "message": d}
@@ -1543,6 +1556,8 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
     updated_d["read_receipts"] = []
     try: updated_d["attachments"] = json.loads(updated_d.get("attachments") or "[]") if updated_d.get("attachments") else []
     except: updated_d["attachments"] = []
+    import antigravity_acp
+    antigravity_acp.bump_session_epoch(f"private:{conv_id}")
     await manager.broadcast({"type": "msg_updated", "data": updated_d})
     await broadcast_reaction_update("private", conv_id, msg_id, {"reactions": [], "read_receipts": []})
     for lm in later_msgs:
@@ -1636,6 +1651,26 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
         _do_surfacing(), _do_recall()
     )
 
+    if recall_query:
+        recalled = [r for r in recalled if r["id"] not in surfaced_ids][:5]
+        if (is_search_needed or digest_result.get("require_detail")) and recalled:
+            detail_text = await fetch_source_details(recalled, recall_keywords)
+
+    debug_recalled = [{"content": m["content"], "type": m["type"], "score": m["score"],
+                       "vec_sim": m.get("vec_sim"), "kw_score": m.get("kw_score"),
+                       "importance": m.get("importance")} for m in recalled] if recalled else []
+    debug_top6_data = [{"content": m["content"], "score": m["score"],
+                        "vec_sim": m.get("vec_sim"), "kw_score": m.get("kw_score"),
+                        "importance": m.get("importance")} for m in debug_top6] if debug_top6 else []
+    if recalled:
+        mem_lines = format_recalled_memories_for_prompt(recalled)
+        mem_block = f"[相关记忆]\n你脑海中与当前话题相关的记忆：\n{mem_lines}"
+        if detail_text:
+            mem_block += f"\n\n[记忆来源原文]\n以下是相关记忆挂载的来源原文；旧记忆没有精确来源时才会按时间范围回退筛选原文：\n{detail_text}"
+        history.insert(cap_idx + inject_offset, {"role": "user", "content": mem_block})
+        history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "收到，我会自然地参考这些记忆。"})
+        inject_offset += 2
+
     now_str = datetime.now().strftime("%Y年%m月%d日  %H:%M:%S")
     bg_block = f"系统当前的准确时间是 {now_str}"
     health_text = await build_health_summary()
@@ -1658,28 +1693,12 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
     history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "收到，我会在合适的时候自然提及。"})
     inject_offset += 2
 
-    if recall_query:
-        recalled = [r for r in recalled if r["id"] not in surfaced_ids][:5]
-        if (is_search_needed or digest_result.get("require_detail")) and recalled:
-            detail_text = await fetch_source_details(recalled, recall_keywords)
-
-    debug_recalled = [{"content": m["content"], "type": m["type"], "score": m["score"],
-                       "vec_sim": m.get("vec_sim"), "kw_score": m.get("kw_score"),
-                       "importance": m.get("importance")} for m in recalled] if recalled else []
-    debug_top6_data = [{"content": m["content"], "score": m["score"],
-                        "vec_sim": m.get("vec_sim"), "kw_score": m.get("kw_score"),
-                        "importance": m.get("importance")} for m in debug_top6] if debug_top6 else []
-    if recalled:
-        mem_lines = format_recalled_memories_for_prompt(recalled)
-        mem_block = f"[相关记忆]\n你脑海中与当前话题相关的记忆：\n{mem_lines}"
-        if detail_text:
-            mem_block += f"\n\n[记忆来源原文]\n以下是相关记忆挂载的来源原文；旧记忆没有精确来源时才会按时间范围回退筛选原文：\n{detail_text}"
-        history.insert(cap_idx + inject_offset, {"role": "user", "content": mem_block})
-        history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "收到，我会自然地参考这些记忆。"})
-
 
     ai_msg_id = f"msg_{int(time.time()*1000)}"
-    usage_meta: dict = {"_log_extra": {"model_key": model_key, "random_pool": aion_from_pool}}
+    usage_meta: dict = {
+        "_log_extra": {"model_key": model_key, "random_pool": aion_from_pool},
+        "_agy_session": {"key": f"private:{conv_id}", "kind": "chat", "reset": True, "pending_ai_msg_id": ai_msg_id},
+    }
 
     _q: asyncio.Queue = GenerationQueue()
 
@@ -1806,7 +1825,13 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 full_text, source_type="private", source_id=conv_id,
                 sender="aion", source_msg_id=ai_msg_id,
             )
-            full_text = await process_ambience_commands(full_text, sender="aion")
+            full_text = await process_ambience_commands(
+                full_text,
+                sender="aion",
+                save_system_message=lambda text: _desktop_presence_sys_msg(
+                    conv_id, text, after_msg_id=ai_msg_id
+                ),
+            )
             full_text = await process_desktop_commands(
                 full_text,
                 sender="aion",
@@ -2393,7 +2418,30 @@ async def send_message(conv_id: str, body: MsgCreate):
             _do_surfacing(), _do_recall()
         )
 
-        # 注入当前时间（缓存分界点）+ 背景记忆（动态内容）
+        # 4. RAG 精确召回（与背景记忆去重，使用已并行获取的结果）
+        if recall_query:
+            recalled = [r for r in recalled if r["id"] not in surfaced_ids][:5]
+            # 如果需要补充记忆证据
+            if (is_search_needed or digest_result.get("require_detail")) and recalled:
+                detail_text = await fetch_source_details(recalled, recall_keywords)
+
+        debug_recalled = [{"content": m["content"], "type": m["type"], "score": m["score"],
+                           "vec_sim": m.get("vec_sim"), "kw_score": m.get("kw_score"),
+                           "importance": m.get("importance")} for m in recalled] if recalled else []
+        debug_top6_data = [{"content": m["content"], "score": m["score"],
+                            "vec_sim": m.get("vec_sim"), "kw_score": m.get("kw_score"),
+                            "importance": m.get("importance")} for m in debug_top6] if debug_top6 else []
+        # 5. 注入向量匹配到的相关记忆（位于静态前缀之后、时间块之前）
+        if recalled:
+            mem_lines = format_recalled_memories_for_prompt(recalled)
+            mem_block = f"[相关记忆]\n你脑海中与当前话题相关的记忆：\n{mem_lines}"
+            if detail_text:
+                mem_block += f"\n\n[记忆来源原文]\n以下是相关记忆挂载的来源原文；旧记忆没有精确来源时才会按时间范围回退筛选原文：\n{detail_text}"
+            history.insert(cap_idx + inject_offset, {"role": "user", "content": mem_block})
+            history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "收到，我会自然地参考这些记忆。"})
+            inject_offset += 2
+
+        # 6. 最后注入动态当前时间 + 健康数据 + 背景记忆（紧贴 30 轮时间线之前）
         now_str = datetime.now().strftime("%Y年%m月%d日  %H:%M:%S")
         bg_block = f"系统当前的准确时间是 {now_str}"
         health_text = await build_health_summary()
@@ -2416,29 +2464,6 @@ async def send_message(conv_id: str, body: MsgCreate):
         history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "收到，我会在合适的时候自然提及。"})
         inject_offset += 2
 
-        # 4. RAG 精确召回（与背景记忆去重，使用已并行获取的结果）
-        if recall_query:
-            recalled = [r for r in recalled if r["id"] not in surfaced_ids][:5]
-            # 如果需要补充记忆证据
-            if (is_search_needed or digest_result.get("require_detail")) and recalled:
-                detail_text = await fetch_source_details(recalled, recall_keywords)
-
-        debug_recalled = [{"content": m["content"], "type": m["type"], "score": m["score"],
-                           "vec_sim": m.get("vec_sim"), "kw_score": m.get("kw_score"),
-                           "importance": m.get("importance")} for m in recalled] if recalled else []
-        debug_top6_data = [{"content": m["content"], "score": m["score"],
-                            "vec_sim": m.get("vec_sim"), "kw_score": m.get("kw_score"),
-                            "importance": m.get("importance")} for m in debug_top6] if debug_top6 else []
-        # 5. 注入向量匹配到的相关记忆（在背景记忆之后，每次请求都可能不同）
-        if recalled:
-            mem_lines = format_recalled_memories_for_prompt(recalled)
-            mem_block = f"[相关记忆]\n你脑海中与当前话题相关的记忆：\n{mem_lines}"
-            if detail_text:
-                mem_block += f"\n\n[记忆来源原文]\n以下是相关记忆挂载的来源原文；旧记忆没有精确来源时才会按时间范围回退筛选原文：\n{detail_text}"
-            history.insert(cap_idx + inject_offset, {"role": "user", "content": mem_block})
-            history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "收到，我会自然地参考这些记忆。"})
-            inject_offset += 2
-
     if body.reading_ref:
         reading_ctx = await load_reading_selection_context(body.reading_ref, actor="aion")
         if reading_ctx:
@@ -2454,7 +2479,10 @@ async def send_message(conv_id: str, body: MsgCreate):
 
 
     ai_msg_id = f"msg_{int(time.time()*1000)}"
-    usage_meta: dict = {"_log_extra": {"model_key": model_key, "random_pool": aion_from_pool}}
+    usage_meta: dict = {
+        "_log_extra": {"model_key": model_key, "random_pool": aion_from_pool},
+        "_agy_session": {"key": f"private:{conv_id}", "kind": "chat", "pending_ai_msg_id": ai_msg_id},
+    }
 
     # ── 后台任务 + SSE 转发：AI 生成和保存在后台任务中完成，即使客户端断开也不丢失 ──
     _q: asyncio.Queue = GenerationQueue()
@@ -2584,7 +2612,13 @@ async def send_message(conv_id: str, body: MsgCreate):
                 full_text, source_type="private", source_id=conv_id,
                 sender="aion", source_msg_id=ai_msg_id,
             )
-            full_text = await process_ambience_commands(full_text, sender="aion")
+            full_text = await process_ambience_commands(
+                full_text,
+                sender="aion",
+                save_system_message=lambda text: _desktop_presence_sys_msg(
+                    conv_id, text, after_msg_id=ai_msg_id
+                ),
+            )
             full_text = await process_desktop_commands(
                 full_text,
                 sender="aion",
@@ -3311,7 +3345,8 @@ async def perform_private_memory_search(
     async def generate_search_reply(search_messages):
         nonlocal full_text
         full_text = ''
-        async for chunk in stream_ai(search_messages, model_key, temperature=SETTINGS.get("temperature")):
+        meta = {"_agy_session": {"key": f"private:{conv_id}", "kind": "chat", "pending_ai_msg_id": msg_id}}
+        async for chunk in stream_ai(search_messages, model_key, meta=meta, temperature=SETTINGS.get("temperature")):
             if chunk.startswith(CLI_STATUS_PREFIX):
                 continue
             full_text += chunk
@@ -3466,7 +3501,8 @@ async def perform_web_search_check(conv_id: str, model_key: str, searches: list[
     web_reply_filter = WebCommandStreamFilter()
     try:
         _temp = SETTINGS.get("temperature")
-        async for chunk in stream_ai(messages, model_key, temperature=_temp):
+        _meta = {"_agy_session": {"key": f"private:{conv_id}", "kind": "chat", "pending_ai_msg_id": msg_id}}
+        async for chunk in stream_ai(messages, model_key, meta=_meta, temperature=_temp):
             if chunk.startswith(CLI_STATUS_PREFIX):
                 continue
             full_text += chunk
@@ -3649,7 +3685,8 @@ async def perform_poi_check(conv_id: str, model_key: str, categories: list[str])
     full_text = ""
     try:
         _temp = SETTINGS.get("temperature")
-        async for chunk in stream_ai(messages, model_key, temperature=_temp):
+        _meta = {"_agy_session": {"key": f"private:{conv_id}", "kind": "chat", "pending_ai_msg_id": msg_id}}
+        async for chunk in stream_ai(messages, model_key, meta=_meta, temperature=_temp):
             if chunk.startswith(CLI_STATUS_PREFIX):
                 continue
             full_text += chunk
@@ -3795,7 +3832,8 @@ async def perform_activity_check(conv_id: str, model_key: str, n: int = 6):
     full_text = ""
     try:
         _temp = SETTINGS.get("temperature")
-        async for chunk in stream_ai(messages, model_key, temperature=_temp):
+        _meta = {"_agy_session": {"key": f"private:{conv_id}", "kind": "chat", "pending_ai_msg_id": msg_id}}
+        async for chunk in stream_ai(messages, model_key, meta=_meta, temperature=_temp):
             if chunk.startswith(CLI_STATUS_PREFIX):
                 continue
             full_text += chunk
@@ -3952,31 +3990,8 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
         topic = digest_result.get("topic", "")
         is_search_needed = digest_result.get("is_search_needed", False)
 
-        # 3. 注入当前时间（缓存分界点）+ 背景记忆（动态内容）
+        # 3. 并行准备背景记忆与 RAG 精确召回（与背景记忆去重）
         surfaced, surfaced_ids = await build_surfacing_memories(topic, recall_keywords)
-        now_str = datetime.now().strftime("%Y年%m月%d日  %H:%M:%S")
-        bg_block = f"系统当前的准确时间是 {now_str}"
-        health_text = await build_health_summary()
-        if health_text:
-            bg_block += health_text
-        if surfaced:
-            unresolved_lines = [
-                f"📌 {format_recalled_memories_for_prompt([m])[2:]}（还没做/还没去）"
-                for m in surfaced
-                if m.get("unresolved")
-            ]
-            normal_lines = [
-                format_recalled_memories_for_prompt([m])
-                for m in surfaced
-                if not m.get("unresolved")
-            ]
-            mem_text = "\n".join(unresolved_lines + normal_lines)
-            bg_block += f"\n\n[背景记忆]\n以下是你记得的近期事件和需要关注的事项，在对话中如果有关联可以自然提起：\n{mem_text}"
-        history.insert(cap_idx + inject_offset, {"role": "user", "content": bg_block})
-        history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "收到，我会在合适的时候自然提及。"})
-        inject_offset += 2
-
-        # 4. RAG 精确召回（与背景记忆去重）
         recall_query = _build_recall_query(
             topic,
             recall_keywords,
@@ -4001,7 +4016,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
         debug_top6_data = [{"content": m["content"], "score": m["score"],
                             "vec_sim": m.get("vec_sim"), "kw_score": m.get("kw_score"),
                             "importance": m.get("importance")} for m in debug_top6] if debug_top6 else []
-        # 5. 注入相关记忆（在背景记忆之后）
+        # 4. 注入相关记忆（位于静态前缀之后、时间块之前）
         if recalled:
             mem_lines = format_recalled_memories_for_prompt(recalled)
             mem_block = f"[相关记忆]\n你脑海中与当前话题相关的记忆：\n{mem_lines}"
@@ -4009,9 +4024,36 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 mem_block += f"\n\n[记忆来源原文]\n以下是相关记忆挂载的来源原文；旧记忆没有精确来源时才会按时间范围回退筛选原文：\n{detail_text}"
             history.insert(cap_idx + inject_offset, {"role": "user", "content": mem_block})
             history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "收到，我会自然地参考这些记忆。"})
+            inject_offset += 2
+
+        # 5. 最后注入动态当前时间 + 健康数据 + 背景记忆（紧贴 30 轮时间线之前）
+        now_str = datetime.now().strftime("%Y年%m月%d日  %H:%M:%S")
+        bg_block = f"系统当前的准确时间是 {now_str}"
+        health_text = await build_health_summary()
+        if health_text:
+            bg_block += health_text
+        if surfaced:
+            unresolved_lines = [
+                f"📌 {format_recalled_memories_for_prompt([m])[2:]}（还没做/还没去）"
+                for m in surfaced
+                if m.get("unresolved")
+            ]
+            normal_lines = [
+                format_recalled_memories_for_prompt([m])
+                for m in surfaced
+                if not m.get("unresolved")
+            ]
+            mem_text = "\n".join(unresolved_lines + normal_lines)
+            bg_block += f"\n\n[背景记忆]\n以下是你记得的近期事件和需要关注的事项，在对话中如果有关联可以自然提起：\n{mem_text}"
+        history.insert(cap_idx + inject_offset, {"role": "user", "content": bg_block})
+        history.insert(cap_idx + inject_offset + 1, {"role": "assistant", "content": "收到，我会在合适的时候自然提及。"})
+        inject_offset += 2
 
     ai_msg_id = f"msg_{int(time.time()*1000)}"
-    usage_meta: dict = {"_log_extra": {"model_key": model_key, "random_pool": aion_from_pool}}
+    usage_meta: dict = {
+        "_log_extra": {"model_key": model_key, "random_pool": aion_from_pool},
+        "_agy_session": {"key": f"private:{conv_id}", "kind": "chat", "reset": True, "pending_ai_msg_id": ai_msg_id},
+    }
 
     # ── 后台任务 + SSE 转发：AI 生成和保存在后台任务中完成，即使客户端断开也不丢失 ──
     _q: asyncio.Queue = GenerationQueue()
@@ -4141,7 +4183,13 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 full_text, source_type="private", source_id=conv_id,
                 sender="aion", source_msg_id=ai_msg_id,
             )
-            full_text = await process_ambience_commands(full_text, sender="aion")
+            full_text = await process_ambience_commands(
+                full_text,
+                sender="aion",
+                save_system_message=lambda text: _desktop_presence_sys_msg(
+                    conv_id, text, after_msg_id=ai_msg_id
+                ),
+            )
             full_text = await process_desktop_commands(
                 full_text,
                 sender="aion",
@@ -4618,7 +4666,10 @@ async def stamp_private_message_read(msg_id: str, body: UserReadStampRequest):
     })
 
     ai_msg_id = f"msg_{int(time.time()*1000)}_ai"
-    usage_meta: dict = {"_chat_log": {"conv_id": conv_id, "msg_id": ai_msg_id, "model_key": model_key, "random_pool": bool(aion_from_pool)}}
+    usage_meta: dict = {
+        "_chat_log": {"conv_id": conv_id, "msg_id": ai_msg_id, "model_key": model_key, "random_pool": bool(aion_from_pool)},
+        "_agy_session": {"key": f"private:{conv_id}", "kind": "chat", "pending_ai_msg_id": ai_msg_id},
+    }
     cancel_event = asyncio.Event()
     active_generations[conv_id] = cancel_event
     _q: asyncio.Queue = GenerationQueue()
@@ -4708,7 +4759,13 @@ async def stamp_private_message_read(msg_id: str, body: UserReadStampRequest):
                 full_text, source_type="private", source_id=conv_id,
                 sender="aion", source_msg_id=ai_msg_id,
             )
-            full_text = await process_ambience_commands(full_text, sender="aion")
+            full_text = await process_ambience_commands(
+                full_text,
+                sender="aion",
+                save_system_message=lambda text: _desktop_presence_sys_msg(
+                    conv_id, text, after_msg_id=ai_msg_id
+                ),
+            )
             full_text = await process_desktop_commands(
                 full_text,
                 sender="aion",

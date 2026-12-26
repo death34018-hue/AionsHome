@@ -9,9 +9,11 @@ import mimetypes
 import shutil
 import tempfile
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 import antigravity_cli as agy
+from agy_session_delta import ReusableSessionState
 from antigravity_image_hook import is_allowed_attachment_read
 from generation_control import current_generation, terminate_process_tree
 
@@ -28,6 +30,15 @@ _AUDIO_INSTRUCTION = (
 IDLE_TIMEOUT = 30 * 60
 MAX_WORKER_TURNS = 40
 MAX_WORKER_AGE = 2 * 3600
+REUSE_POOL_MAX_SESSIONS = 3
+REUSE_CHAT_MAX_TURNS = 25
+REUSE_GAME_MAX_TURNS = 40
+REUSE_MAX_INPUT_TOKENS = 70_000
+REUSE_SESSION_IDLE_TTL = 2 * 3600
+REUSE_MAX_MEDIA_WEIGHT = 5
+REUSE_WORKER_MAX_TURNS = 120
+REUSE_WORKER_MAX_AGE = 6 * 3600
+REUSE_WORKER_IDLE_TIMEOUT = 2 * 3600
 BACKGROUND_COOLDOWN = 1.5
 STANDARD_BACKGROUND_COOLDOWN = 6.0
 CANCEL_WAIT_TIMEOUT = 3.0
@@ -179,6 +190,92 @@ _worker = None
 _worker_loop = None
 _last_completed_at = 0.0
 _last_completed_loop = None
+_global_config_epoch = 0
+_session_epochs: dict[str, int] = {}
+
+
+def bump_session_epoch(session_key: str) -> int:
+    """Synchronously invalidate a reusable session key so its next turn resets."""
+    if not session_key:
+        return 0
+    next_val = _session_epochs.get(session_key, 0) + 1
+    _session_epochs[session_key] = next_val
+    return next_val
+
+
+def bump_all_chat_epochs() -> int:
+    """Synchronously invalidate all reusable sessions."""
+    global _global_config_epoch
+    _global_config_epoch += 1
+    return _global_config_epoch
+
+
+def current_session_epoch(session_key: str) -> tuple[int, int]:
+    return (_global_config_epoch, _session_epochs.get(session_key, 0))
+
+
+async def _close_pooled_session(worker, session_id: str) -> bool:
+    if not session_id or not worker.supports_close or not worker.is_alive():
+        return False
+    helper = _Session(
+        worker.process,
+        next_id=worker.next_id,
+        initialized=True,
+        supports_close=worker.supports_close,
+        strict_companion=worker.strip_prompt,
+    )
+    ok = await helper.close_session_id(session_id)
+    worker.next_id = helper.next_id
+    return ok
+
+
+async def invalidate_session(session_key: str) -> None:
+    """Bump epoch and best-effort close an active pooled session for session_key."""
+    if not session_key:
+        return
+    bump_session_epoch(session_key)
+    worker = _worker
+    if worker is None or session_key not in worker.reusable_sessions:
+        return
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if worker.loop is not running_loop or not worker.is_alive():
+        worker.reusable_sessions.pop(session_key, None)
+        return
+    async with _gate.hold(1):
+        current = _worker
+        if current is None or not current.is_alive():
+            return
+        state = current.reusable_sessions.pop(session_key, None)
+        if state is not None:
+            await _close_pooled_session(current, state.session_id)
+            current.arm_idle()
+
+
+async def invalidate_all_sessions() -> None:
+    """Bump global epoch and best-effort close all active pooled sessions."""
+    bump_all_chat_epochs()
+    worker = _worker
+    if worker is None or not worker.reusable_sessions:
+        return
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if worker.loop is not running_loop or not worker.is_alive():
+        worker.reusable_sessions.clear()
+        return
+    async with _gate.hold(1):
+        current = _worker
+        if current is None or not current.is_alive():
+            return
+        items = list(current.reusable_sessions.values())
+        current.reusable_sessions.clear()
+        for state in items:
+            await _close_pooled_session(current, state.session_id)
+        current.arm_idle()
 
 
 class _Session:
@@ -201,6 +298,7 @@ class _Session:
         self.active_prompt_id = None
         self.prompt_done = False
         self.cancelled = False
+        self.config_options: list[dict] = []
 
     def check_tool(self, update):
         call = update.get('toolCallId')
@@ -308,8 +406,32 @@ class _Session:
         selected = {o['id']: o.get('currentValue') for o in options}
         if selected.get('model') != family or selected.get('thought_level') != level:
             raise agy.AntigravityError('ACP 未确认所选模型或思考档位')
+        self.config_options = list(options)
         while not self.commands_checked:
             await self.read()
+
+    async def attach_existing(self, session_id: str, model: str, config_options: list[dict],
+                              has_images: bool, has_videos: bool = False):
+        if not self.initialized:
+            await self.initialize()
+        if has_images and not self.supports_images:
+            raise agy.AntigravityError('当前 ACP 服务不支持图片')
+        if has_videos and not self.supports_embedded_context:
+            raise agy.AntigravityError('当前 ACP 服务不支持视频附件，请升级 agy CLI 至 1.5.27 及以上')
+        self.id = session_id
+        self.commands_checked = True
+        options = list(config_options or [])
+        family, level = model.rsplit('-', 1)
+        for key, desired in [('model', family), ('thought_level', level)]:
+            current_val = next((o.get('currentValue') for o in options if o.get('id') == key), None)
+            if current_val != desired:
+                response = await self.request('session/set_config_option', {
+                    'sessionId': self.id, 'configId': key, 'value': desired})
+                options = response['configOptions']
+        selected = {o.get('id'): o.get('currentValue') for o in options}
+        if selected.get('model') != family or selected.get('thought_level') != level:
+            raise agy.AntigravityError('ACP 未确认所选模型或思考档位')
+        self.config_options = list(options)
 
     async def reply(self, prompt, image_paths, audio_paths=(), video_paths=()):
         blocks = [{'type': 'text', 'text': prompt}]
@@ -378,6 +500,18 @@ class _Session:
         except (agy.AntigravityError, TimeoutError, OSError, ValueError, KeyError, TypeError):
             return False
 
+    async def close_session_id(self, session_id: str):
+        if not session_id or not self.supports_close:
+            return True
+        if self.process.returncode is not None:
+            return False
+        try:
+            async with asyncio.timeout(SESSION_CLOSE_TIMEOUT):
+                await self.request('session/close', {'sessionId': session_id})
+            return True
+        except (agy.AntigravityError, TimeoutError, OSError, ValueError, KeyError, TypeError):
+            return False
+
     async def close_session(self):
         if not self.id or not self.supports_close:
             return True
@@ -385,12 +519,7 @@ class _Session:
             return False
         session_id = self.id
         self.id = None
-        try:
-            async with asyncio.timeout(SESSION_CLOSE_TIMEOUT):
-                await self.request('session/close', {'sessionId': session_id})
-            return True
-        except (agy.AntigravityError, TimeoutError, OSError, ValueError, KeyError, TypeError):
-            return False
+        return await self.close_session_id(session_id)
 
 
 class _Worker:
@@ -412,6 +541,7 @@ class _Worker:
         self.idle_token = 0
         self.started_at = time.monotonic()
         self.turns = 0
+        self.reusable_sessions: OrderedDict[str, ReusableSessionState] = OrderedDict()
 
     def matches(self, binary, workspace, agent, profile_hash='', *, strip_prompt=False):
         return (
@@ -423,9 +553,11 @@ class _Worker:
         )
 
     def needs_rotation(self):
-        if MAX_WORKER_TURNS > 0 and self.turns >= MAX_WORKER_TURNS:
+        max_turns = REUSE_WORKER_MAX_TURNS if self.reusable_sessions else MAX_WORKER_TURNS
+        max_age = REUSE_WORKER_MAX_AGE if self.reusable_sessions else MAX_WORKER_AGE
+        if max_turns > 0 and self.turns >= max_turns:
             return True
-        if MAX_WORKER_AGE > 0 and (time.monotonic() - self.started_at) >= MAX_WORKER_AGE:
+        if max_age > 0 and (time.monotonic() - self.started_at) >= max_age:
             return True
         return False
 
@@ -449,13 +581,15 @@ class _Worker:
 
     def arm_idle(self):
         self.disarm_idle()
-        if IDLE_TIMEOUT <= 0 or not self.is_alive():
+        timeout_sec = REUSE_WORKER_IDLE_TIMEOUT if self.reusable_sessions else IDLE_TIMEOUT
+        if timeout_sec <= 0 or not self.is_alive():
             return
         token = self.idle_token
-        self.idle_handle = self.loop.call_later(IDLE_TIMEOUT, _schedule_idle_close, self, token)
+        self.idle_handle = self.loop.call_later(timeout_sec, _schedule_idle_close, self, token)
 
     async def close(self):
         self.disarm_idle()
+        self.reusable_sessions.clear()
         try:
             self.process.stdin.close()
         except Exception:
@@ -579,7 +713,29 @@ def _stage_audio(stack, workspace, audio_paths):
     return tuple(staged)
 
 
-async def stream(prompt, model, image_paths=(), audio_paths=(), video_paths=(), *, timeout=600, system_identity='', strip_prompt=None):
+def _session_needs_reset(state: ReusableSessionState, *, epoch: tuple[int, int], model: str,
+                         kind: str, force_reset: bool, now: float) -> bool:
+    if force_reset:
+        return True
+    if state.epoch != epoch:
+        return True
+    if REUSE_SESSION_IDLE_TTL > 0 and (now - state.last_used_at) >= REUSE_SESSION_IDLE_TTL:
+        return True
+    max_turns = REUSE_GAME_MAX_TURNS if kind == 'game' else REUSE_CHAT_MAX_TURNS
+    if max_turns > 0 and state.turns >= max_turns:
+        return True
+    if REUSE_MAX_INPUT_TOKENS > 0 and state.last_input_tokens >= REUSE_MAX_INPUT_TOKENS:
+        return True
+    if REUSE_MAX_MEDIA_WEIGHT > 0 and state.media_weight >= REUSE_MAX_MEDIA_WEIGHT:
+        return True
+    if state.has_audio_or_video and not model.startswith('gemini-'):
+        return True
+    return False
+
+
+async def stream(prompt, model, image_paths=(), audio_paths=(), video_paths=(), *, timeout=600,
+                 system_identity='', strip_prompt=None, session_key: str | None = None,
+                 session_kind: str = 'chat', force_reset: bool = False, prepare_turn=None):
     binary = agy.find_binary()
     if not binary:
         raise agy.AntigravityError('未找到 agy CLI')
@@ -616,6 +772,225 @@ async def stream(prompt, model, image_paths=(), audio_paths=(), video_paths=(), 
         worker, reused = await _acquire_worker(
             binary, workspace, agent, profile_hash=profile_hash, strip_prompt=strip_prompt,
         )
+        # Check whether reusable session mode can run on this turn.
+        use_reuse = bool(session_key and prepare_turn is not None)
+        if use_reuse and audio_paths and not worker.supports_audio and strip_prompt:
+            use_reuse = False
+
+        if use_reuse:
+            now = time.monotonic()
+            epoch = current_session_epoch(session_key)
+            existing = worker.reusable_sessions.get(session_key)
+            if existing is not None and _session_needs_reset(
+                existing, epoch=epoch, model=model, kind=session_kind, force_reset=force_reset, now=now,
+            ):
+                worker.reusable_sessions.pop(session_key, None)
+                await _close_pooled_session(worker, existing.session_id)
+                existing = None
+
+            turn = prepare_turn(existing)
+            if existing is not None and not turn.use_existing:
+                worker.reusable_sessions.pop(session_key, None)
+                await _close_pooled_session(worker, existing.session_id)
+                existing = None
+
+            turn_images = tuple(turn.image_paths)
+            turn_audios = tuple(turn.audio_paths)
+            turn_videos = tuple(turn.video_paths)
+            inline_audio_paths = ()
+            staged = ()
+            turn_prompt = turn.prompt
+            if turn_audios:
+                if worker.supports_audio:
+                    inline_audio_paths = turn_audios
+                elif not strip_prompt:
+                    staged = _stage_audio(stack, workspace, turn_audios)
+                    turn_prompt = (_AUDIO_INSTRUCTION + ''.join(f'音频{index}：{path}\n' for index, path in enumerate(staged, 1))
+                                   + '\n' + turn_prompt)
+                else:
+                    # Legacy stripped CLI audio needs VISION_AGENT_NAME which cannot share the chat worker.
+                    use_reuse = False
+
+            if use_reuse:
+                from system_logs import record_cli_prompt
+                await record_cli_prompt(turn_prompt, instructions_file=profile_path,
+                                        images=(*turn_images, *turn_audios, *turn_videos))
+                session = None
+                keep_worker = False
+                try:
+                    last_input_tokens = 0
+                    emitted_text = False
+                    if existing is not None:
+                        session = _Session(
+                            worker.process, staged,
+                            next_id=worker.next_id, initialized=True,
+                            supports_images=worker.supports_images,
+                            supports_audio=worker.supports_audio,
+                            supports_embedded_context=worker.supports_embedded_context,
+                            supports_close=worker.supports_close,
+                            strict_companion=strip_prompt,
+                        )
+                        try:
+                            async with asyncio.timeout(45):
+                                await session.attach_existing(
+                                    existing.session_id, model, existing.config_options,
+                                    bool(turn_images), bool(turn_videos),
+                                )
+                            async with asyncio.timeout(timeout):
+                                async for event_kind, event_data in session.reply(
+                                    turn_prompt, turn_images, inline_audio_paths, turn_videos,
+                                ):
+                                    if event_kind == 'text':
+                                        emitted_text = True
+                                    elif event_kind == 'usage' and isinstance(event_data, dict):
+                                        last_input_tokens = int(event_data.get('inputTokens') or 0)
+                                    yield event_kind, event_data
+                            worker.next_id = session.next_id
+                        except agy.AntigravityError:
+                            if emitted_text:
+                                raise
+                            # Transparent stale-session recovery before any text was yielded.
+                            worker.reusable_sessions.pop(session_key, None)
+                            if session is not None:
+                                worker.next_id = session.next_id
+                                await _close_pooled_session(worker, existing.session_id)
+                            existing = None
+                            turn = prepare_turn(None)
+                            turn_images = tuple(turn.image_paths)
+                            turn_audios = tuple(turn.audio_paths)
+                            turn_videos = tuple(turn.video_paths)
+                            turn_prompt = turn.prompt
+                            inline_audio_paths = turn_audios if (turn_audios and worker.supports_audio) else ()
+                            staged = ()
+                            if turn_audios and not worker.supports_audio and not strip_prompt:
+                                staged = _stage_audio(stack, workspace, turn_audios)
+                                turn_prompt = (_AUDIO_INSTRUCTION + ''.join(f'音频{index}：{path}\n' for index, path in enumerate(staged, 1))
+                                               + '\n' + turn_prompt)
+                            await record_cli_prompt(turn_prompt, instructions_file=profile_path,
+                                                    images=(*turn_images, *turn_audios, *turn_videos))
+
+                    if existing is None:
+                        while len(worker.reusable_sessions) >= REUSE_POOL_MAX_SESSIONS:
+                            _, evicted = worker.reusable_sessions.popitem(last=False)
+                            await _close_pooled_session(worker, evicted.session_id)
+                        session = _Session(
+                            worker.process, staged,
+                            next_id=worker.next_id, initialized=True,
+                            supports_images=worker.supports_images,
+                            supports_audio=worker.supports_audio,
+                            supports_embedded_context=worker.supports_embedded_context,
+                            supports_close=worker.supports_close,
+                            strict_companion=strip_prompt,
+                        )
+                        try:
+                            async with asyncio.timeout(45):
+                                await session.configure(workspace, model, bool(turn_images), bool(turn_videos))
+                        except (agy.AntigravityError, OSError) as exc:
+                            is_dead_reused = (
+                                reused
+                                and session.id is None
+                                and (isinstance(exc, OSError) or 'ACP 连接已关闭' in str(exc))
+                            )
+                            is_cold_catalog_failure = isinstance(exc, _ColdStartModelCatalogError)
+                            if not (is_dead_reused or is_cold_catalog_failure):
+                                raise
+                            await _close_worker()
+                            if is_cold_catalog_failure and COLD_START_RETRY_DELAY > 0:
+                                await asyncio.sleep(COLD_START_RETRY_DELAY)
+                            worker, _ = await _acquire_worker(
+                                binary, workspace, agent, profile_hash=profile_hash, strip_prompt=strip_prompt,
+                            )
+                            if inline_audio_paths and not worker.supports_audio:
+                                raise agy.AntigravityError('当前 ACP 服务不支持原生音频') from exc
+                            session = _Session(
+                                worker.process, staged,
+                                next_id=worker.next_id, initialized=True,
+                                supports_images=worker.supports_images,
+                                supports_audio=worker.supports_audio,
+                                supports_embedded_context=worker.supports_embedded_context,
+                                supports_close=worker.supports_close,
+                                strict_companion=strip_prompt,
+                            )
+                            async with asyncio.timeout(45):
+                                await session.configure(workspace, model, bool(turn_images), bool(turn_videos))
+                        async with asyncio.timeout(timeout):
+                            async for event_kind, event_data in session.reply(
+                                turn_prompt, turn_images, inline_audio_paths, turn_videos,
+                            ):
+                                if event_kind == 'text':
+                                    emitted_text = True
+                                elif event_kind == 'usage' and isinstance(event_data, dict):
+                                    last_input_tokens = int(event_data.get('inputTokens') or 0)
+                                yield event_kind, event_data
+                        worker.next_id = session.next_id
+
+                    worker.turns += 1
+                    media_add = len(turn_images) + len(turn_audios) + 3 * len(turn_videos)
+                    if existing is None:
+                        entry = ReusableSessionState(
+                            key=session_key,
+                            kind=session_kind,
+                            session_id=session.id,
+                            model=model,
+                            static_hash=turn.static_hash,
+                            epoch=epoch,
+                            config_options=list(session.config_options),
+                            turns=1,
+                            last_input_tokens=last_input_tokens,
+                            media_weight=media_add,
+                            has_audio_or_video=bool(turn_audios or turn_videos),
+                            last_used_at=time.monotonic(),
+                        )
+                    else:
+                        entry = existing
+                        entry.model = model
+                        entry.static_hash = turn.static_hash
+                        entry.epoch = epoch
+                        entry.config_options = list(session.config_options)
+                        entry.turns += 1
+                        entry.last_input_tokens = last_input_tokens
+                        entry.media_weight += media_add
+                        entry.has_audio_or_video = entry.has_audio_or_video or bool(turn_audios or turn_videos)
+                        entry.last_used_at = time.monotonic()
+                    turn.commit_state(entry)
+                    worker.reusable_sessions[session_key] = entry
+                    worker.reusable_sessions.move_to_end(session_key)
+                    keep_worker = worker.is_alive() and not worker.needs_rotation()
+                except (asyncio.CancelledError, GeneratorExit):
+                    worker.reusable_sessions.pop(session_key, None)
+                    if session is not None:
+                        cancelled_ok = await session.cancel()
+                        closed = await session.close_session()
+                        worker.next_id = session.next_id
+                        keep_worker = bool(cancelled_ok and closed and worker.is_alive() and not worker.needs_rotation())
+                    raise
+                except TimeoutError as exc:
+                    worker.reusable_sessions.pop(session_key, None)
+                    if session is not None:
+                        await session.cancel()
+                        await session.close_session()
+                        worker.next_id = session.next_id
+                    raise agy.AntigravityError('ACP 握手或回复超时') from exc
+                except (ValueError, KeyError, TypeError) as exc:
+                    worker.reusable_sessions.pop(session_key, None)
+                    if session is not None:
+                        await session.close_session()
+                        worker.next_id = session.next_id
+                    raise agy.AntigravityError(f'ACP 响应格式不符合预期（{type(exc).__name__}）') from exc
+                except BaseException:
+                    worker.reusable_sessions.pop(session_key, None)
+                    if session is not None and worker.is_alive():
+                        await session.close_session()
+                        worker.next_id = session.next_id
+                    raise
+                finally:
+                    _record_completion()
+                    if keep_worker:
+                        worker.arm_idle()
+                    else:
+                        await _close_worker()
+                return
+
         inline_audio_paths = ()
         staged = ()
         if audio_paths:

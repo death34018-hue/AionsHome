@@ -1718,6 +1718,22 @@ body[data-theme="light"] .monitor-camera-snapshot summary {
 .ambient-voice-status.on { color: var(--accent); }
 .ambient-voice-status.warn { color: #ffb74d; }
 .ambient-voice-status.err { color: var(--danger); }
+.ambient-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 6px 0 8px;
+}
+.ambient-mode-row label {
+  margin: 0;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.ambient-mode-row select {
+  flex: 1;
+  min-width: 0;
+}
 .ambient-buffer-panel {
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1823,6 +1839,9 @@ body[data-theme="light"] .monitor-camera-snapshot summary {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
+}
+.settings-inline-row.three-col {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .settings-inline-row .field {
   min-width: 0;

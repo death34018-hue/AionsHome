@@ -75,6 +75,7 @@ async def run_web_journey(
     actor_name: str,
     user_name: str,
     max_rounds: int = MAX_ACTION_ROUNDS,
+    build_share_attachments: Callable[[dict, list[str]], list[dict]] | None = None,
 ) -> JourneyResult:
     """Explore until the actor finishes or consumes the model-call budget."""
     max_rounds = max(1, min(int(max_rounds or MAX_ACTION_ROUNDS), MAX_ACTION_ROUNDS))
@@ -95,7 +96,8 @@ async def run_web_journey(
             '{"decision":"FINISH","title":"卡片标题","reflection":"感想，可为空",'
             '"tags":["最多3个"],"image_prompt":"可选照片提示词",'
             '"share":false,"share_message":"若分享，只对用户说的一句话"}。'
-            "照片和感想会私下收入你的壁龛；即使分享，也不要把照片发给用户。"
+            "照片和感想会收入你的壁龛，系统会自动在聊天窗口放一张静默小卡片；"
+            "只有想立刻发消息叫用户来看时才把 share 设为 true。"
         )
         data = await ask_json(prompt)
         decision = str((data or {}).get("decision") or "").strip().upper()
@@ -132,7 +134,12 @@ async def run_web_journey(
             message = None
             share_message = _clip(data.get("share_message"), 220)
             if bool(data.get("share")) and share_message:
-                message = await save_message(share_message, attachments=[])
+                share_attachments = (
+                    build_share_attachments(card, trace)
+                    if (build_share_attachments and card)
+                    else []
+                )
+                message = await save_message(share_message, attachments=share_attachments)
             return JourneyResult(
                 completed=True,
                 outcome="finished",

@@ -13,7 +13,7 @@ from typing import Annotated, Any, Dict, Optional, Literal
 
 import httpx
 
-from config import SETTINGS, save_settings, get_key, get_sentinel_config, load_worldbook, save_worldbook, load_chat_status, TTS_CACHE_DIR, TTS_CACHE_MAX_BYTES, THEATER_TTS_CACHE_DIR, normalize_custom_model_routes, normalize_model_transport_modes, normalize_sentinel_route, refresh_custom_models, iter_visible_models, resolve_model_transport_mode, model_supports_safe_live, is_agy_strip_prompt_enabled
+from config import SETTINGS, save_settings, get_key, get_sentinel_config, load_worldbook, save_worldbook, load_chat_status, TTS_CACHE_DIR, TTS_CACHE_MAX_BYTES, THEATER_TTS_CACHE_DIR, normalize_custom_model_routes, normalize_model_transport_modes, normalize_sentinel_route, refresh_custom_models, iter_visible_models, resolve_model_transport_mode, model_supports_safe_live, is_agy_strip_prompt_enabled, is_agy_reuse_session_enabled
 from tts import cleanup_tts_cache_dir, _request_tts_audio, EDGE_VOICES, MINIMAX_TTS_MODELS, MINIMAX_VOICE_PREFIX
 from config import EXPRESSIVE_VOICE_DIR, validate_flowai_model
 from ws import manager
@@ -115,6 +115,7 @@ class SettingsUpdate(BaseModel):
     custom_model_routes: Optional[list[Dict[str, Any]]] = None
     model_transport_modes: Optional[Dict[str, str]] = None
     agy_strip_prompt: Optional[bool] = None
+    agy_reuse_session: Optional[bool] = None
 
 class HomeLayoutUpdate(BaseModel):
     version: Optional[int] = 3
@@ -201,6 +202,12 @@ async def update_home_layout(body: HomeLayoutUpdate):
     layout = _normalize_home_layout(payload)
     SETTINGS["home_layout"] = layout
     save_settings(SETTINGS)
+    if agy_reuse_disabled:
+        try:
+            import antigravity_acp
+            await antigravity_acp.invalidate_all_sessions()
+        except Exception:
+            pass
     return {"ok": True, "layout": layout}
 
 @router.get("/api/settings")
@@ -258,6 +265,7 @@ async def get_settings():
         "custom_model_routes": normalize_custom_model_routes(SETTINGS.get("custom_model_routes")),
         "model_transport_modes": normalize_model_transport_modes(SETTINGS.get("model_transport_modes")),
         "agy_strip_prompt": is_agy_strip_prompt_enabled(),
+        "agy_reuse_session": is_agy_reuse_session_enabled(),
         "gemini_key_masked": mask(SETTINGS.get("gemini_key", "")),
         "siliconflow_key_masked": mask(SETTINGS.get("siliconflow_key", "")),
         "minimax_tts_key_masked": mask(SETTINGS.get("minimax_tts_key", "")),
@@ -470,8 +478,14 @@ async def update_settings(body: SettingsUpdate):
         refresh_custom_models()
     if body.model_transport_modes is not None:
         SETTINGS["model_transport_modes"] = normalize_model_transport_modes(body.model_transport_modes)
+    agy_reuse_disabled = False
     if body.agy_strip_prompt is not None:
         SETTINGS["agy_strip_prompt"] = bool(body.agy_strip_prompt)
+    if body.agy_reuse_session is not None:
+        prev_reuse = is_agy_reuse_session_enabled()
+        SETTINGS["agy_reuse_session"] = bool(body.agy_reuse_session)
+        if prev_reuse and not is_agy_reuse_session_enabled():
+            agy_reuse_disabled = True
     if body.netease_music_u is not None:
         old_mu = SETTINGS.get("netease_music_u", "")
         SETTINGS["netease_music_u"] = body.netease_music_u
@@ -484,6 +498,12 @@ async def update_settings(body: SettingsUpdate):
                 pass
     SETTINGS.update(asr_config)
     save_settings(SETTINGS)
+    if agy_reuse_disabled:
+        try:
+            import antigravity_acp
+            await antigravity_acp.invalidate_all_sessions()
+        except Exception:
+            pass
     if luckin_changed:
         try:
             from luckin import LUCKIN_SERVER_NAME
@@ -506,6 +526,12 @@ class TempUpdate(BaseModel):
 async def update_temperature(body: TempUpdate):
     SETTINGS["temperature"] = body.temperature
     save_settings(SETTINGS)
+    if agy_reuse_disabled:
+        try:
+            import antigravity_acp
+            await antigravity_acp.invalidate_all_sessions()
+        except Exception:
+            pass
     active_image_preset = resolve_openai_image_preset()
     return {
         "ok": True,
@@ -525,6 +551,12 @@ class VideoCallToggle(BaseModel):
 async def update_video_call_setting(body: VideoCallToggle):
     SETTINGS["video_call_enabled"] = body.enabled
     save_settings(SETTINGS)
+    if agy_reuse_disabled:
+        try:
+            import antigravity_acp
+            await antigravity_acp.invalidate_all_sessions()
+        except Exception:
+            pass
     return {"ok": True, "video_call_enabled": body.enabled}
 
 # ── AI 生图开关 ───────────────────────────────────
@@ -539,6 +571,12 @@ class ImageGenToggle(BaseModel):
 async def update_image_gen_setting(body: ImageGenToggle):
     SETTINGS["image_gen_enabled"] = body.enabled
     save_settings(SETTINGS)
+    if agy_reuse_disabled:
+        try:
+            import antigravity_acp
+            await antigravity_acp.invalidate_all_sessions()
+        except Exception:
+            pass
     return {"ok": True, "image_gen_enabled": body.enabled}
 
 # ── CLI 工具调用开关（Gemini CLI / Antigravity CLI） ─────────────────
@@ -554,6 +592,12 @@ class SongGenToggle(BaseModel):
 async def update_song_gen_setting(body: SongGenToggle):
     SETTINGS["song_gen_enabled"] = body.enabled
     save_settings(SETTINGS)
+    if agy_reuse_disabled:
+        try:
+            import antigravity_acp
+            await antigravity_acp.invalidate_all_sessions()
+        except Exception:
+            pass
     return {"ok": True, "song_gen_enabled": body.enabled}
 
 # ── 微信桥接设置 ─────────────────────────────────
@@ -627,6 +671,12 @@ async def update_wechat_bridge_setting(body: WeChatBridgeSettingsUpdate):
     if body.context_stale_seconds is not None:
         SETTINGS["wechat_bridge_context_stale_seconds"] = max(60, int(body.context_stale_seconds))
     save_settings(SETTINGS)
+    if agy_reuse_disabled:
+        try:
+            import antigravity_acp
+            await antigravity_acp.invalidate_all_sessions()
+        except Exception:
+            pass
     return {
         "ok": True,
         "wechat_bridge_enabled": SETTINGS.get("wechat_bridge_enabled", False),
@@ -654,6 +704,12 @@ async def create_wechat_bridge_binding(body: WeChatBridgeBindingCreate):
         settings=SETTINGS,
     )
     save_settings(SETTINGS)
+    if agy_reuse_disabled:
+        try:
+            import antigravity_acp
+            await antigravity_acp.invalidate_all_sessions()
+        except Exception:
+            pass
     return {
         "ok": True,
         "code": pending["code"],
@@ -674,6 +730,12 @@ class GeminiCliToolsToggle(BaseModel):
 async def update_gemini_cli_tools_setting(body: GeminiCliToolsToggle):
     SETTINGS["gemini_cli_tools_enabled"] = body.enabled
     save_settings(SETTINGS)
+    if agy_reuse_disabled:
+        try:
+            import antigravity_acp
+            await antigravity_acp.invalidate_all_sessions()
+        except Exception:
+            pass
     return {"ok": True, "gemini_cli_tools_enabled": body.enabled}
 
 # ── 桌宠开关 ──────────────────────────────────────
@@ -688,6 +750,12 @@ class PetToggle(BaseModel):
 async def update_pet_setting(body: PetToggle):
     SETTINGS["pet_enabled"] = body.enabled
     save_settings(SETTINGS)
+    if agy_reuse_disabled:
+        try:
+            import antigravity_acp
+            await antigravity_acp.invalidate_all_sessions()
+        except Exception:
+            pass
     return {"ok": True, "pet_enabled": body.enabled}
 
 # ── 健康数据分享开关 ──────────────────────────────
@@ -702,6 +770,12 @@ class HealthShareToggle(BaseModel):
 async def update_health_share_setting(body: HealthShareToggle):
     SETTINGS["health_share_enabled"] = body.enabled
     save_settings(SETTINGS)
+    if agy_reuse_disabled:
+        try:
+            import antigravity_acp
+            await antigravity_acp.invalidate_all_sessions()
+        except Exception:
+            pass
     await manager.broadcast({
         "type": "health_share_changed",
         "data": {"health_share_enabled": body.enabled},
@@ -1029,6 +1103,12 @@ async def update_siliconflow_voice_aliases(body: SiliconFlowVoiceAliasesUpdate):
         )
     SETTINGS["siliconflow_voice_aliases"] = updated_aliases
     save_settings(SETTINGS)
+    if agy_reuse_disabled:
+        try:
+            import antigravity_acp
+            await antigravity_acp.invalidate_all_sessions()
+        except Exception:
+            pass
     return {"ok": True, "aliases": updated_aliases}
 
 

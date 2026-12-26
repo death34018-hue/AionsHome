@@ -7,6 +7,7 @@ from generation_control import terminate_process_tree
 import asyncio
 import contextlib
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -17,6 +18,19 @@ from typing import AsyncIterator, Awaitable, Callable
 
 _TEXT_BATCH_CHARS = 24
 _TEXT_BATCH_SECONDS = 0.05
+_RECONNECTING_DETAIL_RE = re.compile(
+    r"(?:^|\b)(?:reconnecting\.\.\.|falling back from websockets to https transport)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_codex_error_detail(detail: str, *, fallback: str) -> str:
+    cleaned = str(detail or "").strip()
+    if not cleaned:
+        return fallback
+    if _RECONNECTING_DETAIL_RE.search(cleaned):
+        return "连接中断，自动重连未成功"
+    return cleaned
 
 
 class CodexAppServerError(RuntimeError):
@@ -296,6 +310,7 @@ async def stream_codex_app_server(
     next_request_id = 2
     assembled_text = ""
     text_buffer = ""
+    emitted_text = False
     last_text_flush = time.monotonic()
     final_text = ""
     reasoning_started = False
@@ -421,6 +436,7 @@ async def stream_codex_app_server(
                         len(text_buffer) >= _TEXT_BATCH_CHARS
                         or now - last_text_flush >= _TEXT_BATCH_SECONDS
                     ):
+                        emitted_text = True
                         yield CodexAppServerEvent("text_delta", text=text_buffer)
                         text_buffer = ""
                         last_text_flush = now
@@ -456,26 +472,39 @@ async def stream_codex_app_server(
                 final_text = completed_text
 
             if method == "error":
-                if image_results and params.get("willRetry") is True:
-                    yield CodexAppServerEvent("activity")
-                    continue
+                if params.get("willRetry") is True:
+                    if image_results or not emitted_text:
+                        assembled_text = ""
+                        text_buffer = ""
+                        final_text = ""
+                        yield CodexAppServerEvent("activity")
+                        continue
+                    raise CodexAppServerError("回复流连接中断，请重试")
                 error = params.get("error") or params
-                detail = error.get("message") if isinstance(error, dict) else str(error)
-                raise CodexAppServerError(detail or "Codex App Server error")
+                raw_detail = error.get("message") if isinstance(error, dict) else str(error)
+                raise CodexAppServerError(
+                    _normalize_codex_error_detail(raw_detail, fallback="Codex App Server error")
+                )
 
             if method == "turn/completed":
                 turn = params.get("turn") or {}
                 status = str(turn.get("status") or "")
                 if status != "completed":
                     error = turn.get("error") or {}
-                    detail = error.get("message") if isinstance(error, dict) else str(error)
-                    raise CodexAppServerError(detail or f"Codex turn {status or 'failed'}")
+                    raw_detail = error.get("message") if isinstance(error, dict) else str(error)
+                    raise CodexAppServerError(
+                        _normalize_codex_error_detail(
+                            raw_detail,
+                            fallback=f"Codex turn {status or 'failed'}",
+                        )
+                    )
                 if final_text.startswith(assembled_text):
                     suffix = final_text[len(assembled_text):]
                     if suffix:
                         assembled_text += suffix
                         text_buffer += suffix
                 if text_buffer:
+                    emitted_text = True
                     yield CodexAppServerEvent("text_delta", text=text_buffer)
                     text_buffer = ""
                 turn_completed = True
@@ -520,7 +549,9 @@ async def stream_codex_app_server(
         if stderr_task.done():
             with contextlib.suppress(Exception):
                 detail = stderr_task.result()
-        raise CodexAppServerError(detail or str(error)) from error
+        raise CodexAppServerError(
+            _normalize_codex_error_detail(detail, fallback=str(error))
+        ) from error
     finally:
         if persist_thread and thread_id and not reverted_cleanly:
             _mark_broken(thread_id)

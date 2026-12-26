@@ -35,6 +35,14 @@ public class MonitorAlertServiceTest {
                 receive.invoke(service, "{\"type\":\"" + type
                         + "\",\"data\":{\"phone_camera_native_capture\":true}}");
                 assertEquals("Phone capture owns its synchronized cue", expected, service.playbackAttempts);
+                receive.invoke(service, "{\"type\":\"" + type
+                        + "\",\"data\":{\"mute_alert_sound\":true}}");
+                assertEquals("Muted quiet window must suppress cue playback: " + type,
+                        expected, service.playbackAttempts);
+                receive.invoke(service, "{\"type\":\"" + type
+                        + "\",\"data\":{\"mute_alert_sound\":false}}");
+                assertEquals("Explicit mute_alert_sound=false must still play: " + type,
+                        ++expected, service.playbackAttempts);
             }
         }
     }

@@ -311,15 +311,19 @@ function connectCommonWS(extraHandler, options = {}) {
       _securityAlertUi.then(ui => ui?.handleMessage(msg));
       return;
     }
-    // 收到闹铃后交给 Home 展示。
+    // 收到闹铃后交给全局闹铃浮层展示。
     if (msg.type === "schedule_alarm") {
       showAlarmPopup(msg.data);
+      return;
+    }
+    if (msg.type === "schedule_alarm_dismissed") {
+      _homePopups.then(ui => ui?.handleEvent({ type: 'schedule_alarm_dismissed', data: msg.data }));
       return;
     }
     // 监控提示音 — 全局
     if (msg.type === "monitor_alert") {
       const data = msg.data || {};
-      if (!data.phone_camera_native_capture) {
+      if (!data.phone_camera_native_capture && !data.mute_alert_sound) {
         if (window.AionTtsAudio && typeof window.AionTtsAudio.playMonitorAlert === 'function') {
           window.AionTtsAudio.playMonitorAlert();
         } else {
@@ -330,7 +334,7 @@ function connectCommonWS(extraHandler, options = {}) {
       const body = msg.data?.origin_name
         ? `【${msg.data.origin_name}】设定的监督：${msg.data?.content || '哨兵监控即将分析'}`
         : (msg.data?.content || '哨兵监控即将分析');
-      sendSystemNotification('📷 监控提醒', body);
+      sendSystemNotification('📷 监控提醒', body, { silent: Boolean(data.mute_alert_sound) });
       return;
     }
     // 礼物通知由 Home 的连接处理。
@@ -357,9 +361,12 @@ function connectCommonWS(extraHandler, options = {}) {
   }
 }
 
-const _homePopups = import('/static/home-popups.js?v=20260923').then(() => window.AionHomePopups);
+const _homePopups = import('/static/home-popups.js?v=20261223-alarm3').then(() => {
+  window.AionHomePopups?.setSocketProvider?.(() => _commonWs);
+  return window.AionHomePopups;
+});
 function showAlarmPopup(data) {
-  _homePopups.then(ui => ui.handleEvent({ type: 'schedule_alarm', data }));
+  _homePopups.then(ui => ui?.handleEvent({ type: 'schedule_alarm', data }));
 }
 
 // Opt in only for passive pages retained by the chat shell. Their server work
@@ -402,10 +409,16 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 /* ── 系统通知 ── */
-function sendSystemNotification(title, body) {
+function sendSystemNotification(title, body, options = {}) {
   if (!('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
-  try { new Notification(title, { body, icon: '/public/icon-192.png' }); } catch(e) {}
+  try {
+    new Notification(title, {
+      body,
+      icon: '/public/icon-192.png',
+      silent: Boolean(options?.silent),
+    });
+  } catch(e) {}
 }
 
 // 请求通知权限

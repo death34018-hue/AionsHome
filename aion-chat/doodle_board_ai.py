@@ -322,7 +322,8 @@ async def _run_actor_turn(
             grid=mag["grid"],
         )
 
-    store.refresh_board_snapshot(target_board["id"])
+    snapshot_filename = store.refresh_board_snapshot(target_board["id"])
+    snapshot_url = f"/api/doodle-board/snapshots/{snapshot_filename}" if snapshot_filename else ""
 
     summary_parts: list[str] = []
     if opened_new_canvas:
@@ -359,6 +360,7 @@ async def _run_actor_turn(
         "board_title": target_board["title"],
         "added_items": added_items,
         "added_count": len(added_items),
+        "snapshot_url": snapshot_url,
     }
 
 

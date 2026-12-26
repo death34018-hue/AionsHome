@@ -138,6 +138,7 @@ public class AionPushService extends Service {
     public static final String ACTION_DISARM_PHONE_CAMERA = "disarm_phone_camera";
     public static final String EXTRA_PHONE_CAMERA_FACING = "phone_camera_facing";
     public static final String EXTRA_PHONE_CAMERA_ZOOM = "phone_camera_zoom";
+    public static final String ACTION_DISMISS_ALARM = "com.aion.chat.DISMISS_ALARM";
     private static final String PREFS = "aion_prefs";
     private static final String PREF_SAVED_URL = "saved_url";
     private static final String DEFAULT_PAGE_URL = "http://192.168.1.100:8080/chat";
@@ -278,6 +279,7 @@ public class AionPushService extends Service {
     private volatile boolean stepRestorePending = false; // 正在从服务端恢复步数
     private Handler mainHandler;  // 主线程 Handler，传感器回调需要 Looper
     private BackgroundTtsPlayer backgroundTtsPlayer;
+    private AlarmOverlayController alarmOverlayController;
     private SharedPreferences.OnSharedPreferenceChangeListener backgroundTtsSettingsListener;
     private double backgroundTtsActiveAt;
     private boolean backgroundTtsClosing;
@@ -298,6 +300,10 @@ public class AionPushService extends Service {
         createNotificationChannels();
         mainHandler = new Handler(Looper.getMainLooper());
         backgroundTtsPlayer = new BackgroundTtsPlayer(this, mainHandler, this::onBackgroundTtsChanged);
+        alarmOverlayController = new AlarmOverlayController(this, mainHandler, new AlarmOverlayController.Listener() {
+            @Override public void onStateChanged() { onBackgroundTtsChanged(); }
+            @Override public void onDismissed(String alarmId) { sendAlarmDismissed(alarmId); }
+        });
         backgroundTtsSettingsListener = (prefs, key) -> onBackgroundTtsPreferenceChanged(key);
         getSharedPreferences(PREFS, MODE_PRIVATE)
                 .registerOnSharedPreferenceChangeListener(backgroundTtsSettingsListener);
@@ -424,6 +430,10 @@ public class AionPushService extends Service {
                 serverUrl = ws;
             }
 
+            if (ACTION_DISMISS_ALARM.equals(action)) {
+                if (alarmOverlayController != null) mainHandler.post(() -> alarmOverlayController.dismissFromUser());
+                return START_STICKY;
+            }
             if (PushServiceStartPolicy.ACTION_SET_FOREGROUND.equals(action)) {
                 isForegroundActive = intent.getBooleanExtra("active", false);
                 if (!isForegroundActive) backgroundTtsActiveAt = System.currentTimeMillis() / 1000.0;
@@ -535,7 +545,9 @@ public class AionPushService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             // Android 14+: 需要声明所有用到的前台服务类型
             int serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
-            if (backgroundTtsPlayer.hasPending()) serviceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+            if (backgroundTtsPlayer.hasPending() || (alarmOverlayController != null && alarmOverlayController.isRinging())) {
+                serviceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+            }
             if (phoneScreenEnabled || mediaProjection != null) {
                 serviceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
             }
@@ -615,6 +627,7 @@ public class AionPushService extends Service {
         getSharedPreferences(PREFS, MODE_PRIVATE)
                 .unregisterOnSharedPreferenceChangeListener(backgroundTtsSettingsListener);
         if (backgroundTtsPlayer != null) backgroundTtsPlayer.stop();
+        if (alarmOverlayController != null) alarmOverlayController.destroy();
         shouldRun = false;
         socketReconnect.cancel();
         cancelMessageReplay();
@@ -2849,17 +2862,44 @@ public class AionPushService extends Service {
                     break;
                 }
                 case "schedule_alarm": {
-                    String c = data != null ? data.optString("content", "闹铃") : "闹铃";
-                    showNotif(CH_ALARM, "⏰ 闹铃", c, true);
+                    String alarmId = data != null ? data.optString("id", "") : "";
+                    String content = data != null ? data.optString("content", "闹铃") : "闹铃";
+                    String triggerAt = data != null ? data.optString("trigger_at", "") : "";
+                    String speaker = data != null ? data.optString("speaker_name", "") : "";
+                    if (speaker.isEmpty() && data != null) speaker = data.optString("origin_name", "");
+                    String voiceText = data != null ? data.optString("voice_text", "") : "";
+                    String audioUrl = data != null ? data.optString("audio_url", "") : "";
+                    String httpBase = getHttpBase();
+                    AlarmOverlayController.AlarmPayload payload = new AlarmOverlayController.AlarmPayload(
+                            alarmId, content, triggerAt, speaker, voiceText, audioUrl);
+                    mainHandler.post(() -> {
+                        if (backgroundTtsPlayer != null) backgroundTtsPlayer.stop();
+                        if (alarmOverlayController != null) alarmOverlayController.show(payload, httpBase);
+                    });
+                    if (!Settings.canDrawOverlays(this)) {
+                        showAlarmFallbackNotif(content, payload.voiceText);
+                    }
+                    break;
+                }
+                case "schedule_alarm_dismissed": {
+                    String dismissedId = data != null ? data.optString("id", "") : "";
+                    mainHandler.post(() -> {
+                        if (alarmOverlayController != null) alarmOverlayController.dismissIfMatches(dismissedId);
+                    });
                     break;
                 }
                 case "monitor_alert": {
                     String c = data != null ? data.optString("content", "监控提醒") : "监控提醒";
                     boolean nativePhoneCapture = data != null
                             && data.optBoolean("phone_camera_native_capture", false);
+                    boolean muteAlertSound = data != null
+                            && data.optBoolean("mute_alert_sound", false);
                     if (!nativePhoneCapture) {
-                        Log.i(TAG, "monitor cue source=monitor_alert foreground=" + isForegroundActive);
-                        startPhoneCameraAlert();
+                        Log.i(TAG, "monitor cue source=monitor_alert foreground=" + isForegroundActive
+                                + " muted=" + muteAlertSound);
+                        if (!muteAlertSound) {
+                            startPhoneCameraAlert();
+                        }
                         schedulePhoneScreenCapture("monitor_alert");
                     }
                     // The service plays the cue directly, independently of notification settings.
@@ -2867,9 +2907,16 @@ public class AionPushService extends Service {
                     break;
                 }
                 case "cam_check": {
-                    if (data == null || !data.optBoolean("phone_camera_native_capture", false)) {
-                        Log.i(TAG, "monitor cue source=cam_check foreground=" + isForegroundActive);
-                        startPhoneCameraAlert();
+                    boolean nativePhoneCapture = data != null
+                            && data.optBoolean("phone_camera_native_capture", false);
+                    boolean muteAlertSound = data != null
+                            && data.optBoolean("mute_alert_sound", false);
+                    if (!nativePhoneCapture) {
+                        Log.i(TAG, "monitor cue source=cam_check foreground=" + isForegroundActive
+                                + " muted=" + muteAlertSound);
+                        if (!muteAlertSound) {
+                            startPhoneCameraAlert();
+                        }
                         schedulePhoneScreenCapture("cam_check");
                     }
                     break;
@@ -3251,8 +3298,11 @@ public class AionPushService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             int types = getForegroundServiceType();
             if (types != 0) {
-                if (backgroundTtsPlayer.hasPending()) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
-                else types &= ~ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+                if (backgroundTtsPlayer.hasPending() || (alarmOverlayController != null && alarmOverlayController.isRinging())) {
+                    types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+                } else {
+                    types &= ~ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+                }
                 startForeground(NOTIF_FOREGROUND, buildKeepAlive(PushServiceStartPolicy.keepAliveText(wsConnected.get())), types);
             }
         }
@@ -3333,6 +3383,44 @@ public class AionPushService extends Service {
             }
             try { player.release(); } catch (Exception ignored) {}
         }
+    }
+
+    private void sendAlarmDismissed(String alarmId) {
+        if (alarmId == null || alarmId.isEmpty() || webSocket == null || !wsConnected.get()) return;
+        try {
+            JSONObject msg = new JSONObject();
+            msg.put("type", "alarm_dismissed");
+            msg.put("id", alarmId);
+            webSocket.send(msg.toString());
+        } catch (Exception error) {
+            Log.w(TAG, "alarm_dismissed send failed", error);
+        }
+    }
+
+    private void showAlarmFallbackNotif(String title, String voiceText) {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        if (nm == null) return;
+        Intent openIntent = new Intent(this, LauncherActivity.class);
+        openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent contentPi = PendingIntent.getActivity(this, notifCounter, openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Intent dismissIntent = new Intent(this, AionPushService.class);
+        dismissIntent.putExtra("action", ACTION_DISMISS_ALARM);
+        PendingIntent dismissPi = PendingIntent.getService(this, notifCounter + 500, dismissIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        NotificationCompat.Builder b = new NotificationCompat.Builder(this, CH_ALARM)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle("⏰ " + title)
+                .setContentText(voiceText)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(voiceText))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(contentPi)
+                .setAutoCancel(true)
+                .setSilent(true)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .addAction(0, "确认关闭", dismissPi);
+        nm.notify(NOTIF_MSG_BASE + (notifCounter++ % 50), b.build());
     }
 
     private void showNotif(String ch, String title, String text, boolean high) {
@@ -3472,7 +3560,9 @@ public class AionPushService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             int serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                     | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
-            if (backgroundTtsPlayer.hasPending()) serviceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+            if (backgroundTtsPlayer.hasPending() || (alarmOverlayController != null && alarmOverlayController.isRinging())) {
+                serviceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+            }
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
                     == PackageManager.PERMISSION_GRANTED) {
                 serviceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
@@ -3709,7 +3799,8 @@ public class AionPushService extends Service {
         String facing = PhoneCameraImagePolicy.normalizeFacing(
                 data.optString("facing", phoneCameraState.getFacing()));
         float zoom = (float) data.optDouble("zoom", phoneCameraState.getZoom());
-        long captureTargetElapsedMs = startPhoneCameraAlert();
+        boolean muteAlertSound = data.optBoolean("mute_alert_sound", false);
+        long captureTargetElapsedMs = muteAlertSound ? 0L : startPhoneCameraAlert();
         schedulePhoneScreenSnapshotAt(
                 "phone_camera_capture",
                 captureTargetElapsedMs,

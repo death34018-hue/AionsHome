@@ -655,7 +655,7 @@ async def build_capability_prompt_items(
 
     if is_capability_enabled("schedule"):
         abilities.extend([
-            "[ALARM:YYYY-MM-DDTHH:MM|内容] — 设置闹铃，到时间系统会主动提醒用户。日期时间用ISO格式。",
+            "[ALARM:YYYY-MM-DDTHH:MM|内容|提醒台词] — 设置闹铃，到时间系统会弹窗循环播放提醒语音并唤醒你提醒用户。提醒台词可选，写一句闹铃响时播放的简短语音（留空则用默认语音）。日期时间用ISO格式。",
             (
                 f"[Monitor:YYYY-MM-DDTHH:MM|内容] — 设置定时监督查看。到时间后系统自动截取摄像头画面发送给你，"
                 f"你可以查看{user_name}的状态。例如检查{user_name}是否去运动了、是否关灯睡觉了、"

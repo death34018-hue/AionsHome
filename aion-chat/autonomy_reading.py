@@ -4,6 +4,7 @@ import asyncio
 import json
 import random
 import re
+import time
 
 from book import SEGMENT_MAX_CHARS, build_annotate_text, segment_paragraphs
 from routes import book as books
@@ -206,8 +207,23 @@ async def read_one(actor, choice):
         if not await books._save_annotations(bid, ch, index, result, actor, expected_chapter_id=choice['id']):
             return {'skipped': '所选章节已更新'}
         count = sum(actor in group for group in readers) + 1
+        clean_annotations = [
+            str(anno.get('text') or '').strip()
+            for anno in (result.get('annotations') or [])
+            if isinstance(anno, dict) and str(anno.get('text') or '').strip()
+        ][:3]
         reading = {'title': choice['title'], 'chapter': choice['chapter'], 'index': index,
-                   'done': count, 'total': len(segments), 'summary': result['summary']}
+                   'done': count, 'total': len(segments), 'summary': result['summary'],
+                   'annotations': clean_annotations}
+
+    from autonomy_cards import build_book_read_card
+    book_card = build_book_read_card(
+        actor, _actor_label(actor),
+        session_id=f"book_{bid}_{ch}_{index}_{int(time.time())}",
+        reading=reading,
+    )
+    if book_card:
+        reading['activity_card'] = book_card
 
     message = str(response.get('message') or '').strip()
     share = response.get('share')
@@ -216,9 +232,14 @@ async def read_one(actor, choice):
     chapter_title = re.sub(r'^\s*第[\d零〇一二两三四五六七八九十百千]+章[\s：:、.．—-]*', '', choice['chapter'] or '').strip()
     chapter_label = f'第{ch + 1}章' + (f'「{chapter_title}」' if chapter_title else '')
     notice = f"{_actor_label(actor)} 刚读完《{choice['title']}》{chapter_label}（第{index + 1}/{len(segments)}段）"
+    share_attachments = [book_card] if book_card else []
     try:
         if share == 'private':
-            sent = await _save_private_message(actor, message, reading_notice=notice)
+            sent = await _save_private_message(
+                actor, message, attachments=share_attachments, reading_notice=notice
+            )
+            if isinstance(sent, dict) and sent.get('id'):
+                reading['shared_message_id'] = str(sent['id'])
         elif group_room:
             if f'@{peer_name}' not in message:
                 message = f'@{peer_name} {message}'
@@ -227,7 +248,10 @@ async def read_one(actor, choice):
             context = _excerpt_context(choice, {**result, 'quotes': response.get('quotes')},
                                        segment_paragraphs(paragraphs, seg), start, previous_text, peer_note)
             sent = await _run_role_chat(actor, {'message': message, 'reading_context': context,
-                                                'reading_notice': notice, 'room_id': group_room})
+                                                'reading_notice': notice, 'room_id': group_room,
+                                                'attachments': share_attachments})
+            if isinstance(sent, dict) and sent.get('message_id'):
+                reading['shared_message_id'] = str(sent['message_id'])
         else:
             sent = None
         reading['shared'] = bool(sent)

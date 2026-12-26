@@ -931,14 +931,15 @@ def _extract_json_object(text: str) -> dict:
     raise ValueError("AI 没有返回合法 JSON")
 
 
-async def _collect_ai_text(messages: list[dict], player: str, model: str) -> str:
+async def _collect_ai_text(messages: list[dict], player: str, model: str, *, agy_session_key: str = "") -> str:
     text = ""
     if player == "aion":
         fixed_model = (model or "").strip()
         if not fixed_model or fixed_model == DEFAULT_MODEL:
             fixed_model = _default_aion_game_model()
         resolved_model, _ = resolve_aion_model_with_pool(fixed_model, allow_random=True)
-        async for chunk in stream_ai(messages, resolved_model, temperature=SETTINGS.get("temperature"), max_tokens=700):
+        meta = {"_agy_session": {"key": agy_session_key, "kind": "game"}} if agy_session_key else None
+        async for chunk in stream_ai(messages, resolved_model, meta=meta, temperature=SETTINGS.get("temperature"), max_tokens=700):
             if chunk.startswith(CLI_STATUS_PREFIX):
                 continue
             text += chunk
@@ -972,7 +973,11 @@ async def _ask_ai(state: dict, player: str, moves: Optional[list[dict]] = None, 
         )
     messages.append({"role": "user", "content": _game_prompt(state, player, moves, chosen_move)})
 
-    raw = await _collect_ai_text(messages, player, state.get("model") or _default_aion_game_model())
+    game_session_key = f"game:doudizhu:{state.get('id', '')}" if state.get("id") else ""
+    raw = await _collect_ai_text(
+        messages, player, state.get("model") or _default_aion_game_model(),
+        agy_session_key=game_session_key,
+    )
     try:
         return _extract_json_object(raw)
     except Exception:
@@ -980,7 +985,10 @@ async def _ask_ai(state: dict, player: str, moves: Optional[list[dict]] = None, 
             {"role": "assistant", "content": raw[:1000]},
             {"role": "user", "content": "上一次输出不是合法 JSON。请立刻只返回一个符合 schema 的 JSON 对象，不要任何额外文字。"},
         ]
-        raw2 = await _collect_ai_text(retry_messages, player, state.get("model") or _default_aion_game_model())
+        raw2 = await _collect_ai_text(
+            retry_messages, player, state.get("model") or _default_aion_game_model(),
+            agy_session_key=game_session_key,
+        )
         return _extract_json_object(raw2)
 
 
@@ -1021,10 +1029,17 @@ async def _run_ai_step(state: dict) -> dict:
 
 @router.post("/new")
 async def new_game(body: NewGameBody):
+    old_id = ""
     async with _state_lock:
+        old = _load_state()
+        if old and old.get("id"):
+            old_id = str(old["id"])
         state = _make_game((body.model or "").strip() or _default_aion_game_model())
         _save_state(state)
-        return {"ok": True, "state": _public_state(state)}
+    if old_id:
+        import antigravity_acp
+        await antigravity_acp.invalidate_session(f"game:doudizhu:{old_id}")
+    return {"ok": True, "state": _public_state(state)}
 
 
 @router.post("/start")
@@ -1138,6 +1153,9 @@ async def ai_step():
             state["updated_at"] = time.time()
             await _apply_wallet_settlement(state)
             _save_state(state)
+            if state.get("phase") == "game_over" and game_id:
+                import antigravity_acp
+                asyncio.create_task(antigravity_acp.invalidate_session(f"game:doudizhu:{game_id}"))
             asyncio.create_task(
                 _speak_ai_speech(state.get("id", ""), turn_snapshot["current_player"], str(decision.get("speech", "")), len(state.get("history", [])))
             )

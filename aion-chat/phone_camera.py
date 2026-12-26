@@ -51,6 +51,7 @@ class _PendingCapture:
     client_id: str
     facing: str
     zoom: float
+    mute_alert_sound: bool = False
     event: threading.Event = field(default_factory=threading.Event)
     result: PhoneCameraResult | None = None
 
@@ -172,7 +173,13 @@ class PhoneCameraCoordinator:
                 },
             }
 
-    def _create_pending(self, reason: str, timeout_seconds: float) -> _PendingCapture:
+    def _create_pending(
+        self,
+        reason: str,
+        timeout_seconds: float,
+        *,
+        mute_alert_sound: bool = False,
+    ) -> _PendingCapture:
         if reason not in ALLOWED_CAPTURE_REASONS:
             raise ValueError(f"unsupported capture reason: {reason}")
         with self._lock:
@@ -188,22 +195,26 @@ class PhoneCameraCoordinator:
                 client_id=self._client_id,
                 facing=self._facing,
                 zoom=self._zoom,
+                mute_alert_sound=bool(mute_alert_sound),
             )
             self._pending[request_id] = pending
             return pending
 
     @staticmethod
     def _command_event(pending: _PendingCapture) -> dict:
+        data = {
+            "request_id": pending.request_id,
+            "reason": pending.reason,
+            "created_at": pending.created_at,
+            "deadline_at": pending.deadline_at,
+            "facing": pending.facing,
+            "zoom": pending.zoom,
+        }
+        if pending.mute_alert_sound:
+            data["mute_alert_sound"] = True
         return {
             "type": "phone_camera_capture",
-            "data": {
-                "request_id": pending.request_id,
-                "reason": pending.reason,
-                "created_at": pending.created_at,
-                "deadline_at": pending.deadline_at,
-                "facing": pending.facing,
-                "zoom": pending.zoom,
-            },
+            "data": data,
         }
 
     def _remember_completed(self, result: PhoneCameraResult) -> None:
@@ -241,8 +252,13 @@ class PhoneCameraCoordinator:
         *,
         timeout_seconds: float = DEFAULT_CAPTURE_TIMEOUT_SECONDS,
         retry_after_seconds: float = DEFAULT_RETRY_AFTER_SECONDS,
+        mute_alert_sound: bool = False,
     ) -> PhoneCameraResult:
-        pending = self._create_pending(reason, timeout_seconds)
+        pending = self._create_pending(
+            reason,
+            timeout_seconds,
+            mute_alert_sound=mute_alert_sound,
+        )
         event = self._command_event(pending)
         try:
             delivered = send_command(pending.client_id, event)
@@ -280,10 +296,15 @@ class PhoneCameraCoordinator:
         timeout_seconds: float = DEFAULT_CAPTURE_TIMEOUT_SECONDS,
         retry_after_seconds: float = DEFAULT_RETRY_AFTER_SECONDS,
         should_continue: Callable[[], bool] | None = None,
+        mute_alert_sound: bool = False,
     ) -> PhoneCameraResult:
         if should_continue is not None and not should_continue():
             return PhoneCameraResult(status="cancelled", error="caller_cancelled")
-        pending = self._create_pending(reason, timeout_seconds)
+        pending = self._create_pending(
+            reason,
+            timeout_seconds,
+            mute_alert_sound=mute_alert_sound,
+        )
         event = self._command_event(pending)
         retry_at = time.monotonic() + max(0.0, float(retry_after_seconds))
         deadline = time.monotonic() + max(0.0, float(timeout_seconds))

@@ -268,6 +268,53 @@ class ChatAmbienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.committed_text, text)
         self.assertEqual(''.join(visible), '外面下雨了。早点睡。')
 
+    async def test_system_notice_written_for_valid_ai_commands_only(self):
+        saved = []
+
+        async def save_notice(msg):
+            saved.append(msg)
+
+        with patch.object(chat_ambience, '_resolve_actor_name', side_effect=lambda s: 'Aion' if s == 'aion' else 'Connor'):
+            await chat_ambience.process_ambience_commands(
+                '晚安。[小家氛围：夜间|泡泡]', sender='aion', save_system_message=save_notice
+            )
+            await chat_ambience.process_ambience_commands(
+                '[小家氛围：无|无色]', sender='connor', save_system_message=save_notice
+            )
+            await chat_ambience.process_ambience_commands(
+                '[小家氛围：流光|日间]', sender='aion', save_system_message=save_notice
+            )
+            await chat_ambience.process_ambience_commands(
+                '[小家氛围：#45a8ff]', sender='connor', save_system_message=save_notice
+            )
+            await chat_ambience.process_ambience_commands(
+                '[小家氛围：烟花|生日快乐]', sender='aion', save_system_message=save_notice
+            )
+            await chat_ambience.process_ambience_commands(
+                '[小家氛围：流星]', sender='connor', save_system_message=save_notice
+            )
+            # 无效指令、用户发送、禁用时不落系统提示
+            await chat_ambience.process_ambience_commands(
+                '[小家氛围：下冰雹]', sender='aion', save_system_message=save_notice
+            )
+            await chat_ambience.process_ambience_commands(
+                '[小家氛围：下雪]', sender='user', save_system_message=save_notice
+            )
+            self.enabled.side_effect = None
+            self.enabled.return_value = False
+            await chat_ambience.process_ambience_commands(
+                '[小家氛围：下雪]', sender='aion', save_system_message=save_notice
+            )
+
+        self.assertEqual(saved, [
+            'Aion切换了夜间模式，打开泡泡氛围',
+            'Connor关闭了氛围动效，取消了叠色',
+            'Aion切换了日间模式，开启流光叠色',
+            'Connor叠加了 #45a8ff 色调',
+            'Aion放了烟花特效「生日快乐」',
+            'Connor放了流星特效',
+        ])
+
 
 if __name__ == '__main__':
     unittest.main()

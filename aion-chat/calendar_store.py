@@ -17,6 +17,16 @@ async def ensure_calendar_schema(db):
     await db.execute("""CREATE TABLE IF NOT EXISTS schedule_event_links (
         schedule_id TEXT PRIMARY KEY, event_key TEXT NOT NULL, event_at TEXT NOT NULL DEFAULT ''
     )""")
+    if await table_exists(db, "schedules"):
+        for col, defn in (
+            ("voice_speaker", "TEXT DEFAULT ''"),
+            ("voice_text", "TEXT DEFAULT ''"),
+            ("voice_audio_url", "TEXT DEFAULT ''"),
+        ):
+            try:
+                await db.execute(f"ALTER TABLE schedules ADD COLUMN {col} {defn}")
+            except Exception:
+                pass
 
 
 async def table_exists(db, name):
@@ -56,7 +66,7 @@ async def active_records(db, *, include_ended=False):
     return rows
 
 
-async def write_schedule(db, stype, trigger_at, content, origin="aion", origin_room_id="", *, event_key="", event_at="", item_id=None):
+async def write_schedule(db, stype, trigger_at, content, origin="aion", origin_room_id="", *, event_key="", event_at="", item_id=None, voice_speaker="", voice_text="", voice_audio_url=""):
     if not db.in_transaction:
         await db.execute("BEGIN IMMEDIATE")
     await ensure_calendar_schema(db)
@@ -103,11 +113,19 @@ async def write_schedule(db, stype, trigger_at, content, origin="aion", origin_r
                 "event_at": event_at or duplicate["event_at"], "created": False, "updated": False}
     sid = item_id or "sch_" + uuid.uuid4().hex
     created_at = original["created_at"] if original else time.time()
+    voice_speaker = (voice_speaker or "").strip()
+    voice_text = (voice_text or "").strip()
+    voice_audio_url = (voice_audio_url or "").strip()
     if original:
-        await db.execute("UPDATE schedules SET type=?, trigger_at=?, content=? WHERE id=? AND status='active'", (stype, trigger_at, content, sid))
+        await db.execute(
+            "UPDATE schedules SET type=?, trigger_at=?, content=?, voice_speaker=?, voice_text=?, voice_audio_url=? WHERE id=? AND status='active'",
+            (stype, trigger_at, content, voice_speaker, voice_text, voice_audio_url, sid),
+        )
     else:
-        await db.execute("INSERT INTO schedules (id,type,trigger_at,content,created_at,status,origin,origin_room_id) VALUES (?,?,?,?,?,'active',?,?)",
-                         (sid, stype, trigger_at, content, created_at, origin, origin_room_id))
+        await db.execute(
+            "INSERT INTO schedules (id,type,trigger_at,content,created_at,status,origin,origin_room_id,voice_speaker,voice_text,voice_audio_url) VALUES (?,?,?,?,?,'active',?,?,?,?,?)",
+            (sid, stype, trigger_at, content, created_at, origin, origin_room_id, voice_speaker, voice_text, voice_audio_url),
+        )
     await db.execute("INSERT OR REPLACE INTO schedule_event_links VALUES (?, ?, ?)", (sid, event_key or "schedule:" + sid, event_at))
     if event_at and event_key:
         await db.execute("UPDATE schedule_event_links SET event_at=? WHERE event_key=?", (event_at, event_key))
@@ -118,6 +136,9 @@ async def write_schedule(db, stype, trigger_at, content, origin="aion", origin_r
     return {"id": sid, "type": stype, "trigger_at": trigger_at, "content": content, "created_at": created_at,
             "origin": original["origin"] if original else origin,
             "origin_room_id": original["origin_room_id"] if original else origin_room_id,
+            "voice_speaker": voice_speaker,
+            "voice_text": voice_text,
+            "voice_audio_url": voice_audio_url,
             "event_key": event_key or "schedule:" + sid, "event_at": event_at,
             "status": "active", "created": not bool(original), "updated": bool(original)}
 

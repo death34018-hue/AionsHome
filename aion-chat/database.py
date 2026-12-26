@@ -309,6 +309,9 @@ async def init_db():
         for col, defn in [
             ("origin", "TEXT DEFAULT 'aion'"),        # 'aion' | 'connor'
             ("origin_room_id", "TEXT DEFAULT ''"),     # 创建时所在的群聊/Connor私聊 room_id（空=Aion私聊）
+            ("voice_speaker", "TEXT DEFAULT ''"),      # 'aion' | 'connor' | ''
+            ("voice_text", "TEXT DEFAULT ''"),         # 闹铃专属语音台词
+            ("voice_audio_url", "TEXT DEFAULT ''"),    # 闹铃音频 URL
         ]:
             try:
                 await db.execute(f"ALTER TABLE schedules ADD COLUMN {col} {defn}")

@@ -497,6 +497,148 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(clean_ids, [])
         self.assertEqual(broken_ids, ["thr_1"])
 
+    async def test_chat_turn_ignores_retryable_reconnect_errors_before_emitted_text(self):
+        messages = [
+            {"id": 1, "result": {"userAgent": "test"}},
+            {"id": 2, "result": {"thread": {"id": "thr_1"}}},
+            {"id": 3, "result": {"turn": {"id": "turn_1"}}},
+            {
+                "method": "item/agentMessage/delta",
+                "params": {"itemId": "msg_old", "delta": "旧碎片"},
+            },
+            {
+                "method": "error",
+                "params": {
+                    "willRetry": True,
+                    "error": {"message": "Reconnecting... 1/5"},
+                },
+            },
+            {
+                "method": "error",
+                "params": {
+                    "willRetry": True,
+                    "error": {
+                        "message": "Falling back from WebSockets to HTTPS transport. Reconnecting... 2/5"
+                    },
+                },
+            },
+            {
+                "method": "item/agentMessage/delta",
+                "params": {"itemId": "msg_new", "delta": "你好，小鬣狗。"},
+            },
+            {
+                "method": "item/completed",
+                "params": {
+                    "item": {"type": "agentMessage", "id": "msg_new", "text": "你好，小鬣狗。"}
+                },
+            },
+            {
+                "method": "turn/completed",
+                "params": {"turn": {"id": "turn_1", "status": "completed", "items": []}},
+            },
+            {"id": 4, "result": {"thread": {"id": "thr_1"}}},
+        ]
+        process = _FakeProcess(messages)
+        clean_ids = []
+        broken_ids = []
+
+        async def spawn(*_args, **_kwargs):
+            return process
+
+        events = [
+            event
+            async for event in stream_codex_app_server(
+                ["node", "codex.js", "app-server", "--stdio"],
+                env={},
+                cwd="codex-home",
+                model="gpt-6.3-astra",
+                prompt="prompt",
+                image_paths=[],
+                reasoning_summary="detailed",
+                persist_thread=True,
+                on_thread_clean=clean_ids.append,
+                on_thread_broken=broken_ids.append,
+                spawn=spawn,
+            )
+        ]
+
+        text = "".join(event.text for event in events if event.kind == "text_delta")
+        self.assertEqual(text, "你好，小鬣狗。")
+        self.assertNotIn("旧碎片", text)
+        self.assertNotIn("Reconnecting", text)
+        self.assertTrue(any(event.kind == "activity" for event in events))
+        self.assertEqual(clean_ids, ["thr_1"])
+        self.assertEqual(broken_ids, [])
+
+    async def test_chat_turn_aborts_cleanly_without_reconnecting_text_if_disconnect_happens_after_emitted_text(self):
+        messages = _happy_messages()[:3] + [
+            {
+                "method": "item/agentMessage/delta",
+                "params": {
+                    "itemId": "msg_1",
+                    "delta": "这是一段已经超过二十四个字符并成功推送给前端气泡的正文内容。",
+                },
+            },
+            {
+                "method": "error",
+                "params": {
+                    "willRetry": True,
+                    "error": {"message": "Reconnecting... 1/5"},
+                },
+            },
+        ]
+        process = _FakeProcess(messages)
+
+        async def spawn(*_args, **_kwargs):
+            return process
+
+        with self.assertRaises(CodexAppServerError) as ctx:
+            async for _ in stream_codex_app_server(
+                ["node", "codex.js", "app-server", "--stdio"],
+                env={},
+                cwd="codex-home",
+                model="gpt-6.3-astra",
+                prompt="prompt",
+                image_paths=[],
+                reasoning_summary="detailed",
+                image_results=False,
+                spawn=spawn,
+            ):
+                pass
+
+        self.assertIn("连接中断", str(ctx.exception))
+        self.assertNotIn("Reconnecting", str(ctx.exception))
+
+    async def test_terminal_reconnecting_error_message_is_normalized(self):
+        messages = _happy_messages()[:3] + [
+            {
+                "method": "error",
+                "params": {
+                    "willRetry": False,
+                    "error": {"message": "Reconnecting... 5/5"},
+                },
+            }
+        ]
+        process = _FakeProcess(messages)
+
+        async def spawn(*_args, **_kwargs):
+            return process
+
+        with self.assertRaises(CodexAppServerError) as ctx:
+            async for _ in stream_codex_app_server(
+                ["node", "codex.js", "app-server", "--stdio"],
+                env={},
+                cwd="codex-home",
+                model="gpt-6.3-astra",
+                prompt="prompt",
+                image_paths=[],
+                reasoning_summary="detailed",
+                spawn=spawn,
+            ):
+                pass
+
+        self.assertEqual(str(ctx.exception), "连接中断，自动重连未成功")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -141,6 +141,23 @@
         <button class="cam-btn" onclick="camManualScreenshot()">📸 立即截图</button>
       </div>
     </div>
+    <div class="cam-sentinel-card" id="alertSoundQuietCard">
+      <div class="cam-section-title" style="margin-bottom:4px">
+        <strong>🔕 提示音静音时段<span class="cam-section-kicker">该时段内自主行动、哨兵与对话拉监控均照常运行，仅不播放 5 秒提示音</span></strong>
+        <label class="toggle-switch">
+          <input type="checkbox" id="alertSoundQuietToggle" onchange="camApplyAlertSoundQuiet()">
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+      <div class="cam-quiet-times" id="alertSoundQuietRange" style="display:none">
+        <input type="time" id="alertSoundQuietStart" value="23:00" onchange="camApplyAlertSoundQuiet()">
+        <span>至</span>
+        <input type="time" id="alertSoundQuietEnd" value="08:00" onchange="camApplyAlertSoundQuiet()">
+      </div>
+      <div class="cam-smart-note" id="alertSoundQuietActiveNote" style="display:none;margin:10px 0 0">
+        当前正处于提示音静音时段：所有监控功能照常运行，仅不播放 5 秒提示音。
+      </div>
+    </div>
     <div class="cam-sentinel-card">
       <div class="cam-section-title">
         <strong>哨兵巡逻<span class="cam-section-kicker">定时观察、分析，并在需要时主动联系你</span></strong>
@@ -298,6 +315,11 @@ async function syncCamModalState() {
     $("quietHoursStart2").value = status.quiet_hours_start || "00:00";
     $("quietHoursEnd2").value = status.quiet_hours_end || "09:00";
     $("quietHoursRange2").style.display = status.quiet_hours_enabled ? "" : "none";
+    $("alertSoundQuietToggle").checked = !!status.alert_sound_quiet_enabled;
+    $("alertSoundQuietStart").value = status.alert_sound_quiet_start || "23:00";
+    $("alertSoundQuietEnd").value = status.alert_sound_quiet_end || "08:00";
+    $("alertSoundQuietRange").style.display = status.alert_sound_quiet_enabled ? "" : "none";
+    updateAlertSoundQuietNote(status.is_alert_sound_muted);
     $("camOpenBtn").textContent = status.camera_open ? "⏹ 关闭摄像头" : "📷 开启摄像头";
     $("camOpenBtn").className = status.camera_open ? "cam-btn danger" : "cam-btn";
     const bridgeEl = $("esp32BridgeStatus");
@@ -316,7 +338,13 @@ async function syncCamModalState() {
   }
 }
 
+function updateAlertSoundQuietNote(isMuted) {
+  const note = $("alertSoundQuietActiveNote");
+  if (note) note.style.display = isMuted ? "" : "none";
+}
+
 function updateCamStatusText(status) {
+  updateAlertSoundQuietNote(status.is_alert_sound_muted);
   if (status.monitoring) {
     const s = status.next_capture_in || 0;
     const min = Math.floor(s / 60), sec = s % 60;
@@ -412,6 +440,24 @@ async function camToggleMonitor2() {
   syncCamModalState();
 }
 
+async function camApplyAlertSoundQuiet() {
+  const enabled = $("alertSoundQuietToggle").checked;
+  const start = $("alertSoundQuietStart").value || "23:00";
+  const end = $("alertSoundQuietEnd").value || "08:00";
+  $("alertSoundQuietRange").style.display = enabled ? "" : "none";
+  try {
+    const res = await api("PUT", "/api/cam/config", {
+      alert_sound_quiet_enabled: enabled,
+      alert_sound_quiet_start: start,
+      alert_sound_quiet_end: end
+    });
+    updateAlertSoundQuietNote(res.is_alert_sound_muted);
+    showToast(enabled ? "已保存提示音静音时段" : "已关闭提示音静音时段");
+  } catch (e) {
+    showToast("保存提示音静音时段失败");
+  }
+}
+
 async function camApplyConfig() {
   const intervalMin = parseInt($("camIntervalMin2").value) || 10;
   const intervalMax = Math.max(intervalMin, parseInt($("camIntervalMax2").value) || 20);
@@ -419,10 +465,15 @@ async function camApplyConfig() {
   const maxKeep = parseInt($("camMaxKeep2").value) || 0;
   const quietEnabled = $("quietHoursToggle2").checked;
   $("quietHoursRange2").style.display = quietEnabled ? "" : "none";
+  const alertSoundQuietEnabled = $("alertSoundQuietToggle").checked;
+  $("alertSoundQuietRange").style.display = alertSoundQuietEnabled ? "" : "none";
   await api("PUT", "/api/cam/config", {
     auto_interval_min: intervalMin, auto_interval_max: intervalMax, max_screenshots: maxKeep,
     include_pc_screen: $("includePcScreenToggle2").checked,
     quiet_hours_enabled: quietEnabled, quiet_hours_start: $("quietHoursStart2").value || "00:00", quiet_hours_end: $("quietHoursEnd2").value || "09:00",
+    alert_sound_quiet_enabled: alertSoundQuietEnabled,
+    alert_sound_quiet_start: $("alertSoundQuietStart").value || "23:00",
+    alert_sound_quiet_end: $("alertSoundQuietEnd").value || "08:00",
     wake_mode: $("camWakeMode2").value
   });
 }

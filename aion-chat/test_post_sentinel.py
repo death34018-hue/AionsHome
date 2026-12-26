@@ -63,6 +63,31 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
             error = (await (await db.execute('SELECT error FROM post_sentinel_jobs')).fetchone())[0]
         self.assertEqual(error, '状态：' + warning)
 
+    async def test_old_failed_jobs_and_legacy_budget_warning_are_hidden(self):
+        now = time.time()
+        legacy_warning = self.service.LEGACY_BUDGET_ERRORS[0]
+        await self.service.enqueue_event(await self.message('old_fail', ts=now - 8 * 86400))
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE post_sentinel_jobs SET status='failed',error=? WHERE message_id='old_fail'",
+                ('网络超时',),
+            )
+            await db.commit()
+        data = await self.service.snapshot()
+        self.assertEqual(data['failed'], 0)
+        self.assertEqual(data['last_error'], '')
+
+        await self.service.enqueue_event(await self.message('recent_legacy', ts=now - 3600))
+        async with self.connect() as db:
+            await db.execute(
+                "UPDATE post_sentinel_jobs SET status='failed',error=? WHERE message_id='recent_legacy'",
+                ('画像：' + legacy_warning,),
+            )
+            await db.commit()
+        data = await self.service.snapshot()
+        self.assertEqual(data['failed'], 1)
+        self.assertEqual(data['last_error'], '')
+
     async def test_budget_warning_tracks_current_capacity_and_preserves_other_errors(self):
         warning = self.service.BUDGET_ERROR
         document = {'entries': {str(i): {'key': str(i), 'category': 'recent', 'kind': 'task',

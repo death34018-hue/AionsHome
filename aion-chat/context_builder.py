@@ -5,13 +5,14 @@
 
 from reply_timing import timed
 import json, re, time, asyncio
-from datetime import datetime
+from datetime import date, datetime
 
 import aiosqlite
 
 from config import load_worldbook
 from database import get_db, timeline_created_at_sql
 from taobao_context import trip_card, load_trip_products, render_trip_context
+from autonomy_cards import activity_card, render_activity_card_context
 from schedule import get_active_schedules, build_schedule_prompt
 from schedule_timeline import build_routine_prompt
 from luckin import LUCKIN_CMD_PATTERN
@@ -145,6 +146,17 @@ def _timeline_display_names() -> tuple[str, str, str]:
     return user_name, ai_name, connor_name
 
 
+def _format_month_day(date_str: str) -> str:
+    text = str(date_str or "").strip()
+    if not text:
+        return ""
+    try:
+        d = date.fromisoformat(text[:10])
+        return f"{d.month}月{d.day}日"
+    except ValueError:
+        return text
+
+
 @timed("health_context")
 async def build_health_summary() -> str:
     """当健康数据分享开关打开时，构建简短的身体数据摘要。"""
@@ -159,7 +171,7 @@ async def build_health_summary() -> str:
             mi_band = await build_mi_band_summary(db)
             heart_cfg = await get_heart_config(db)
             cur = await db.execute(
-                "SELECT weight_kg, note FROM health_weight_entries ORDER BY date DESC LIMIT 1"
+                "SELECT date, weight_kg, note FROM health_weight_entries ORDER BY date DESC LIMIT 1"
             )
             weight_row = await cur.fetchone()
             cur = await db.execute(
@@ -222,11 +234,17 @@ async def build_health_summary() -> str:
                 parts.append(" | ".join(sleep_stage_parts))
 
         if weight_row:
+            date_label = _format_month_day(weight_row["date"])
+            weight_value = (
+                f"{date_label} {weight_row['weight_kg']}kg"
+                if date_label
+                else f"{weight_row['weight_kg']}kg"
+            )
             note = str(weight_row["note"] or "").strip()
             if note:
-                parts.append(f"体重:{weight_row['weight_kg']}kg({note})")
+                parts.append(f"体重:{weight_value}({note})")
             else:
-                parts.append(f"体重:{weight_row['weight_kg']}kg")
+                parts.append(f"体重:{weight_value}")
 
         if period_row:
             start = period_row["start_date"]
@@ -384,6 +402,28 @@ async def build_ability_block(
     if activity:
         parts.append(activity)
     return "\n\n".join(parts)
+
+
+_ABILITY_STATIC_END_MARKER = "</meta>"
+
+
+def split_ability_block(ability_block: str) -> tuple[str, str]:
+    """Split build_ability_block() output into (static_instructions, dynamic_status_tail).
+
+    Static instructions end at the </meta> footer emitted by format_ability_block().
+    Everything appended afterwards (app supervision, ambience, desktop presence,
+    wallet balance, schedules, location, device context, post_sentinel, external
+    memories/activity) changes frequently and belongs after the prompt-cache boundary.
+    """
+    text = (ability_block or "").strip()
+    if not text:
+        return "", ""
+    if text.startswith("[系统能力]"):
+        idx = text.find(_ABILITY_STATIC_END_MARKER)
+        if idx != -1:
+            cut = idx + len(_ABILITY_STATIC_END_MARKER)
+            return text[:cut].strip(), text[cut:].strip()
+    return "", text
 
 
 def _memory_debug_item(mem: dict, max_content: int | None = None) -> dict:
@@ -730,14 +770,18 @@ def _sanitize_timeline_content(content: str) -> str:
 
 def _is_model_visible_timeline_message(message: dict) -> bool:
     """Return whether render_merged_timeline can retain this transcript row."""
-    if message.get("sender") != "system" or message.get("source") == "family":
+    if message.get("source") == "family":
         return True
     attachments = _parse_timeline_attachments(message.get("attachments", []))
+    if any(isinstance(a, dict) and a.get("type") == "chatroom_reply_failure" for a in attachments):
+        return False
+    if message.get("sender") != "system":
+        return True
     if any(isinstance(a, dict) and a.get('type') in ('rps_pending_context', 'rps_synced_context') for a in attachments):
         return False
     if any(isinstance(a, dict) and a.get('type') in ('svakom_command_notice', 'ankni_command_notice') for a in attachments):
         return False
-    if trip_card(attachments) is not None:
+    if trip_card(attachments) is not None or activity_card(attachments) is not None:
         return True
     explicitly_model_visible = any(
         isinstance(attachment, dict)
@@ -1045,7 +1089,7 @@ async def family_dynamics_since(
     for item in reversed(items[:FAMILY_DYNAMICS_LIMIT]):
         kind = item.get("kind") or ""
         action = item.get("action")
-        if action in _FAMILY_CHAT_ACTIONS:
+        if action in _FAMILY_CHAT_ACTIONS or item.get("has_chat_card"):
             continue
         suffix = _FAMILY_ACTOR_TITLES.get(kind)
         title = f"{item.get('actor') or ''}{suffix}" if suffix else str(item.get("title") or "")
@@ -1224,6 +1268,15 @@ def render_merged_timeline(
             content = render_trip_context(
                 card, msg.get("taobao_products"), {"aion": ai_name, "connor": connor_name},
             )
+        acard = activity_card(message_attachments)
+        if acard is not None:
+            rendered_acard = render_activity_card_context(
+                acard, {"aion": ai_name, "connor": connor_name},
+            )
+            if sender == "system":
+                content = rendered_acard
+            elif sender in ("assistant", "aion", "connor"):
+                content = (content + "\n" + rendered_acard).strip()
 
         is_family = source == "family"
 
@@ -1283,7 +1336,13 @@ def render_merged_timeline(
             pending_scene_marker = ""
 
         # API roles are all user here; retain the real speaker for attachment lifetime.
-        entry = {"role": role, "content": content, "_timeline_sender": msg["sender"]}
+        entry = {
+            "role": role,
+            "content": content,
+            "_timeline_sender": msg["sender"],
+            "_timeline_id": str(msg.get("id") or ""),
+            "_timeline_ts": float(msg.get("created_at") or 0.0),
+        }
         if source == "peer_dm":
             entry["_timeline_source"] = source
         if is_family:

@@ -120,7 +120,7 @@ function connectCommonWS(extraHandler) {
     // 监控提示音 — 全局
     if (msg.type === "monitor_alert") {
       const data = msg.data || {};
-      if (!data.phone_camera_native_capture) {
+      if (!data.phone_camera_native_capture && !data.mute_alert_sound) {
         if (window.AionTtsAudio && typeof window.AionTtsAudio.playMonitorAlert === 'function') {
           window.AionTtsAudio.playMonitorAlert();
         } else {

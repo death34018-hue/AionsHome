@@ -1148,25 +1148,45 @@ class CameraMonitor:
         self.cfg["monitor_enabled"] = False
         save_cam_config(self.cfg)
 
-    def _is_quiet_hours(self) -> bool:
-        """检查当前是否处于静默时段"""
-        if not self.cfg.get("quiet_hours_enabled", False):
-            return False
-        start_str = self.cfg.get("quiet_hours_start", "00:00")
-        end_str = self.cfg.get("quiet_hours_end", "09:00")
+    @staticmethod
+    def _is_time_in_window(
+        start_str: str,
+        end_str: str,
+        now_struct: time.struct_time | None = None,
+    ) -> bool:
         try:
-            sh, sm = map(int, start_str.split(":"))
-            eh, em = map(int, end_str.split(":"))
+            sh, sm = map(int, str(start_str).split(":"))
+            eh, em = map(int, str(end_str).split(":"))
         except (ValueError, AttributeError):
             return False
-        now = time.localtime()
+        if not (0 <= sh <= 23 and 0 <= sm <= 59 and 0 <= eh <= 23 and 0 <= em <= 59):
+            return False
+        now = now_struct if now_struct is not None else time.localtime()
         cur = now.tm_hour * 60 + now.tm_min
         start = sh * 60 + sm
         end = eh * 60 + em
         if start <= end:
             return start <= cur < end
-        else:  # 跨午夜，例如 23:00 ~ 07:00
-            return cur >= start or cur < end
+        return cur >= start or cur < end  # 跨午夜，例如 23:00 ~ 08:00
+
+    def _is_quiet_hours(self) -> bool:
+        """检查当前是否处于静默时段"""
+        if not self.cfg.get("quiet_hours_enabled", False):
+            return False
+        return self._is_time_in_window(
+            self.cfg.get("quiet_hours_start", "00:00"),
+            self.cfg.get("quiet_hours_end", "09:00"),
+        )
+
+    def is_alert_sound_muted(self, now_struct: time.struct_time | None = None) -> bool:
+        """检查当前是否处于监控提示音静音时段（功能照常运行，仅静音 5 秒提示音）"""
+        if not self.cfg.get("alert_sound_quiet_enabled", False):
+            return False
+        return self._is_time_in_window(
+            self.cfg.get("alert_sound_quiet_start", "23:00"),
+            self.cfg.get("alert_sound_quiet_end", "08:00"),
+            now_struct=now_struct,
+        )
 
     def _monitor_loop(self):
         print("[Monitor] 监控线程已启动")
@@ -2074,6 +2094,11 @@ class CameraMonitor:
         # 预生成 msg_id（TTS 分段文件命名需要）
         core_msg_id = f"msg_{int(time.time()*1000)}_cr"
         usage_meta = _new_background_meta()
+        usage_meta["_agy_session"] = {
+            "key": f"chatroom:{target['room_id']}" if is_chatroom else f"private:{conv_id}",
+            "kind": "chat",
+            "pending_ai_msg_id": core_msg_id,
+        }
         has_error = False
         error_text = None
 
@@ -2245,6 +2270,8 @@ def build_monitor_alert_data(content: str, **extra) -> dict:
     data = {"content": content, **extra}
     if cam.cfg.get("active_source", "local") == "phone":
         data["phone_camera_native_capture"] = True
+    if cam.is_alert_sound_muted():
+        data["mute_alert_sound"] = True
     return data
 
 
@@ -2355,6 +2382,7 @@ async def acquire_monitor_image(
                 manager.send_to_client,
                 timeout_seconds=timeout_seconds,
                 retry_after_seconds=retry_after_seconds,
+                mute_alert_sound=cam.is_alert_sound_muted(),
             )
         except RuntimeError as error:
             return MonitorImageResult(
@@ -2478,6 +2506,7 @@ def acquire_monitor_image_sync(
                 timeout_seconds=timeout_seconds,
                 retry_after_seconds=retry_after_seconds,
                 should_continue=should_continue,
+                mute_alert_sound=cam.is_alert_sound_muted(),
             )
         except RuntimeError as error:
             return MonitorImageResult(
