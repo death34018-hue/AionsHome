@@ -69,6 +69,45 @@ class ImageGenerationModelTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.enterContext(patch.dict(image_gen.SETTINGS, {}, clear=True))
 
+    async def test_h3_content_checks_use_sanitized_rejection_reason(self):
+        standard, fast = 'MiniMax-H3-Image', 'MiniMax-H3-Image-Highspeed'
+        error_type = 'unprocessable_entity_error'
+        hidden = 'private response detail'
+        cases = [
+            (standard, 'cn', hidden + ' (1026)', [], 'content_policy_violation'),
+            (fast, 'io', hidden, [{'error': {'code': '1027', 'message': hidden}}], 'content_policy_violation'),
+            (fast, 'io', hidden + ' (1000)', [], error_type),
+            ('custom-model', 'io', hidden + ' (1026)', [], error_type),
+        ]
+        for model, region, message, items, expected in cases:
+            with self.subTest(model=model, message=message):
+                url = f'https://api.minimax.{region}/v1/images/generations'
+                body = {'type': 'error', 'error': {'type': error_type, 'http_code': '422', 'message': message}}
+                if items:
+                    body['data'] = items
+                requests = []
+
+                def respond(request):
+                    requests.append(request)
+                    return httpx.Response(422, json=body)
+
+                client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+                with (
+                    patch.dict(image_gen.SETTINGS, image_gen_base_url=url, image_gen_model=model,
+                               image_gen_api_key='test-key'),
+                    patch('image_gen.httpx.AsyncClient', return_value=client),
+                    patch('builtins.print') as output,
+                    patch('system_logs._publish', new=AsyncMock()) as publish,
+                    self.assertRaises(ValueError) as raised,
+                ):
+                    await image_gen.generate_image('A lighthouse', raise_errors=True)
+
+                self.assertIn(expected, str(raised.exception))
+                self.assertIn('HTTP 422', str(raised.exception))
+                self.assertNotIn(hidden, str(raised.exception) + str(output.call_args_list)
+                                 + publish.await_args.args[0]['error_text'])
+                self.assertEqual([(req.method, str(req.url)) for req in requests], [('POST', url)])
+
     async def test_gif_chat_command_preserves_animation_and_reference_retry(self):
         frames = [Image.new('RGB', (16, 16), color) for color in ('red', 'blue')]
         output = io.BytesIO()

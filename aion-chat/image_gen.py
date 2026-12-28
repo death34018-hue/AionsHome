@@ -207,6 +207,26 @@ def _openai_image_source(data: dict, *, output_format: str = 'png') -> str | Non
             or extract(data.get("image_urls")))
 
 
+def _image_http_error_code(body, model: str, status: int):
+    error = body.get('error') if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return ''
+    code = error.get('code') or error.get('type') or ''
+    if (status == 422 and code == 'unprocessable_entity_error'
+            and model.lower() in ('minimax-h3-image', 'minimax-h3-image-highspeed')):
+        # Input rejections have a numeric suffix; withheld images also carry per-image codes.
+        message = error.get('message')
+        if isinstance(message, str) and re.search(r'\((?:1026|1027)\)\s*$', message):
+            return 'content_policy_violation'
+        items = body.get('data')
+        if isinstance(items, list):
+            for item in items:
+                item_error = item.get('error') if isinstance(item, dict) else None
+                if isinstance(item_error, dict) and item_error.get('code') in ('1026', '1027'):
+                    return 'content_policy_violation'
+    return code
+
+
 def _rejection_message(detail: str, code) -> str:
     # Keep the error code, not the raw message (which may echo private inputs).
     if not isinstance(code, str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,79}', code):
@@ -361,10 +381,7 @@ async def _generate_openai_image(prompt: str, is_selfie: bool, source_identity: 
     except httpx.HTTPStatusError as exc:
         code = ''
         try:
-            body = exc.response.json()
-            error = body.get('error') if isinstance(body, dict) else None
-            if isinstance(error, dict):
-                code = error.get('code') or error.get('type') or ''
+            code = _image_http_error_code(exc.response.json(), model, exc.response.status_code)
         except ValueError:
             pass
         message = _rejection_message(f'HTTP {exc.response.status_code}', code)
