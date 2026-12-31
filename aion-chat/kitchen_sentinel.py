@@ -1,4 +1,4 @@
-"""Kitchen bookkeeping can share a model request with recent-life analysis."""
+"""Independent kitchen bookkeeping triggered by intake/consume keywords."""
 from __future__ import annotations
 
 import asyncio
@@ -288,59 +288,6 @@ async def record_intake(request_id, text):
     return receipt
 
 
-async def prepare_joint_analysis(profile_job, db_factory):
-    if not kitchen.enabled():
-        return None
-    generation = kitchen.generation()
-    async with db_factory() as db:
-        db.row_factory = aiosqlite.Row
-        if not await (await db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kitchen_jobs'")).fetchone():
-            return None
-        row = await (await db.execute(
-            "SELECT j.* FROM kitchen_jobs j JOIN kitchen_state s ON s.id=1 "
-            "WHERE j.source_id=? AND j.content=? AND j.status='pending' AND j.analysis='' "
-            "AND j.epoch=s.epoch AND s.enabled=1",
-            (profile_job['source_id'], profile_job['content']))).fetchone()
-    if not row:
-        return None
-    job = dict(row)
-    recent = await _recent(job)
-    if recent is None or await kitchen.recorded_result(job['source_id']) is not None:
-        return None
-    data = await kitchen.snapshot()
-    current = await kitchen.state()
-    if not current['enabled'] or current['epoch'] != job['epoch']:
-        return None
-    return {'job':job, 'recent':recent, 'generation':generation, 'prompt':analysis_prompt(job,recent,data)}
-
-
-async def save_joint_analysis(prepared, payload):
-    job = prepared['job']
-    if not kitchen.enabled() or await _recent(job) != prepared['recent']:
-        return
-    async with kitchen.get_db() as db:
-        await db.execute(
-            "UPDATE kitchen_jobs SET analysis=? WHERE source_id=? AND epoch=? AND status='pending' "
-            "AND epoch=(SELECT epoch FROM kitchen_state WHERE id=1 AND enabled=1)",
-            (json.dumps({**payload, 'version': _ANALYSIS_VERSION},ensure_ascii=False) if isinstance(payload, dict) else '',
-             job['source_id'],job['epoch']))
-        await db.commit()
-    wake()
-
-
-async def _waiting_for_profile(db, job):
-    import post_sentinel
-    if not post_sentinel.enabled():
-        return False
-    if not await (await db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='post_sentinel_jobs'")).fetchone():
-        return False
-    row = await (await db.execute(
-        "SELECT j.status,j.error FROM post_sentinel_jobs j JOIN post_sentinel_document d ON d.id=1 "
-        "WHERE j.source_id=? AND j.content=? AND j.epoch=d.epoch",
-        (job['source_id'],job['content']))).fetchone()
-    return bool(row and (row['status']=='running' or (row['status']=='pending' and not row['error'])))
-
-
 async def _mark_message(job):
     private = job['scope'] == 'private'
     table = 'messages' if private else 'chatroom_messages'
@@ -363,15 +310,12 @@ async def run_pending_once():
     if not kitchen.enabled():
         return False
     async with _processing:
-        from sentinel_dispatch import queue_lock
-        async with queue_lock, kitchen.get_db() as db:
+        async with kitchen.get_db() as db:
             db.row_factory = aiosqlite.Row
             row = await (await db.execute("SELECT * FROM kitchen_jobs WHERE status='pending' ORDER BY source_ts LIMIT 1")).fetchone()
             if not row:
                 return False
             job = dict(row)
-            if not job['analysis'] and await _waiting_for_profile(db,job):
-                return False
             await db.execute("UPDATE kitchen_jobs SET status='running' WHERE source_id=?", (job['source_id'],))
             await db.commit()
         status, error = 'done', ''
@@ -431,17 +375,8 @@ async def flush_pending():
         await asyncio.gather(*list(_enqueue_tasks), return_exceptions=True)
     async with asyncio.timeout(70):
         while kitchen.enabled():
-            if await run_pending_once():
-                continue
-            async with kitchen.get_db() as db:
-                pending = await (await db.execute("SELECT 1 FROM kitchen_jobs WHERE status='pending' LIMIT 1")).fetchone()
-            if not pending:
+            if not await run_pending_once():
                 break
-            # A fridge lookup must wait for the shared analysis before reading inventory.
-            import post_sentinel
-            if not post_sentinel.enabled() or not await post_sentinel.run_pending_once():
-                if not await run_pending_once():
-                    break
 
 
 async def _loop():

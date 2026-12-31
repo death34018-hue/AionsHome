@@ -200,6 +200,16 @@ async def init_db():
             except:
                 pass
         await db.execute("UPDATE memories SET compression_stage=1 WHERE type='seeky_compressed' AND COALESCE(compression_stage,0)=0")
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_memories_source_memory_ids "
+            "ON memories(source_memory_ids, id) "
+            "WHERE source_memory_ids IS NOT NULL AND source_memory_ids != '' AND source_memory_ids != '[]'"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_memories_compression_batch "
+            "ON memories(compression_batch_id, id) "
+            "WHERE compression_batch_id IS NOT NULL AND compression_batch_id != ''"
+        )
         await db.execute("""
             CREATE TABLE IF NOT EXISTS daily_memory_compress_reviews (
                 id TEXT PRIMARY KEY,
@@ -815,6 +825,16 @@ async def init_db():
             "AND source_start_ts IS NOT NULL AND source_end_ts IS NOT NULL "
             "AND (source_msg_id IS NULL OR TRIM(source_msg_id)='')"
         )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chatroom_memories_source_memory_ids "
+            "ON chatroom_memories(scope, source_memory_ids, id) "
+            "WHERE source_memory_ids IS NOT NULL AND source_memory_ids != '' AND source_memory_ids != '[]'"
+        )
+        await db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chatroom_memories_compression_batch "
+            "ON chatroom_memories(scope, compression_batch_id, id) "
+            "WHERE compression_batch_id IS NOT NULL AND compression_batch_id != ''"
+        )
         # ── 聊天室总结锚点表 ──
         await db.execute("""
             CREATE TABLE IF NOT EXISTS idle_events (
@@ -1108,11 +1128,37 @@ async def init_db():
         """)
         from user_mood_status import ensure_mood_status_tables
         await ensure_mood_status_tables(db)
+        from long_term_memory_curation import ensure_long_term_curation_tables
+        await ensure_long_term_curation_tables(db)
         from chat_image_delivery import recover_interrupted_drawings
         await recover_interrupted_drawings(db)
         await _recover_lounge_runtime_state(db)
         await db.commit()
 
 
+class _ConfiguredConnection:
+    def __init__(self, path, timeout: float = 5.0):
+        self._conn = aiosqlite.connect(path, timeout=timeout)
+
+    async def _configure(self):
+        db = await self._conn
+        try:
+            await db.execute("PRAGMA synchronous=NORMAL")
+            await db.execute("PRAGMA busy_timeout=5000")
+        except Exception:
+            await db.close()
+            raise
+        return db
+
+    def __await__(self):
+        return self._configure().__await__()
+
+    async def __aenter__(self):
+        return await self._configure()
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return await self._conn.__aexit__(exc_type, exc, tb)
+
+
 def get_db():
-    return aiosqlite.connect(DB_PATH, timeout=5.0)
+    return _ConfiguredConnection(DB_PATH, timeout=5.0)

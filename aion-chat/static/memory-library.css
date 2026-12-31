@@ -214,3 +214,14 @@ dialog[open]{display:flex;flex-direction:column;position:fixed;top:calc(var(--di
 }
 
 .source-jump{display:inline-block;font-size:11px;color:var(--accent);margin-top:7px;text-decoration:none;padding:3px 0}.source-jump:hover{text-decoration:underline}
+.batch-toggle{margin-left:auto;margin-right:6px;border:1px solid var(--border)}
+.meta-bar .count{margin-left:0}
+.batch-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:6px 0 8px;border-bottom:1px solid var(--border);font-size:11px}
+.batch-bar[hidden]{display:none}
+.batch-bar .batch-count{color:var(--text2);margin-right:auto}
+.batch-bar button{border:1px solid var(--border);border-radius:6px;padding:4px 9px;min-height:29px;background:var(--surface)}
+.batch-bar button.danger{color:var(--danger)}
+.entry.batch-mode{display:grid;grid-template-columns:22px minmax(0,1fr);column-gap:8px;align-items:start}
+.entry.batch-mode .entry-foot{grid-column:2}
+.batch-check{margin:3px 0 0;width:16px;height:16px;accent-color:var(--accent)}
+.restore-btn{width:100%;margin:0 0 12px;color:var(--accent);border-color:var(--accent)}

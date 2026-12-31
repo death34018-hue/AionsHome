@@ -25,6 +25,43 @@ public class CloudflareReauthStateTest {
                 ConnectionEndpoint.CLOUDFLARE_PAGE_URL, true));
 
         state.authenticationCompleted();
+        assertFalse(state.isInProgress());
+        assertTrue(state.begin(ConnectionEndpoint.CLOUDFLARE_PAGE_URL));
+        assertTrue(state.isInProgress());
+    }
+
+    @Test
+    public void failResetsInProgressAttemptAndAllowsRetryWithFreshBypass() {
+        CloudflareReauthState state = new CloudflareReauthState();
+
+        assertFalse(state.fail());
+        assertTrue(state.begin(ConnectionEndpoint.CLOUDFLARE_PAGE_URL));
+        assertTrue(state.isInProgress());
+        assertTrue(state.shouldBypass(
+                ConnectionEndpoint.CLOUDFLARE_PAGE_URL,
+                ConnectionEndpoint.CLOUDFLARE_PAGE_URL, true));
+
+        assertTrue(state.fail());
+        assertFalse(state.isInProgress());
+        assertFalse(state.fail());
+
+        assertTrue(state.begin(ConnectionEndpoint.CLOUDFLARE_PAGE_URL));
+        assertTrue(state.shouldBypass(
+                ConnectionEndpoint.CLOUDFLARE_PAGE_URL,
+                ConnectionEndpoint.CLOUDFLARE_PAGE_URL, true));
+    }
+
+    @Test
+    public void cancelClearsInProgressAndPendingBypass() {
+        CloudflareReauthState state = new CloudflareReauthState();
+
+        assertTrue(state.begin(ConnectionEndpoint.CLOUDFLARE_PAGE_URL));
+        state.cancel();
+
+        assertFalse(state.isInProgress());
+        assertFalse(state.shouldBypass(
+                ConnectionEndpoint.CLOUDFLARE_PAGE_URL,
+                ConnectionEndpoint.CLOUDFLARE_PAGE_URL, true));
         assertTrue(state.begin(ConnectionEndpoint.CLOUDFLARE_PAGE_URL));
     }
 }

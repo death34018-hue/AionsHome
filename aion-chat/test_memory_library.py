@@ -166,3 +166,84 @@ class MemoryLibraryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([m['id'] for m in self.client.get(url + '?view=unresolved').json()['items']], ['summary'])
             item = self.client.get(url + '/one').json()['item']
             self.assertEqual((item['archive_state'], item['source_msg_id']), ('cold', '["private:m"]'))
+
+    async def test_detail_can_skip_originals_for_fast_delete_check(self):
+        resolver = AsyncMock(return_value=[{'id': 'one', 'content': '花市', 'archive_state': 'cold', 'source_msg_id': '["private:m"]', 'created_at': 100}])
+        with patch.object(library, 'resolve_source_memories', resolver):
+            fast = self.client.get('/api/memory-library/main/summary?include_originals=0')
+            self.assertEqual(fast.status_code, 200)
+            fast_body = fast.json()
+            self.assertEqual(fast_body['item']['id'], 'summary')
+            self.assertEqual(fast_body['originals'], [])
+            self.assertEqual(fast_body['related'], [])
+            resolver.assert_not_awaited()
+
+            full = self.client.get('/api/memory-library/main/summary')
+            self.assertEqual(full.status_code, 200)
+            self.assertEqual([m['id'] for m in full.json()['originals']], ['one'])
+            resolver.assert_awaited_once()
+
+    async def test_legacy_batch_related_blocks_delete_until_confirmed(self):
+        async with self.connect() as db:
+            await db.execute(
+                "INSERT INTO memories (id,content,compression_stage,compression_batch_id,source_memory_ids) "
+                "VALUES ('legacy_sum','旧批次摘要',1,'legacy_b',NULL)"
+            )
+            await db.execute(
+                "INSERT INTO memory_compression_batch_inputs (batch_id,store,memory_id) "
+                "VALUES ('legacy_b','main','two')"
+            )
+            await db.commit()
+        detail = self.client.get('/api/memory-library/main/two?include_originals=0').json()
+        self.assertEqual([(r['id'], r['lineage_exact']) for r in detail['related']], [('legacy_sum', False)])
+        self.assertEqual(self.client.delete('/api/memory-library/main/two').status_code, 409)
+        self.assertEqual(self.client.delete('/api/memory-library/main/two?confirm_related=true').status_code, 200)
+        async with self.connect() as db:
+            cnt = (await (await db.execute(
+                "SELECT COUNT(*) FROM memory_compression_batch_inputs WHERE store='main' AND memory_id='two'"
+            )).fetchone())[0]
+        self.assertEqual(cnt, 0)
+
+    async def test_delete_persists_sync_event_in_tx_and_does_not_block_on_slow_broadcast(self):
+        import asyncio
+        import time
+        import ws
+
+        async with self.connect() as db:
+            await db.execute('''CREATE TABLE sync_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_type TEXT NOT NULL,
+                entity_type TEXT NOT NULL DEFAULT '',
+                entity_id TEXT NOT NULL DEFAULT '',
+                payload TEXT NOT NULL DEFAULT '{}',
+                created_at REAL NOT NULL
+            )''')
+            await db.commit()
+
+        # Stop the default _broadcast patch so we exercise the real tx + background broadcast path.
+        self.patches[-1].stop()
+        gate = asyncio.Event()
+        called = asyncio.Event()
+
+        async def slow_broadcast(payload):
+            called.set()
+            await gate.wait()
+
+        try:
+            with patch.object(ws.manager, 'broadcast', side_effect=slow_broadcast):
+                t0 = time.perf_counter()
+                response = self.client.delete('/api/memory-library/main/two')
+                elapsed = time.perf_counter() - t0
+                self.assertEqual(response.status_code, 200)
+                self.assertLess(elapsed, 0.5)
+                async with self.connect() as db:
+                    rows = await (await db.execute(
+                        "SELECT event_type, entity_type, entity_id FROM sync_events"
+                    )).fetchall()
+                self.assertEqual(rows, [('memory_deleted', 'memory', 'two')])
+                gate.set()
+                for task in list(library._background_tasks):
+                    await task
+        finally:
+            gate.set()
+            self.patches[-1].start()

@@ -695,7 +695,7 @@ class KitchenSentinelTests(KitchenFixture):
             self.assertEqual((await (await db.execute('SELECT count(*) FROM kitchen_jobs')).fetchone())[0],0)
 
 
-class JointSentinelTests(KitchenFixture):
+class DecoupledSentinelTests(KitchenFixture):
     event = KitchenSentinelTests.event
 
     async def asyncSetUp(self):
@@ -712,7 +712,6 @@ class JointSentinelTests(KitchenFixture):
             patch.object(post_sentinel,'_processing',asyncio.Lock()),
             patch.object(kitchen_sentinel,'_processing',asyncio.Lock()),
             patch.object(kitchen_sentinel,'_broadcast',AsyncMock()),
-            patch.object(sentinel_dispatch,'queue_lock',asyncio.Lock()),
             patch.object(self.k,'notify',AsyncMock()),
         ]
         for p in patches:
@@ -721,32 +720,42 @@ class JointSentinelTests(KitchenFixture):
         await post_sentinel.ensure_schema()
         await self.k.upsert_item({'name':'鸡蛋','amount':6,'unit':'颗'})
 
-    def answer(self):
-        return {'life':{'updates':[],'state':{'text':'早饭吃完了','phase':'finished','ttl_minutes':30,'sources':['U1']}},
-                'kitchen':{'changes':[{'op':'consume','name':'鸡蛋','amount':2,'unit':'颗','evidence':'消耗了两颗鸡蛋'}]}}
+    def kitchen_answer(self):
+        return {'changes':[{'op':'consume','name':'鸡蛋','amount':2,'unit':'颗','evidence':'消耗了两颗鸡蛋'}]}
 
-    async def test_shared_call_handles_concurrent_workers_lookup_and_duplicate_delivery(self):
+    async def test_kitchen_runs_immediately_without_waiting_for_profile_batch(self):
         import asyncio
         event = await self.event('早饭消耗了两颗鸡蛋')
-        with patch.object(self.profile,'_call_model',AsyncMock(return_value=self.answer())) as profile_model, \
-             patch.object(self.sentinel,'_call_model',AsyncMock()) as kitchen_model:
-            await asyncio.gather(self.dispatch.enqueue_event(event),
-                                 self.profile.run_pending_once(),self.sentinel.flush_pending())
+        with patch.object(self.profile,'_call_model',AsyncMock()) as profile_model, \
+             patch.object(self.sentinel,'_call_model',AsyncMock(return_value=self.kitchen_answer())) as kitchen_model:
+            await asyncio.gather(self.dispatch.enqueue_event(event), self.sentinel.flush_pending())
             await self.dispatch.enqueue_event(event)
             await self.sentinel.flush_pending()
-        self.assertEqual(profile_model.await_count,1)
-        kitchen_model.assert_not_awaited()
-        self.assertIn('<kitchen模块>',profile_model.await_args.args[0])
+            self.assertFalse(await self.profile.run_pending_once(respect_batch_window=True))
+        self.assertEqual(kitchen_model.await_count,1)
+        self.assertNotIn('近期生活',kitchen_model.await_args.args[0])
+        profile_model.assert_not_awaited()
         self.assertEqual((await self.k.snapshot())['items'][0]['quantity'],4)
-        self.assertEqual((await self.profile.snapshot())['current_state']['text'],'早饭吃完了')
+        self.assertEqual((await self.profile.snapshot())['pending'],1)
         async with self.connect() as db:
             attachments = json.loads((await (await db.execute('SELECT attachments FROM messages')).fetchone())[0])
         self.assertEqual(attachments,[{'type':'kitchen_updated'}])
 
+    async def test_profile_never_injects_kitchen_prompt_or_mutates_inventory(self):
+        await self.dispatch.enqueue_event(await self.event('入库了两颗鸡蛋'))
+        with patch.object(self.profile,'_call_model',AsyncMock(return_value={'updates':[],'state':None})) as profile_model, \
+             patch.object(self.sentinel,'_call_model',AsyncMock()) as kitchen_model:
+            await self.profile.run_pending_once()
+        self.assertEqual(profile_model.await_count,1)
+        self.assertNotIn('kitchen模块',profile_model.await_args.args[0])
+        self.assertNotIn('食材名称',profile_model.await_args.args[0])
+        kitchen_model.assert_not_awaited()
+        self.assertEqual((await self.k.snapshot())['items'][0]['quantity'],6)
+
     async def test_disabled_life_keeps_kitchen_only_and_disabled_kitchen_keeps_life_only(self):
         with patch.object(self.profile,'enabled',return_value=False), \
              patch.object(self.profile,'_call_model',AsyncMock()) as profile_model, \
-             patch.object(self.sentinel,'_call_model',AsyncMock(return_value=self.answer()['kitchen'])) as kitchen_model:
+             patch.object(self.sentinel,'_call_model',AsyncMock(return_value=self.kitchen_answer())) as kitchen_model:
             await self.dispatch.enqueue_event(await self.event('消耗了两颗鸡蛋','kitchen-only'))
             await self.sentinel.flush_pending()
             profile_model.assert_not_awaited()
@@ -759,76 +768,19 @@ class JointSentinelTests(KitchenFixture):
             await self.profile.run_pending_once()
             self.assertEqual(profile_model.await_count,1)
             self.assertNotIn('kitchen模块',profile_model.await_args.args[0])
-            self.assertNotIn('食材名称',profile_model.await_args.args[0])
             kitchen_model.assert_not_awaited()
         self.assertEqual((await self.k.snapshot())['items'][0]['quantity'],4)
 
-    async def test_unrelated_chat_does_not_add_kitchen_prompt(self):
-        await self.dispatch.enqueue_event(await self.event('今天代码写得好开心'))
-        with patch.object(self.profile,'_call_model',AsyncMock(return_value={'updates':[],'state':None})) as profile_model, \
-             patch.object(self.sentinel,'_call_model',AsyncMock()) as kitchen_model:
-            await self.profile.run_pending_once()
+    async def test_unrelated_chat_skips_kitchen_queue_and_wake(self):
+        with patch.object(self.sentinel,'wake') as wake_kitchen:
+            await self.dispatch.enqueue_event(await self.event('今天代码写得好开心'))
+        wake_kitchen.assert_not_called()
+        async with self.connect() as db:
+            count = (await (await db.execute('SELECT count(*) FROM kitchen_jobs')).fetchone())[0]
+        self.assertEqual(count,0)
+        with patch.object(self.sentinel,'_call_model',AsyncMock()) as kitchen_model:
             await self.sentinel.flush_pending()
-        self.assertNotIn('kitchen模块',profile_model.await_args.args[0])
-        self.assertNotIn('食材名称',profile_model.await_args.args[0])
         kitchen_model.assert_not_awaited()
-
-    async def test_life_retry_does_not_reanalyze_or_consume_kitchen_twice(self):
-        await self.dispatch.enqueue_event(await self.event('消耗了两颗鸡蛋'))
-        broken = {**self.answer(),'life':'invalid'}
-        with patch.object(self.profile,'_call_model',AsyncMock(return_value=broken)) as first, \
-             patch.object(self.sentinel,'_call_model',AsyncMock()) as kitchen_model:
-            await self.profile.run_pending_once()
-            await self.sentinel.run_pending_once()
-            self.assertEqual(first.await_count,1)
-            async with self.connect() as db:
-                await db.execute('UPDATE post_sentinel_jobs SET next_attempt_at=0')
-                await db.commit()
-            with patch.object(self.profile,'_call_model',AsyncMock(return_value=self.answer()['life'])) as retry:
-                await self.profile.run_pending_once()
-                self.assertNotIn('kitchen模块',retry.await_args.args[0])
-            await self.sentinel.flush_pending()
-            kitchen_model.assert_not_awaited()
-        self.assertEqual((await self.k.snapshot())['items'][0]['quantity'],4)
-        self.assertEqual((await self.profile.snapshot())['last_error'],'')
-
-    async def test_missing_kitchen_output_retries_only_kitchen(self):
-        await self.dispatch.enqueue_event(await self.event('消耗了两颗鸡蛋'))
-        with patch.object(self.profile,'_call_model',AsyncMock(return_value={'life':self.answer()['life']})) as profile_model, \
-             patch.object(self.sentinel,'_call_model',AsyncMock(return_value=self.answer()['kitchen'])) as kitchen_model:
-            await self.profile.run_pending_once()
-            await self.sentinel.flush_pending()
-            self.assertEqual(profile_model.await_count,1)
-            self.assertEqual(kitchen_model.await_count,1)
-        self.assertEqual((await self.k.snapshot())['items'][0]['quantity'],4)
-
-    async def test_closing_either_feature_during_joint_request_preserves_the_other(self):
-        for feature in ('kitchen','life'):
-            with self.subTest(feature=feature):
-                await self.k.set_enabled(True)
-                await self.dispatch.enqueue_event(await self.event('消耗了两颗鸡蛋',feature))
-                active = True
-                async def model(_):
-                    nonlocal active
-                    if feature=='kitchen':
-                        await self.k.set_enabled(False)
-                        await self.k.set_enabled(True)
-                    else:
-                        active = False
-                        await self.profile.invalidate_pending()
-                    return self.answer()
-                async with self.connect() as db:
-                    await db.execute("UPDATE post_sentinel_document SET payload=json_set(payload,'$.current_state',null)")
-                    await db.commit()
-                with patch.object(self.profile,'enabled',side_effect=lambda:active), \
-                     patch.object(self.profile,'_call_model',model), \
-                     patch.object(self.sentinel,'_call_model',AsyncMock()) as kitchen_model:
-                    await self.profile.run_pending_once()
-                    await self.sentinel.flush_pending()
-                    kitchen_model.assert_not_awaited()
-                state = (await self.profile.snapshot())['current_state']
-                self.assertEqual(bool(state),feature=='kitchen')
-        self.assertEqual((await self.k.snapshot())['items'][0]['quantity'],4)
 
 
 class KitchenChatTests(KitchenFixture):

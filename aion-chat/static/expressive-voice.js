@@ -18,7 +18,7 @@
     if (!enqueue || !validURL(url)) return;
     const same = playback.isPlaying?.() && String(playback.audio?.src || '').endsWith(url);
     playback.stop?.();
-    if (!same) enqueue(url, button.dataset.voiceText || '');
+    if (!same) enqueue(url, button.dataset.voiceText || '', button);
   }, toggle(button) {
     const source = button.closest('.expressive-voice').querySelector('.expressive-voice-source');
     source.hidden = !source.hidden;

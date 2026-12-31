@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#fff9f5">
 <link rel="manifest" href="/manifest.json">
 <link rel="stylesheet" href="/static/common.css">
-<link rel="stylesheet" href="/static/memory-library.css?v=20261023-1">
+<link rel="stylesheet" href="/static/memory-library.css?v=20261228-1">
 <script src="/static/theme.js?v=theme-20260606">
 </script>
 </head>
@@ -78,6 +78,7 @@
 <button class="tab" role="tab" data-view="memories" aria-selected="true">记忆</button>
 <button class="tab" role="tab" data-view="unresolved" aria-selected="false">未完成</button>
 <button class="tab" role="tab" data-view="atoms" aria-selected="false">原子档案</button>
+<button class="tab" role="tab" data-view="archived" aria-selected="false">已归档</button>
 <span class="help" id="viewHelp">日常与长期记忆</span>
 </div>
 <div class="searchrow">
@@ -101,9 +102,11 @@
 <div class="meta-bar">
 <div class="chips" id="chips">
 </div>
+<button class="chip batch-toggle" id="batchToggle" type="button" aria-pressed="false">批量</button>
 <span class="count" id="count">
 </span>
 </div>
+<div class="batch-bar" id="batchBar" hidden></div>
 </div>
 <div class="list" id="list">
 </div>
@@ -163,7 +166,7 @@
 
 <script src="/static/common.js?v=retained-pages-20260924">
 </script>
-<script src="/static/memory-library.js?v=20261103-1">
+<script src="/static/memory-library.js?v=20261228-2">
 </script>
 </body>
 </html>

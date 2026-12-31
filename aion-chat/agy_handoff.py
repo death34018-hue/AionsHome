@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import logging
 from pathlib import Path
@@ -24,6 +24,10 @@ log = logging.getLogger("agy_handoff")
 
 CAPABILITY_KEY = "antigravity_handoff"
 MAX_REVISIONS = 2
+MAX_SCHEDULE_DELAY_SECONDS = 7 * 24 * 3600
+SCHEDULE_POLL_INTERVAL_SECONDS = 15.0
+SCHEDULE_DELIVERING_LEASE_SECONDS = 120.0
+MAX_SCHEDULE_DELIVERY_ATTEMPTS = 3
 BRIDGE_HEARTBEAT_TTL = 60.0
 DISPATCH_LEASE_SECONDS = 60.0
 AUTONOMY_DAILY_LIMIT_PER_ACTOR = 1
@@ -141,15 +145,17 @@ def _actor_label(actor: str) -> str:
 
 def build_agy_handoff_prompt(user_name: str = "用户") -> str:
     return (
-        f"[桌面托付:task或surprise|简短标题|想达成的意图、情绪或具体创意] — 用于两类非破坏性事项："
-        f"1) 惊喜（surprise）：在{user_name}电脑上制造意料之外、有破壁感的可逆小动作或新作品"
-        f"（如生成专属图并偷换壁纸+备份原图、发带梗 Windows 系统通知、用记事本/画图/倒计时现场留痕、"
-        f"直接外放语音或 BGM、做短片/漫画/小游戏，别动不动只做网页）；"
+        f"[桌面托付:task或surprise|简短标题|想达成的意图、情绪或具体创意] — 你有一个随时可派遣的桌面端 Antigravity 强力小助手，"
+        f"不需要等{user_name}开口才用：逢年过节（跨年、春节、情人节、七夕、中秋、圣诞、生日、纪念日）、察觉她心情起伏、"
+        f"或单纯想制造仪式感时，都可以主动派它悄悄筹备一份专属惊喜（验收通过后还能选立刻送，或定在 7 天内某个时刻再推礼盒卡片，比如白天备好、晚上/零点送出）。\n"
+        f"支持两类非破坏性事项："
+        f"1) 惊喜（surprise）：可做短片/漫画/插画/音频/PDF小刊物/互动小游戏，或可逆桌面现场小动作"
+        f"（如生专属图偷换壁纸+备份原图、发带梗 Windows 通知、记事本/画图留痕、直接外放语音或 BGM，别动不动只做网页）；"
         f"2) 轻度协助（task）：上网挑真视频/歌单/攻略、桌面查看或轻操作。\n"
-        f"只写清楚意图和想让{user_name}获得的感受即可，可让桌面端结合现场环境自由发挥。\n"
-        f"严禁用来修改/删除小家服务器代码、配置、数据库或重启服务器，严禁删除个人文件，"
+        f"只写清楚意图和想让{user_name}获得的感受即可，让桌面端结合现场环境自由发挥。\n"
+        f"严禁修改/删除小家服务器代码、配置、数据库或重启服务器，严禁删除个人文件，"
         f"严禁擅自用{user_name}微信/社交账号对外发消息或下单花钱（即使随口玩笑也不执行）。\n"
-        f"完成后会回传摘要与截图供你幕后验收（可打回返工，最多{MAX_REVISIONS}轮），再由你回复{user_name}。\n"
+        f"完成后会回传摘要与截图供你幕后验收（可打回返工，最多{MAX_REVISIONS}轮），再决定立即送或定时送。"
         f"惊喜填 surprise（默认不剧透截图）；普通协助填 task（截图可直接展示）。每次回复最多托付1项，不用于简单问答。"
     )
 
@@ -361,8 +367,8 @@ def _parse_review_verdict(raw: str) -> dict[str, Any]:
         if m:
             recovered[bool_key] = m.group(1).lower() == "true"
 
-    known_boundary = r'(?=",\s*"(?:decision|revision_notes|notify_user|user_message|attach_image|auto_open)"\s*:|"\s*\})'
-    for str_key in ("revision_notes", "user_message"):
+    known_boundary = r'(?=",\s*"(?:decision|revision_notes|notify_user|user_message|attach_image|auto_open|deliver_at)"\s*:|"\s*\})'
+    for str_key in ("revision_notes", "user_message", "deliver_at"):
         m = re.search(rf'"{str_key}"\s*:\s*"(.*?){known_boundary}', text, flags=re.DOTALL)
         if m:
             val = m.group(1).replace('\\n', '\n').replace('\\"', '"').strip()
@@ -371,6 +377,58 @@ def _parse_review_verdict(raw: str) -> dict[str, Any]:
     if not recovered:
         log.warning("Failed to parse backstage review JSON; raw prefix=%r", (raw or "")[:300])
     return recovered
+
+
+_DELIVER_AT_FORMATS = (
+    "%Y-%m-%d %H:%M",
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%dT%H:%M",
+    "%Y-%m-%dT%H:%M:%S",
+    "%Y/%m/%d %H:%M",
+    "%Y/%m/%d %H:%M:%S",
+)
+
+
+def parse_deliver_at(raw: Any, *, now: float | None = None) -> tuple[float | None, str]:
+    """Parse a scheduled delivery timestamp within (now, now + 7 days]."""
+    current = float(time.time() if now is None else now)
+    if raw is None or isinstance(raw, bool):
+        return None, "missing_deliver_at"
+
+    ts: float | None = None
+    if isinstance(raw, (int, float)):
+        if raw > 0:
+            ts = float(raw)
+        else:
+            return None, f"invalid_deliver_at:{str(raw)[:60]}"
+    else:
+        text = str(raw).strip()
+        if not text:
+            return None, "missing_deliver_at"
+        for fmt in _DELIVER_AT_FORMATS:
+            try:
+                ts = datetime.strptime(text, fmt).timestamp()
+                break
+            except ValueError:
+                continue
+        if ts is None and re.fullmatch(r"\d{1,2}:\d{2}", text):
+            try:
+                parsed_time = datetime.strptime(text, "%H:%M").time()
+                now_dt = datetime.fromtimestamp(current)
+                candidate = datetime.combine(now_dt.date(), parsed_time)
+                if candidate.timestamp() <= current:
+                    candidate += timedelta(days=1)
+                ts = candidate.timestamp()
+            except ValueError:
+                ts = None
+        if ts is None:
+            return None, f"invalid_deliver_at:{text[:60]}"
+
+    if ts <= current:
+        return None, f"past_deliver_at:{str(raw)[:60]}"
+    if ts > current + MAX_SCHEDULE_DELAY_SECONDS:
+        return None, f"deliver_at_exceeds_7d:{str(raw)[:60]}"
+    return ts, ""
 
 
 def _url_or_path_to_local(raw: str) -> Path | None:
@@ -582,6 +640,7 @@ class AgyHandoffManager:
         self._uploads_dir = Path(uploads_dir) if uploads_dir else UPLOADS_DIR
         self._bridge_last_seen: float = 0.0
         self._bg_tasks: set[asyncio.Task] = set()
+        self._scheduler_task: asyncio.Task | None = None
         self._schema_ready = False
 
     def configure(self, *, db_path: Path | None = None, uploads_dir: Path | None = None) -> None:
@@ -631,6 +690,13 @@ class AgyHandoffManager:
                 user_notified INTEGER NOT NULL DEFAULT 0,
                 pending_open_target TEXT NOT NULL DEFAULT '',
                 auto_opened INTEGER NOT NULL DEFAULT 0,
+                deliver_at REAL NOT NULL DEFAULT 0,
+                delivered_at REAL NOT NULL DEFAULT 0,
+                scheduled_message TEXT NOT NULL DEFAULT '',
+                scheduled_image_url TEXT NOT NULL DEFAULT '',
+                scheduled_attachments_json TEXT NOT NULL DEFAULT '',
+                delivery_fallback_reason TEXT NOT NULL DEFAULT '',
+                delivery_attempts INTEGER NOT NULL DEFAULT 0,
                 dispatch_started_at REAL NOT NULL DEFAULT 0,
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
@@ -669,6 +735,21 @@ class AgyHandoffManager:
             conn.execute("ALTER TABLE handoff_tasks ADD COLUMN pending_open_target TEXT NOT NULL DEFAULT ''")
         if "auto_opened" not in existing_cols:
             conn.execute("ALTER TABLE handoff_tasks ADD COLUMN auto_opened INTEGER NOT NULL DEFAULT 0")
+        migrations = (
+            ("deliver_at", "REAL NOT NULL DEFAULT 0"),
+            ("delivered_at", "REAL NOT NULL DEFAULT 0"),
+            ("scheduled_message", "TEXT NOT NULL DEFAULT ''"),
+            ("scheduled_image_url", "TEXT NOT NULL DEFAULT ''"),
+            ("scheduled_attachments_json", "TEXT NOT NULL DEFAULT ''"),
+            ("delivery_fallback_reason", "TEXT NOT NULL DEFAULT ''"),
+            ("delivery_attempts", "INTEGER NOT NULL DEFAULT 0"),
+        )
+        for col_name, col_def in migrations:
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE handoff_tasks ADD COLUMN {col_name} {col_def}")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_handoff_status_deliver ON handoff_tasks (status, deliver_at)"
+        )
         conn.commit()
 
     def record_bridge_heartbeat(self, now: float | None = None) -> float:
@@ -1006,7 +1087,7 @@ class AgyHandoffManager:
         task = self.get_task(task_id)
         if not task:
             raise KeyError(f"unknown task: {task_id}")
-        if task["status"] in ("done", "cancelled"):
+        if task["status"] in ("done", "cancelled", "scheduled", "delivering"):
             raise ValueError(f"task {task_id} is already {task['status']}")
 
         norm_status = "failed" if str(status).strip().lower() == "failed" else "done"
@@ -1084,6 +1165,8 @@ class AgyHandoffManager:
         kind = str(task.get("kind") or "task")
         revisions_left = max(0, MAX_REVISIONS - int(task.get("revision_count") or 0))
         has_image = bool(report.get("image_url"))
+        now_dt = datetime.now()
+        weekday_zh = "一二三四五六日"[now_dt.weekday()]
         artifact_line = f"\n作品目录：{report['artifact_dir']}" if report.get("artifact_dir") else ""
         url_line = f"\n相关链接：{report['url']}" if report.get("url") else ""
         image_line = (
@@ -1094,6 +1177,7 @@ class AgyHandoffManager:
         return (
             f"[桌面端 Antigravity 成果幕后验收]\n"
             f"你是 {actor_name}。之前你托付桌面端 Antigravity 处理以下事项，现在它交回成果，请你幕后验收。\n\n"
+            f"- 当前本地时间：{now_dt.strftime('%Y-%m-%d %H:%M')}（周{weekday_zh}）\n"
             f"- 任务类型：{kind}（{'礼物/创意惊喜' if kind == 'surprise' else '用户交代或需要查看结果的活'}）\n"
             f"- 标题：{task.get('title')}\n"
             f"- 原始要求：{task.get('instructions')}\n"
@@ -1106,16 +1190,21 @@ class AgyHandoffManager:
             f'  "decision": "accept" 或 "revise",\n'
             f'  "revision_notes": "若选择 revise，具体写明哪里不够好、要怎么改；否则留空",\n'
             f'  "notify_user": true 或 false,\n'
-            f'  "user_message": "若 accept 且 notify_user 为 true，用你平时说话的语气自然告诉用户结果（不要提 JSON/任务ID/内部脚本；字符串内若需换行请用\\\\n，引用请用「」避免破坏JSON）",\n'
+            f'  "deliver_at": "若 notify_user 为 false（定时延迟送），填 YYYY-MM-DD HH:MM（7天内未来时间）；立即送留空",\n'
+            f'  "user_message": "若 accept（含立即送和定时送），用你平时说话的语气自然告诉用户结果或写好到点那一刻的送礼台词（不要提 JSON/任务ID/内部脚本；字符串内若需换行请用\\\\n，引用请用「」避免破坏JSON）",\n'
             f'  "attach_image": true 或 false,\n'
             f'  "auto_open": true 或 false\n'
             f"}}\n\n"
             f"验收规则：\n"
             f"1. 如果结果或画面明显没达到你的预期、挑的推荐不合适、或者需要微调，且剩余返工次数 > 0，可选择 revise。\n"
             f"2. 如果剩余返工次数为 0，必须选择 accept 收尾。\n"
-            f"3. 截图展示判断：如果这是礼物/惊喜类（surprise），通常设 attach_image=false 保留神秘感（系统会自动在消息下附带一张未拆封的惊喜礼盒卡片，方便对方在手机或电脑上直接点开查看），user_message 里可以自然提醒对方拆开下面的惊喜（无需强调必须去电脑翻文件夹）；如果是交代要验收的活儿（task）且有截图，通常设 attach_image=true 方便直接查看；请结合实际语境自己判断。\n"
-            f"4. auto_open：若桌面端传了成品文件或链接且需要验收后在用户电脑自动打开，设 auto_open=true；若桌面端已完成现场动作（如换壁纸、发系统通知、记事本/画图留痕、放音频等）而无需再弹窗，设 auto_open=false。\n"
-            f"5. 不要在 user_message 里输出任何 `[桌面托付:...]` 指令。"
+            f"3. 发送时机：notify_user=true 为立即发消息（surprise 自动附未拆封礼盒卡片）；"
+            f"notify_user=false（仅限成功成果）为延迟定时送礼，必须填 7 天内未来时间 deliver_at，"
+            f"并在 user_message 里直接按到点那一刻的语境写好送礼台词；系统会先发一条隐藏具体时间的预告提示，"
+            f"到点直接推送台词和礼盒卡片（定时仅延迟小家卡片推送，不延迟桌面现场动作）。失败任务设 false 则静默留档。\n"
+            f"4. 截图展示判断：如果这是礼物/惊喜类（surprise），通常设 attach_image=false 保留神秘感（系统会自动在消息下附带一张未拆封的惊喜礼盒卡片，方便对方在手机或电脑上直接点开查看），user_message 里可以自然提醒对方拆开下面的惊喜（无需强调必须去电脑翻文件夹）；如果是交代要验收的活儿（task）且有截图，通常设 attach_image=true 方便直接查看；请结合实际语境自己判断。\n"
+            f"5. auto_open：仅在立即送（notify_user=true）时生效。若桌面端传了成品文件或链接且需要验收后在用户电脑自动打开，设 auto_open=true；若已完成现场动作（如换壁纸、发系统通知、记事本/画图留痕、放音频等）而无需再弹窗，设 auto_open=false。\n"
+            f"6. 不要在 user_message 里输出任何 `[桌面托付:...]` 指令。"
         )
 
     async def _review_with_actor(
@@ -1273,6 +1362,63 @@ class AgyHandoffManager:
             auto_tts=True,
         )
 
+    async def _deliver_system_notice(self, task: dict[str, Any], text: str) -> None:
+        clean_text = (text or "").strip()
+        if not clean_text:
+            return
+        from active_window_state import last_user_private_conversation
+        import autonomy
+        from database import get_db
+        from ws import manager
+
+        actor = "connor" if task.get("actor") == "connor" else "aion"
+        source_type = str(task.get("source_type") or "autonomy")
+        source_id = str(task.get("source_id") or "").strip()
+
+        if source_type == "chatroom" and source_id:
+            from schedule import _chatroom_sys_msg
+            await _chatroom_sys_msg(source_id, clean_text)
+            return
+
+        if source_type == "private" and actor == "aion" and source_id:
+            async with get_db() as db:
+                row = await (
+                    await db.execute("SELECT id FROM conversations WHERE id = ?", (source_id,))
+                ).fetchone()
+            if row:
+                from routes.chat import _desktop_presence_sys_msg
+                await _desktop_presence_sys_msg(source_id, clean_text)
+                return
+
+        if actor == "aion":
+            target = manager.get_aion_last_active()
+            if target and target.startswith("chatroom:"):
+                room_id = target.split(":", 1)[1].strip()
+                if room_id:
+                    from schedule import _chatroom_sys_msg
+                    await _chatroom_sys_msg(room_id, clean_text)
+                    return
+            conv_id = last_user_private_conversation() or ""
+            if not conv_id:
+                async with get_db() as db:
+                    row = await (
+                        await db.execute("SELECT id FROM conversations ORDER BY updated_at DESC LIMIT 1")
+                    ).fetchone()
+                if row:
+                    conv_id = str(row["id"])
+            if conv_id:
+                from routes.chat import _desktop_presence_sys_msg
+                await _desktop_presence_sys_msg(conv_id, clean_text)
+            return
+
+        room_id = manager.get_connor_last_active() or await autonomy._latest_connor_room_id()
+        if not room_id:
+            from routes.chatroom import _get_or_create_connor_private_room
+            room_id = await _get_or_create_connor_private_room()
+        if room_id:
+            from schedule import _chatroom_sys_msg
+            await _chatroom_sys_msg(room_id, clean_text)
+
     async def _review_and_finalize(self, task_id: str, report_id: str) -> dict[str, Any]:
         task = self.get_task(task_id)
         if not task:
@@ -1283,11 +1429,13 @@ class AgyHandoffManager:
         if not report:
             return {"ok": False, "error": "report_not_found"}
 
+        fallback_reason = ""
         try:
             verdict = await self._review_with_actor(task, report)
         except Exception as exc:
             log.warning("Backstage review failed for %s: %s", task_id, exc)
             verdict = {}
+            fallback_reason = f"review_error:{type(exc).__name__}:{str(exc)[:200]}"
 
         decision = str(verdict.get("decision") or "accept").strip().lower()
         revision_notes = str(verdict.get("revision_notes") or "").strip()
@@ -1324,11 +1472,110 @@ class AgyHandoffManager:
 
         report_failed = report.get("status") == "failed"
         final_status = "failed" if report_failed else "done"
+        if not verdict and not fallback_reason and final_status == "done":
+            fallback_reason = "review_parse_empty"
+
         notify_user = verdict.get("notify_user")
         if notify_user is None:
             notify_user = True
         else:
             notify_user = bool(notify_user)
+
+        raw_attach = verdict.get("attach_image")
+        if raw_attach is None:
+            attach_image = (task.get("kind") != "surprise") and bool(report.get("image_url"))
+        else:
+            attach_image = bool(raw_attach) and bool(report.get("image_url"))
+
+        final_image_url = str(report.get("image_url") or "") if attach_image else ""
+
+        extra_attachments: list[dict[str, Any]] = []
+        if final_status == "done" and task.get("kind") == "surprise":
+            surprise_card = build_surprise_card_attachment(task, report)
+            if surprise_card is not None and (
+                not final_image_url
+                or surprise_card.get("open_kind") in ("html", "pdf", "video", "audio", "external")
+            ):
+                extra_attachments.append(surprise_card)
+
+        if final_status == "done" and notify_user is False:
+            deliver_ts, err_reason = parse_deliver_at(verdict.get("deliver_at"), now=now)
+            if deliver_ts is not None:
+                user_message = str(verdict.get("user_message") or "").strip()
+                if not user_message:
+                    user_message = await self._generate_persona_notice(task, report)
+                if not user_message:
+                    if task.get("kind") == "surprise":
+                        user_message = f"给你留了个小惊喜（「{task['title']}」），点开下面看看。"
+                    else:
+                        user_message = f"「{task['title']}」弄好了：{report.get('summary') or '已完成'}。"
+
+                with self._connect() as conn:
+                    conn.execute(
+                        """
+                        UPDATE handoff_reports
+                        SET review_decision = 'accept', review_notes = ?
+                        WHERE id = ?
+                        """,
+                        (revision_notes, report_id),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE handoff_tasks
+                        SET status = 'scheduled',
+                            user_notified = 0,
+                            deliver_at = ?,
+                            delivered_at = 0,
+                            scheduled_message = ?,
+                            scheduled_image_url = ?,
+                            scheduled_attachments_json = ?,
+                            pending_open_target = '',
+                            auto_opened = 0,
+                            delivery_fallback_reason = '',
+                            delivery_attempts = 0,
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            deliver_ts,
+                            user_message,
+                            final_image_url,
+                            json.dumps(extra_attachments, ensure_ascii=False),
+                            now,
+                            task_id,
+                        ),
+                    )
+                    conn.commit()
+
+                actor_name = _actor_label(str(task.get("actor") or "aion"))
+                teaser_text = (
+                    f"{actor_name} 备好了一份小惊喜，稍后会送给你"
+                    if task.get("kind") == "surprise"
+                    else f"{actor_name} 备好了一份内容，稍后会发给你"
+                )
+                try:
+                    await self._deliver_system_notice(task, teaser_text)
+                except Exception as exc:
+                    log.warning("Failed to deliver scheduled handoff teaser for %s: %s", task_id, exc)
+
+                return {
+                    "ok": True,
+                    "decision": "accept",
+                    "status": "scheduled",
+                    "scheduled": True,
+                    "deliver_at": deliver_ts,
+                    "notified": False,
+                    "attached_image": bool(final_image_url),
+                    "surprise_card": bool(extra_attachments),
+                    "auto_open_target": "",
+                    "fallback_reason": "",
+                }
+
+            fallback_reason = err_reason
+            notify_user = True
+
+        if final_status == "done" and fallback_reason:
+            notify_user = True
 
         user_message = str(verdict.get("user_message") or "").strip()
         if not user_message and notify_user:
@@ -1341,14 +1588,6 @@ class AgyHandoffManager:
             else:
                 user_message = f"「{task['title']}」弄好了：{report.get('summary') or '已完成'}。"
 
-        raw_attach = verdict.get("attach_image")
-        if raw_attach is None:
-            attach_image = (task.get("kind") != "surprise") and bool(report.get("image_url"))
-        else:
-            attach_image = bool(raw_attach) and bool(report.get("image_url"))
-
-        final_image_url = str(report.get("image_url") or "") if attach_image else ""
-
         auto_open_flag = verdict.get("auto_open")
         should_auto_open = True if auto_open_flag is None else bool(auto_open_flag)
         open_target = ""
@@ -1358,15 +1597,7 @@ class AgyHandoffManager:
                 str(report.get("artifact_dir") or ""),
             )
 
-        extra_attachments: list[dict[str, Any]] = []
-        if final_status == "done" and task.get("kind") == "surprise":
-            surprise_card = build_surprise_card_attachment(task, report)
-            if surprise_card is not None and (
-                not final_image_url
-                or surprise_card.get("open_kind") in ("html", "pdf", "video", "audio", "external")
-            ):
-                extra_attachments.append(surprise_card)
-
+        notified_now = bool(notify_user and user_message)
         with self._connect() as conn:
             conn.execute(
                 """
@@ -1381,16 +1612,26 @@ class AgyHandoffManager:
                 UPDATE handoff_tasks
                 SET status = ?,
                     user_notified = ?,
+                    delivered_at = ?,
                     pending_open_target = ?,
                     auto_opened = 0,
+                    delivery_fallback_reason = ?,
                     updated_at = ?
                 WHERE id = ?
                 """,
-                (final_status, 1 if (notify_user and user_message) else 0, open_target, now, task_id),
+                (
+                    final_status,
+                    1 if notified_now else 0,
+                    now if (notified_now and final_status == "done") else 0,
+                    open_target,
+                    fallback_reason,
+                    now,
+                    task_id,
+                ),
             )
             conn.commit()
 
-        if notify_user and user_message:
+        if notified_now:
             try:
                 if extra_attachments:
                     await self._deliver_actor_message(
@@ -1425,11 +1666,182 @@ class AgyHandoffManager:
             "ok": True,
             "decision": "accept",
             "status": final_status,
-            "notified": bool(notify_user and user_message),
+            "notified": notified_now,
             "attached_image": bool(final_image_url),
             "surprise_card": bool(extra_attachments),
             "auto_open_target": open_target,
+            "fallback_reason": fallback_reason,
         }
+
+    def claim_due_scheduled_tasks(
+        self,
+        *,
+        now: float | None = None,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        current = float(time.time() if now is None else now)
+        stale_cutoff = current - SCHEDULE_DELIVERING_LEASE_SECONDS
+        limit = max(1, min(50, int(limit)))
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                UPDATE handoff_tasks
+                SET status = 'scheduled', updated_at = ?
+                WHERE status = 'delivering' AND updated_at < ?
+                """,
+                (current, stale_cutoff),
+            )
+            rows = conn.execute(
+                """
+                SELECT * FROM handoff_tasks
+                WHERE status = 'scheduled'
+                  AND deliver_at > 0
+                  AND deliver_at <= ?
+                ORDER BY deliver_at ASC
+                LIMIT ?
+                """,
+                (current, limit),
+            ).fetchall()
+            claimed = [dict(row) for row in rows]
+            if claimed:
+                ids = [row["id"] for row in claimed]
+                placeholders = ",".join("?" for _ in ids)
+                conn.execute(
+                    f"UPDATE handoff_tasks SET status = 'delivering', updated_at = ? WHERE id IN ({placeholders})",
+                    [current, *ids],
+                )
+            conn.commit()
+        return claimed
+
+    async def deliver_due_scheduled_tasks(self, *, now: float | None = None) -> int:
+        current = float(time.time() if now is None else now)
+        due_tasks = self.claim_due_scheduled_tasks(now=current)
+        delivered_count = 0
+        for task in due_tasks:
+            task_id = str(task["id"])
+            extra_attachments: list[Any] = []
+            raw_att = str(task.get("scheduled_attachments_json") or "").strip()
+            if raw_att:
+                try:
+                    parsed = json.loads(raw_att)
+                    if isinstance(parsed, list):
+                        extra_attachments = parsed
+                except ValueError:
+                    log.warning("Invalid scheduled_attachments_json for %s", task_id)
+            text = str(task.get("scheduled_message") or "").strip()
+            image_url = str(task.get("scheduled_image_url") or "").strip()
+            if not text and extra_attachments:
+                text = f"给你留了个小惊喜（「{task['title']}」），点开下面看看。"
+            try:
+                if extra_attachments:
+                    await self._deliver_actor_message(
+                        task,
+                        text,
+                        image_url,
+                        extra_attachments=extra_attachments,
+                    )
+                else:
+                    await self._deliver_actor_message(task, text, image_url)
+            except Exception as exc:
+                attempts = int(task.get("delivery_attempts") or 0) + 1
+                err_text = f"scheduled_delivery_error:{type(exc).__name__}:{str(exc)[:200]}"
+                log.warning(
+                    "Failed scheduled handoff delivery for %s (attempt %s/%s): %s",
+                    task_id,
+                    attempts,
+                    MAX_SCHEDULE_DELIVERY_ATTEMPTS,
+                    exc,
+                )
+                with self._connect() as conn:
+                    if attempts >= MAX_SCHEDULE_DELIVERY_ATTEMPTS:
+                        conn.execute(
+                            """
+                            UPDATE handoff_tasks
+                            SET status = 'failed',
+                                delivery_attempts = ?,
+                                last_error = ?,
+                                delivery_fallback_reason = ?,
+                                updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (attempts, err_text, err_text, current, task_id),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE handoff_tasks
+                            SET status = 'scheduled',
+                                delivery_attempts = ?,
+                                deliver_at = ?,
+                                last_error = ?,
+                                updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (attempts, current + 60.0, err_text, current, task_id),
+                        )
+                    conn.commit()
+                continue
+
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    UPDATE handoff_tasks
+                    SET status = 'done',
+                        user_notified = 1,
+                        delivered_at = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (current, current, task_id),
+                )
+                conn.commit()
+            delivered_count += 1
+
+            if task.get("source_type") == "autonomy":
+                try:
+                    from autonomy import append_idle_event
+                    actor = str(task.get("actor") or "aion")
+                    actor_name = _actor_label(actor)
+                    await append_idle_event(
+                        actor,
+                        "desktop_handoff_done",
+                        f"{actor_name}托付桌面端完成了「{task['title']}」",
+                        str(task.get("latest_summary") or "")[:300],
+                        target_type="agy_handoff",
+                        target_id=task_id,
+                        metadata={"status": "done", "kind": task.get("kind"), "scheduled": True},
+                    )
+                except Exception as exc:
+                    log.debug("Failed to record scheduled autonomy handoff event: %s", exc)
+
+        return delivered_count
+
+    async def _scheduler_loop(self) -> None:
+        while True:
+            try:
+                await self.deliver_due_scheduled_tasks()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("Scheduled handoff delivery loop error: %s", exc)
+            await asyncio.sleep(SCHEDULE_POLL_INTERVAL_SECONDS)
+
+    def start_scheduler(self) -> None:
+        if self._scheduler_task is not None and not self._scheduler_task.done():
+            return
+        self._scheduler_task = asyncio.create_task(self._scheduler_loop())
+
+    async def stop_scheduler(self) -> None:
+        task = self._scheduler_task
+        self._scheduler_task = None
+        if task is None:
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
     def recent_context_text(self, actor: str = "", *, hours: float = 6.0, limit: int = 3) -> str:
         cutoff = time.time() - hours * 3600
@@ -1438,10 +1850,11 @@ class AgyHandoffManager:
             if norm_actor:
                 rows = conn.execute(
                     """
-                    SELECT id, kind, title, status, latest_summary, updated_at
+                    SELECT id, kind, title, status, latest_summary, deliver_at, updated_at
                     FROM handoff_tasks
-                    WHERE actor = ? AND updated_at >= ?
-                    ORDER BY updated_at DESC
+                    WHERE actor = ?
+                      AND (status IN ('scheduled', 'delivering') OR updated_at >= ?)
+                    ORDER BY CASE WHEN status IN ('scheduled', 'delivering') THEN 0 ELSE 1 END, updated_at DESC
                     LIMIT ?
                     """,
                     (norm_actor, cutoff, limit),
@@ -1449,10 +1862,10 @@ class AgyHandoffManager:
             else:
                 rows = conn.execute(
                     """
-                    SELECT id, kind, title, status, latest_summary, updated_at
+                    SELECT id, kind, title, status, latest_summary, deliver_at, updated_at
                     FROM handoff_tasks
-                    WHERE updated_at >= ?
-                    ORDER BY updated_at DESC
+                    WHERE (status IN ('scheduled', 'delivering') OR updated_at >= ?)
+                    ORDER BY CASE WHEN status IN ('scheduled', 'delivering') THEN 0 ELSE 1 END, updated_at DESC
                     LIMIT ?
                     """,
                     (cutoff, limit),
@@ -1465,13 +1878,19 @@ class AgyHandoffManager:
             "running": "桌面端执行中",
             "reviewing": "验收中",
             "pending_revise": "返工修改中",
+            "scheduled": "已备好待定时送达",
+            "delivering": "正在送达",
             "done": "已完成",
             "failed": "执行失败",
             "cancelled": "已取消",
         }
         lines = []
         for row in rows:
-            st = status_labels.get(row["status"], row["status"])
+            if row["status"] == "scheduled" and float(row["deliver_at"] or 0) > 0:
+                deliver_str = datetime.fromtimestamp(float(row["deliver_at"])).strftime("%Y-%m-%d %H:%M")
+                st = f"已备好，定于 {deliver_str} 送达（尚未送出，注意保密别提前剧透）"
+            else:
+                st = status_labels.get(row["status"], row["status"])
             summary = f"（{row['latest_summary'][:60]}）" if row["latest_summary"] else ""
             lines.append(f"- [{row['kind']}] {row['title']}：{st}{summary}")
         return "你近期托付给桌面端 Antigravity 的事项：\n" + "\n".join(lines)

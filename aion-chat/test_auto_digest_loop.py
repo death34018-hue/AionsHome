@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 import aiosqlite
 
+import chatroom
 import main
 
 
@@ -62,9 +63,11 @@ class AutoDigestLoopTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
 
     def test_intervals(self):
-        self.assertEqual(main.AUTO_DIGEST_CHECK_INTERVAL_SECONDS, 300)
+        self.assertEqual(main.AUTO_DIGEST_CHECK_INTERVAL_SECONDS, 1200)
         self.assertEqual(main.AUTO_DIGEST_IDLE_SECONDS, 1800)
         self.assertEqual(main.AUTO_DIGEST_FAILURE_COOLDOWN_SECONDS, 1800)
+        self.assertEqual(chatroom.CONNOR_AUTO_DIGEST_CHECK_INTERVAL_SECONDS, 1200)
+        self.assertEqual(chatroom.CONNOR_AUTO_DIGEST_IDLE_SECONDS, 1800)
 
     async def test_active_user_skips_without_calling_digest(self):
         await self._insert_private("m1", 1000.0)

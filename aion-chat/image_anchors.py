@@ -193,8 +193,8 @@ async def family_image_prompt(who):
         return ''
     return (
         '\n家人参考照：' + '、'.join(roster) + '。\n'
-        'image_prompt 格式为 characters=名字1,名字2 | 英文场景。只填入镜家人的名字（有编号用编号），'
-        '场景中用原名写清各自的动作和位置。没有家人入镜时用 characters=none | 英文场景。\n'
+        'image_prompt 格式为 characters=名字1,名字2 | 中文场景。只填入镜家人的名字（有编号用编号），'
+        '场景中用原名写清各自的动作和位置。没有家人入镜时用 characters=none | 中文场景。\n'
     )
 
 
@@ -205,37 +205,37 @@ async def chat_image_prompt(who='aion'):
         '构图按需求灵活选景别，不固定远近：需要环境叙事、外景或大片感时用中远景/远景并适当留白，让空间替人说话；'
         '日常互动、亲密贴近、展示穿搭或捕捉眼神微表情时用中景/近景/特写。除非要求看镜头，否则保持自然抓拍感，避免僵硬摆拍。\n'
         '服饰贴合当下场景与身份，避免惯性套用黑色大衣等千篇一律的安全牌。\n'
-        '画面融成一段英文提示词：写明具体时间、天气与空气状态；选单一主光源（方向、色温、留暗处）；'
+        '画面融成一段中文提示词：写明具体时间、天气与空气状态；选单一主光源（方向、色温、留暗处）；'
         '定 2～3 个主色（留白较多时可用小面积辨识色作视觉锚点）；定焦段、机位与前景；'
         '用一个生活小细节暗示故事，配一种胶片或画材质感及一个情绪词；省去“氛围感、唯美、高清、8K、杰作”等空词。\n'
         '合规边界：不自行添加挑逗、性暗示或露骨身体细节，避开直白敏感词（如用“短裤”代“内裤”，不写“亲密场景/性爱/挑逗”），聚焦人物、服饰、构图、光线与动作。\n'
         'GIF 每次仅安排 1～2 个简单动作，避免短循环中堆叠多个连续事件。\n'
-        '对方只说“发张自拍”时，默认只拍你自己，用 [SELFIE: English scene prompt]，系统按当前发言者选参考照。'
+        '对方只说“发张自拍”时，默认只拍你自己，用 [SELFIE: 中文场景提示词]，系统按当前发言者选参考照。'
     )
     if supports_gif_generation():
         intro += (
             '\n只有对方明确要求 GIF、动图或动画时，才在生图指令内容最前面加 format=gif |；'
-            '人物选择规则不变，英文场景写清动作和循环方式。'
-            '例如 [DRAW: format=gif | A tiny lantern gently sways in a seamless loop]。'
-            '自拍动图用 [SELFIE: format=gif | English scene and loop]，合拍则在 format=gif | 后加人物名单。'
+            '人物选择规则不变，中文场景写清动作和循环方式。'
+            '例如 [DRAW: format=gif | 一盏小灯笼在微风中轻轻摇晃，无缝循环]。'
+            '自拍动图用 [SELFIE: format=gif | 中文场景与循环动作]，合拍则在 format=gif | 后加人物名单。'
             '动图默认 9 帧、每帧 200 毫秒，适合眨眼、挥手、发光等短循环；普通生图不要加这个参数。\n'
         )
     anchors = await load_anchors()
     ref_guide = (
-        '\n如需附带用户本轮发的图片作参考（如姿势、场景、构图、穿搭或改图），在英文场景前加 ref=参考重点 |'
-        '（如 [DRAW: ref=pose only | English scene prompt]）；无需参考用户发图时不要加 ref=。'
+        '\n如需附带用户本轮发的图片作参考（如姿势、场景、构图、穿搭或改图），在中文场景前加 ref=参考重点 |'
+        '（如 [DRAW: ref=仅参考姿势 | 中文场景提示词]）；无需参考用户发图时不要加 ref=。'
     )
     if not anchors:
-        return intro + '与你合拍的自拍也用 SELFIE，其他照片或绘画用 [DRAW: English scene prompt]。' + ref_guide
+        return intro + '与你合拍的自拍也用 SELFIE，其他照片或绘画用 [DRAW: 中文场景提示词]。' + ref_guide
     roster = _portrait_roster(anchors, who, identity_names())
     return (
         intro + '\n人物锚点：\n' + '\n'.join(roster) + '\n'
         '按说话人和上下文判断“我、你、我们”指谁，只列实际入镜者，使用名单上的名字（标了编号的用等号左边的编号）。\n'
-        '合拍用 [SELFIE: characters=名字1,名字2 | English scene prompt]，其他照片或绘画用 [DRAW: characters=名字 | English scene prompt]。'
-        '没有名单中的人入镜时用 [DRAW: characters=none | English scene prompt]。\n'
-        '系统会附对应参考照，只固定外貌。英文场景中用人物原名写清各自的动作和位置，服饰、画风和环境按本次要求。'
-        '\n如需附带用户本轮发的图片作参考（如姿势、场景、构图、穿搭或改图），在英文场景前加 ref=参考重点 |'
-        '（如 [DRAW: characters=名字1,名字2 | ref=pose only | English scene prompt] 或 [SELFIE: ref=pose only | English scene prompt]）；无需参考用户发图时不要加 ref=。'
+        '合拍用 [SELFIE: characters=名字1,名字2 | 中文场景提示词]，其他照片或绘画用 [DRAW: characters=名字 | 中文场景提示词]。'
+        '没有名单中的人入镜时用 [DRAW: characters=none | 中文场景提示词]。\n'
+        '系统会附对应参考照，只固定外貌。中文场景中用人物原名写清各自的动作和位置，服饰、画风和环境按本次要求。'
+        '\n如需附带用户本轮发的图片作参考（如姿势、场景、构图、穿搭或改图），在中文场景前加 ref=参考重点 |'
+        '（如 [DRAW: characters=名字1,名字2 | ref=仅参考姿势 | 中文场景提示词] 或 [SELFIE: ref=仅参考姿势 | 中文场景提示词]）；无需参考用户发图时不要加 ref=。'
     )
 
 

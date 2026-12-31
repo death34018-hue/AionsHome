@@ -27,6 +27,11 @@ KEY_RE = re.compile(r'^[a-zA-Z0-9_.-]{1,100}$')
 BUDGET_ERROR = '近期清单超过约800 tokens或10项，请先清理已翻篇或合并旧事项'
 LEGACY_BUDGET_ERRORS = ('近期清单超过约2000 tokens或24项，请先合并同一事项、精简正文；未完成待办不能省略',)
 FAILED_VISIBLE_DAYS = 7
+BATCH_MIN_MESSAGES = 10
+BATCH_MAX_MESSAGES = 12
+BATCH_IDLE_SECONDS = 15 * 60
+BATCH_CONTEXT_BEFORE = 4
+BATCH_MAX_CONTEXT_MESSAGES = 36
 _worker: asyncio.Task | None = None
 _enqueue_tasks: set[asyncio.Task] = set()
 _processing = asyncio.Lock()
@@ -343,6 +348,66 @@ async def _context_for_job(job):
     return messages, sources
 
 
+async def _context_for_batch(batch):
+    first = batch[0]
+    private = first['scope'] == 'private'
+    table, parent, role = ('messages', 'conv_id', 'role') if private else ('chatroom_messages', 'room_id', 'sender')
+    active_batch, stale_jobs = [], []
+    msg_ids = [j['message_id'] for j in batch]
+    placeholders = ','.join('?' for _ in msg_ids)
+    async with get_db() as db:
+        db.row_factory = aiosqlite.Row
+        found = await (await db.execute(
+            f'SELECT id,content FROM {table} WHERE id IN ({placeholders}) AND {role}=?',
+            (*msg_ids, 'user'),
+        )).fetchall()
+        content_by_id = {r['id']: r['content'] for r in found}
+        for job in batch:
+            if content_by_id.get(job['message_id']) == job['content']:
+                active_batch.append(job)
+            else:
+                stale_jobs.append(job)
+        if not active_batch:
+            return [], stale_jobs, None, None, {}
+        first_ts = active_batch[0]['source_ts']
+        last_ts = active_batch[-1]['source_ts']
+        before_rows = await (await db.execute(
+            f'SELECT id,{role} AS speaker,content,created_at FROM {table} '
+            f'WHERE {parent}=? AND created_at<? AND {role}!=? ORDER BY created_at DESC LIMIT ?',
+            (first['parent_id'], first_ts, 'system', BATCH_CONTEXT_BEFORE),
+        )).fetchall()
+        window_rows = await (await db.execute(
+            f'SELECT id,{role} AS speaker,content,created_at FROM {table} '
+            f'WHERE {parent}=? AND created_at>=? AND created_at<=? AND {role}!=? ORDER BY created_at ASC, rowid ASC',
+            (first['parent_id'], first_ts, last_ts, 'system'),
+        )).fetchall()
+    seen_ids, combined = set(), []
+    for r in (*reversed(before_rows), *window_rows):
+        if r['id'] not in seen_ids:
+            seen_ids.add(r['id'])
+            combined.append(r)
+    if len(combined) > BATCH_MAX_CONTEXT_MESSAGES:
+        triggered_ids = {j['message_id'] for j in active_batch}
+        drop_count = len(combined) - BATCH_MAX_CONTEXT_MESSAGES
+        trimmed = []
+        for r in combined:
+            if drop_count > 0 and r['id'] not in triggered_ids:
+                drop_count -= 1
+                continue
+            trimmed.append(r)
+        combined = trimmed
+    sources, source_times, messages = {}, {}, []
+    for r in combined:
+        label = f'U{len(sources)+1}' if r['speaker'] == 'user' else ''
+        if label:
+            sources[label] = f"{first['scope']}:{r['id']}"
+            source_times[label] = r['created_at']
+        messages.append({'speaker': r['speaker'], 'source': label,
+                         'time': datetime.fromtimestamp(r['created_at']).astimezone().isoformat(timespec='seconds'),
+                         'text': r['content']})
+    return active_batch, stale_jobs, messages, sources, source_times
+
+
 def _analysis_prompt(document, messages, sources, current_id, *, now=None):
     from profile_prompts import sentinel_prompt
     return sentinel_prompt(document, messages, sources, current_id, _profile_user_name(), now=now)
@@ -453,7 +518,10 @@ def _apply_analysis(document, parsed, sources, job):
         if not isinstance(refs, list) or not refs or any(not isinstance(r, str) or r not in sources for r in refs):
             raise ValueError('画像更新缺少有效用户来源')
         ids = list(dict.fromkeys(sources[r] for r in refs))
-        if not job.get('digest') and job.get('source_id') and job['source_id'] not in ids:
+        required_ids = set(job.get('source_ids') or ())
+        if not required_ids and job.get('source_id'):
+            required_ids = {job['source_id']}
+        if not job.get('digest') and required_ids and not (required_ids & set(ids)):
             raise ValueError('本次变动必须有当前用户消息的依据，旧上下文只用于理解')
         confirmed = max(job.get('_source_times', {}).get(r, job['source_ts']) for r in refs)
         return ids, confirmed
@@ -693,110 +761,192 @@ def _apply_analysis(document, parsed, sources, job):
     return changed
 
 
-async def run_pending_once():
+def _select_batch(rows, epoch, now, *, respect_batch_window: bool):
+    groups = {}
+    for raw in rows:
+        item = dict(raw)
+        key = (item['scope'], item['parent_id'])
+        groups.setdefault(key, []).append(item)
+    for group in groups.values():
+        ready = [item for item in group if item['next_attempt_at'] <= now]
+        if not ready:
+            continue
+        if respect_batch_window:
+            has_stale_epoch = any(item['epoch'] != epoch for item in ready)
+            has_retry = any(item['attempts'] > 0 for item in ready)
+            latest_ts = max(item['source_ts'] for item in group)
+            if not (has_stale_epoch or has_retry or len(ready) >= BATCH_MIN_MESSAGES
+                    or (now - latest_ts) >= BATCH_IDLE_SECONDS):
+                continue
+        return ready[:BATCH_MAX_MESSAGES]
+    return []
+
+
+async def _next_wait_seconds(*, now=None):
+    now = time.time() if now is None else now
+    async with get_db() as db:
+        row, _ = await _read(db)
+        rows = await (await db.execute(
+            "SELECT scope,parent_id,source_ts,epoch,attempts,next_attempt_at "
+            "FROM post_sentinel_jobs WHERE status='pending' ORDER BY source_ts ASC"
+        )).fetchall()
+    if not rows:
+        return 60.0
+    groups = {}
+    for r in rows:
+        groups.setdefault((r[0], r[1]), []).append(r)
+    wait = 60.0
+    for group in groups.values():
+        ready = [r for r in group if r[5] <= now]
+        if not ready:
+            next_retry = min(r[5] for r in group) - now
+            wait = min(wait, max(0.5, next_retry))
+            continue
+        if any(r[3] != row['epoch'] for r in ready) or any(r[4] > 0 for r in ready) or len(ready) >= BATCH_MIN_MESSAGES:
+            return 0.5
+        latest_ts = max(r[2] for r in group)
+        remaining = BATCH_IDLE_SECONDS - (now - latest_ts)
+        wait = min(wait, max(0.5, remaining))
+    return min(60.0, wait)
+
+
+async def run_pending_once(*, respect_batch_window: bool = False, now: float | None = None):
     async with _processing:
-        return await _run_pending_once()
+        return await _run_pending_once(respect_batch_window=respect_batch_window, now=now)
 
 
-async def _run_pending_once():
+async def _run_pending_once(*, respect_batch_window: bool = False, now: float | None = None):
     if not enabled():
         return False
-    from sentinel_dispatch import queue_lock
-    async with queue_lock, get_db() as db:
+    now = time.time() if now is None else now
+    async with get_db() as db:
         await db.execute('BEGIN IMMEDIATE')
         row, document = await _read(db)
-        raw = await (await db.execute(
-            "SELECT * FROM post_sentinel_jobs WHERE status='pending' AND next_attempt_at<=? ORDER BY source_ts LIMIT 1",
-            (time.time(),)
-        )).fetchone()
-        if not raw:
+        pending_rows = await (await db.execute(
+            "SELECT * FROM post_sentinel_jobs WHERE status='pending' ORDER BY source_ts ASC"
+        )).fetchall()
+        batch = _select_batch(pending_rows, row['epoch'], now, respect_batch_window=respect_batch_window)
+        if not batch:
             return False
-        job = dict(raw)
-        job['attempts'] += 1
-        await db.execute("UPDATE post_sentinel_jobs SET status='running',attempts=? WHERE source_id=?",
-                         (job['attempts'], job['source_id']))
+        for job in batch:
+            job['attempts'] += 1
+        await db.executemany(
+            "UPDATE post_sentinel_jobs SET status='running',attempts=? WHERE source_id=?",
+            [(job['attempts'], job['source_id']) for job in batch],
+        )
         await db.commit()
+    stale_jobs = [job for job in batch if job['epoch'] != row['epoch']]
+    active_batch = [job for job in batch if job['epoch'] == row['epoch']]
     status, error, changed, output = 'done', '', False, ''
     try:
-        messages, sources = await _context_for_job(job)
-        if not messages or job['epoch'] != row['epoch']:
+        if not active_batch:
             status = 'skipped'
         else:
-            async with get_db() as db:
-                before_call, _ = await _read(db)
-            if not enabled() or before_call['epoch'] != row['epoch']:
-                status = 'skipped'
-            elif before_call['revision'] != row['revision']:
-                status = 'pending'
+            if len(active_batch) == 1:
+                messages, sources = await _context_for_job(active_batch[0])
+                source_times = active_batch[0].get('_source_times', {})
+                if not messages:
+                    stale_jobs.extend(active_batch)
+                    active_batch = []
             else:
-                call_now = time.time()
-                maintained = maintain(document, call_now)
-                job['_refs'] = _profile_refs(document, call_now)
-                prompt = _analysis_prompt(document, messages, sources, job['source_id'], now=call_now)
-                if job['error']:
-                    prompt += f'\n上次未处理完整：{job["error"]}。正确部分已经保存；核对现有资料，修复问题，勿重复新增。'
-                import kitchen_sentinel
-                prepared = None
-                try:
-                    prepared = await kitchen_sentinel.prepare_joint_analysis(job,get_db)
-                except Exception:
-                    log.warning('Kitchen analysis will use its own worker',exc_info=True)
-                # Preparing inventory can yield while either feature is switched off.
+                active_batch, extra_stale, messages, sources, source_times = await _context_for_batch(active_batch)
+                stale_jobs.extend(extra_stale)
+            if not active_batch or not messages:
+                status = 'skipped'
+            else:
                 async with get_db() as db:
-                    dispatch, _ = await _read(db)
-                if not enabled() or dispatch['epoch'] != row['epoch']:
+                    before_call, _ = await _read(db)
+                if not enabled() or before_call['epoch'] != row['epoch']:
                     status = 'skipped'
+                elif before_call['revision'] != row['revision']:
+                    status = 'pending'
                 else:
-                    if prepared and (not kitchen_sentinel.kitchen.enabled() or
-                                     kitchen_sentinel.kitchen.generation() != prepared['generation']):
-                        prepared = None
-                    if prepared:
-                        from profile_prompts import joint_sentinel_prompt
-                        prompt = joint_sentinel_prompt(prompt,prepared['prompt'])
+                    call_now = time.time()
+                    maintained = maintain(document, call_now)
+                    job_refs = _profile_refs(document, call_now)
+                    current_ids = (active_batch[0]['source_id'] if len(active_batch) == 1
+                                   else [job['source_id'] for job in active_batch])
+                    prompt = _analysis_prompt(document, messages, sources, current_ids, now=call_now)
+                    prior_errors = list(dict.fromkeys(job['error'] for job in active_batch if job['error']))
+                    if prior_errors:
+                        joined = '；'.join(prior_errors)[:600]
+                        prompt += f'\n上次未处理完整：{joined}。正确部分已经保存；核对现有资料，修复问题，勿重复新增。'
                     parsed = await _call_model(prompt)
                     output = getattr(parsed, 'raw', '') or json.dumps(parsed, ensure_ascii=False)[:12000]
-                    if prepared:
-                        try:
-                            await kitchen_sentinel.save_joint_analysis(prepared,parsed.get('kitchen'))
-                        except Exception:
-                            log.warning('Kitchen analysis could not be saved',exc_info=True)
-                        parsed = parsed.get('life',parsed)
-                    changed = _apply_analysis(document, parsed, sources, job) or maintained
+                    batch_job = {
+                        'source_id': active_batch[-1]['source_id'],
+                        'source_ids': {job['source_id'] for job in active_batch},
+                        'source_ts': active_batch[-1]['source_ts'],
+                        '_source_times': source_times,
+                        '_refs': job_refs,
+                    }
+                    changed = _apply_analysis(document, parsed, sources, batch_job) or maintained
                     errors = document.pop('_analysis_errors', [])
                     if errors:
                         error = '；'.join(errors)[:1000]
-                        status = 'failed' if job['attempts'] >= 3 else 'pending'
-                # Earlier user statements may also supply facts or resolve pronouns.
-                after_messages, after_sources = await _context_for_job(job)
-                if after_messages != messages or after_sources != sources:
-                    status, changed = 'skipped', False
+                        max_attempts = max(job['attempts'] for job in active_batch)
+                        status = 'failed' if max_attempts >= 3 else 'pending'
+                    # Earlier user statements may also supply facts or resolve pronouns.
+                    if len(active_batch) == 1:
+                        after_messages, after_sources = await _context_for_job(active_batch[0])
+                    else:
+                        after_active, _, after_messages, after_sources, _ = await _context_for_batch(active_batch)
+                        if len(after_active) != len(active_batch):
+                            after_messages = None
+                    if after_messages != messages or after_sources != sources:
+                        status, changed = 'skipped', False
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        status, error, changed = ('failed' if job['attempts'] >= 3 else 'pending'), f'{type(exc).__name__}：{exc}'[:1000], False
+        max_attempts = max((job['attempts'] for job in active_batch), default=1)
+        status, error, changed = ('failed' if max_attempts >= 3 else 'pending'), f'{type(exc).__name__}：{exc}'[:1000], False
         output = getattr(exc, 'model_output', '') or output
         log.warning('Post-sentinel analysis failed: %s', error)
     async with get_db() as db:
         await db.execute('BEGIN IMMEDIATE')
         latest, _ = await _read(db)
+        revision_conflict = False
         if not enabled() or latest['epoch'] != row['epoch']:
             status, changed = 'skipped', False
+            stale_jobs = batch
+            active_batch = []
         elif latest['revision'] != row['revision']:
-            # A user edit is not a reason to permanently lose the queued message.
+            # A user edit is not a reason to permanently lose the queued messages.
+            revision_conflict = True
             status, changed, error = 'pending', False, ''
-            job['attempts'] -= 1
+            for job in active_batch:
+                job['attempts'] -= 1
         if changed:
             await db.execute('UPDATE post_sentinel_document SET payload=?,revision=revision+1,updated_at=? WHERE id=1',
                              (json.dumps(document, ensure_ascii=False), time.time()))
         await db.execute('UPDATE post_sentinel_document SET last_checked_at=?,last_error=? WHERE id=1',
                          (time.time(), error))
-        delay = (30 if job['attempts'] < 2 else 120) if status == 'pending' else 0
-        await db.execute('UPDATE post_sentinel_jobs SET status=?,error=?,attempts=?,next_attempt_at=?,model_output=? WHERE source_id=?',
-                         (status, error, job['attempts'], time.time()+delay, output if error else '', job['source_id']))
+        if stale_jobs:
+            await db.executemany(
+                "UPDATE post_sentinel_jobs SET status='skipped',error='',next_attempt_at=0,model_output='' WHERE source_id=?",
+                [(job['source_id'],) for job in stale_jobs],
+            )
+        if active_batch:
+            updates = []
+            commit_now = time.time()
+            for job in active_batch:
+                if revision_conflict:
+                    job_status, delay, job_error, job_output = 'pending', 0, '', ''
+                elif status == 'pending':
+                    job_status = 'pending'
+                    delay = 30 if job['attempts'] < 2 else 120
+                    job_error, job_output = error, output if error else ''
+                else:
+                    job_status = status
+                    delay = 0
+                    job_error, job_output = error, output if error else ''
+                updates.append((job_status, job_error, job['attempts'], commit_now + delay, job_output, job['source_id']))
+            await db.executemany(
+                'UPDATE post_sentinel_jobs SET status=?,error=?,attempts=?,next_attempt_at=?,model_output=? WHERE source_id=?',
+                updates,
+            )
         await db.commit()
     await _notify_changed()
-    from kitchen_sentinel import wake as wake_kitchen
-    wake_kitchen()
     return True
 
 
@@ -852,12 +1002,13 @@ async def _loop():
     while True:
         try:
             _wake.clear()
-            while await run_pending_once():
+            while await run_pending_once(respect_batch_window=True):
                 pass
             await run_maintenance_once()
             from profile_digest import apply_pending
             await apply_pending()
-            await asyncio.wait_for(_wake.wait(), timeout=60)
+            wait_s = await _next_wait_seconds()
+            await asyncio.wait_for(_wake.wait(), timeout=wait_s)
         except asyncio.TimeoutError:
             pass
         except asyncio.CancelledError:

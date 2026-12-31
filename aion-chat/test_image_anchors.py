@@ -78,7 +78,7 @@ class ChatAnchorTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(label + '；当前发言者（你）', images[0])
                 self.assertNotIn('anchor_', images[0])
                 self.assertIn('characters=none', images[0])
-                self.assertIn('[SELFIE: English scene prompt]', images[0])
+                self.assertIn('[SELFIE: 中文场景提示词]', images[0])
                 await image_gen.generate_chat_image('A selfie', is_selfie=True, source_identity=who)
                 references = self.generate.call_args.kwargs['references']
                 self.assertEqual([ref['name'] for ref in references], ['Cloud' if who == 'connor' else '星星'])
@@ -86,8 +86,8 @@ class ChatAnchorTests(unittest.IsolatedAsyncioTestCase):
                 items = await build_capability_prompt_items('月亮')
                 images = [item for item in items if '[SELFIE:' in item or '[DRAW:' in item]
                 self.assertEqual(len(images), 1)
-                self.assertIn('[SELFIE: English scene prompt]', images[0])
-                self.assertIn('[DRAW: English scene prompt]', images[0])
+                self.assertIn('[SELFIE: 中文场景提示词]', images[0])
+                self.assertIn('[DRAW: 中文场景提示词]', images[0])
                 self.assertNotIn('characters=', images[0])
 
     async def test_private_and_group_routes_forward_character_selection(self):

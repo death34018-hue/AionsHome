@@ -35,6 +35,9 @@ assert.equal(nextTrackIndex(1, 3, 'list'), 2);
 assert.equal(nextTrackIndex(2, 3, 'list'), 0);
 assert.equal(nextTrackIndex(1, 3, 'one'), 1);
 assert.equal(nextTrackIndex(2, 3, 'none'), -1);
+assert.equal(nextTrackIndex(0, 1, 'shuffle'), 0);
+assert.notEqual(nextTrackIndex(1, 3, 'shuffle', () => 0), 1);
+assert.notEqual(nextTrackIndex(1, 3, 'shuffle', () => 0.99), 1);
 
 const musicAudio = { volume: 0 };
 assert.equal(typeof setMusicVolume, 'function');

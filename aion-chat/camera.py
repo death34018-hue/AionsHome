@@ -1828,6 +1828,7 @@ class CameraMonitor:
                 core_msg_id,
                 tts_voice,
                 manager,
+                event_data={"sender": "connor"},
                 low_latency_first_chunk=resolve_model_transport_mode(model_key) == "safe_live",
             )
 
@@ -2110,6 +2111,7 @@ class CameraMonitor:
                 core_msg_id,
                 tts_voice,
                 manager,
+                event_data={"sender": "aion"},
                 low_latency_first_chunk=resolve_model_transport_mode(model_key) == "safe_live",
             )
 

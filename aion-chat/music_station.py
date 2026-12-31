@@ -229,7 +229,46 @@ class MusicStationStore:
             )).fetchone()
         return dict(row) if row else None
 
-    async def list_tracks(self, playlist_id: str | None = None) -> list[dict[str, Any]]:
+    async def get_track_detail(self, track_id: str) -> dict[str, Any] | None:
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            row = await (await db.execute(
+                "SELECT * FROM music_station_tracks WHERE id=?", (track_id,)
+            )).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            item["has_lyrics"] = bool(str(item.get("lyrics_lrc") or "").strip())
+            item["lyrics_loaded"] = True
+            requests = await (await db.execute("""
+                SELECT id, requester_identity, requester_name_snapshot,
+                       source_type, source_id, source_message_id, requested_at
+                FROM music_station_requests
+                WHERE track_id=?
+                ORDER BY requested_at DESC, id DESC
+            """, (track_id,))).fetchall()
+            playlist_rows = await (await db.execute(
+                "SELECT playlist_id FROM music_station_playlist_tracks "
+                "WHERE track_id=? ORDER BY sort_order, added_at, playlist_id",
+                (track_id,),
+            )).fetchall()
+        names = self._configured_names()
+        item["requests"] = []
+        for req in requests:
+            request_item = dict(req)
+            identity = request_item["requester_identity"]
+            request_item["requester_name"] = names.get(
+                identity, request_item["requester_name_snapshot"]
+            )
+            item["requests"].append(request_item)
+        item["request_count"] = len(item["requests"])
+        item["last_requested_at"] = item["requests"][0]["requested_at"] if item["requests"] else None
+        item["playlist_ids"] = [r[0] for r in playlist_rows]
+        return item
+
+    async def list_tracks(
+        self, playlist_id: str | None = None, *, include_lyrics: bool = True
+    ) -> list[dict[str, Any]]:
         async with aiosqlite.connect(self.db_path) as db:
             db.row_factory = aiosqlite.Row
             params: tuple[Any, ...] = ()
@@ -246,8 +285,21 @@ class MusicStationStore:
                 )
                 membership_where = "WHERE pt.playlist_id=?"
                 params = (playlist_id,)
+            if include_lyrics:
+                track_cols = (
+                    "t.*, CASE WHEN trim(t.lyrics_lrc) != '' THEN 1 ELSE 0 END AS has_lyrics"
+                )
+            else:
+                track_cols = (
+                    "t.id, t.source_type, t.source_key, t.external_id, t.title, t.artist, "
+                    "t.album, t.duration_ms, t.cover_url, t.local_audio_path, t.mime_type, "
+                    "'' AS lyrics_lrc, '' AS translated_lrc, '' AS romanized_lrc, "
+                    "CASE WHEN trim(t.lyrics_lrc) != '' THEN 1 ELSE 0 END AS has_lyrics, "
+                    "t.trim_start_ms, t.trim_end_ms, t.cache_status, t.cache_error, "
+                    "t.created_at, t.updated_at"
+                )
             tracks = await (await db.execute(f"""
-                SELECT t.*, COUNT(r.id) AS request_count, MAX(r.requested_at) AS last_requested_at
+                SELECT {track_cols}, COUNT(r.id) AS request_count, MAX(r.requested_at) AS last_requested_at
                 FROM music_station_tracks t
                 {membership_join}
                 LEFT JOIN music_station_requests r ON r.track_id=t.id
@@ -255,27 +307,45 @@ class MusicStationStore:
                 GROUP BY t.id
                 ORDER BY COALESCE(MAX(r.requested_at), t.created_at) DESC
             """, params)).fetchall()
-            result = []
-            for row in tracks:
-                item = dict(row)
-                requests = await (await db.execute("""
-                    SELECT id, requester_identity,
-                           requester_name_snapshot,
-                           source_type, source_id, source_message_id, requested_at
-                    FROM music_station_requests
-                    WHERE track_id=?
-                    ORDER BY requested_at DESC, id DESC
-                """, (item["id"],))).fetchall()
-                names = self._configured_names()
-                item["requests"] = []
-                for req in requests:
-                    request_item = dict(req)
-                    identity = request_item["requester_identity"]
-                    request_item["requester_name"] = names.get(
-                        identity, request_item["requester_name_snapshot"]
-                    )
-                    item["requests"].append(request_item)
-                result.append(item)
+            if not tracks:
+                return []
+            track_ids = [row["id"] for row in tracks]
+            placeholders = ",".join("?" for _ in track_ids)
+            req_rows = await (await db.execute(f"""
+                SELECT id, track_id, requester_identity,
+                       requester_name_snapshot,
+                       source_type, source_id, source_message_id, requested_at
+                FROM music_station_requests
+                WHERE track_id IN ({placeholders})
+                ORDER BY requested_at DESC, id DESC
+            """, track_ids)).fetchall()
+            pl_rows = await (await db.execute(f"""
+                SELECT track_id, playlist_id
+                FROM music_station_playlist_tracks
+                WHERE track_id IN ({placeholders})
+                ORDER BY sort_order, added_at, playlist_id
+            """, track_ids)).fetchall()
+        names = self._configured_names()
+        reqs_by_track: dict[str, list[dict[str, Any]]] = {}
+        for req in req_rows:
+            request_item = dict(req)
+            tid = request_item.pop("track_id")
+            identity = request_item["requester_identity"]
+            request_item["requester_name"] = names.get(
+                identity, request_item["requester_name_snapshot"]
+            )
+            reqs_by_track.setdefault(tid, []).append(request_item)
+        pls_by_track: dict[str, list[str]] = {}
+        for pl in pl_rows:
+            pls_by_track.setdefault(pl["track_id"], []).append(pl["playlist_id"])
+        result = []
+        for row in tracks:
+            item = dict(row)
+            item["has_lyrics"] = bool(item.get("has_lyrics"))
+            item["lyrics_loaded"] = bool(include_lyrics)
+            item["requests"] = reqs_by_track.get(item["id"], [])
+            item["playlist_ids"] = pls_by_track.get(item["id"], [])
+            result.append(item)
         return result
 
     @staticmethod
@@ -385,6 +455,89 @@ class MusicStationStore:
             )
             await db.commit()
             return max(0, cursor.rowcount)
+
+    async def add_track_to_playlists_by_name(
+        self, track_id: str, playlist_names: list[str]
+    ) -> list[str]:
+        wanted: list[str] = []
+        seen: set[str] = set()
+        for raw in playlist_names or []:
+            name = str(raw or "").strip()
+            if not name:
+                continue
+            key = name.casefold()
+            if key not in seen:
+                seen.add(key)
+                wanted.append(key)
+        if not wanted:
+            return []
+        async with aiosqlite.connect(self.db_path) as db:
+            track = await (await db.execute(
+                "SELECT 1 FROM music_station_tracks WHERE id=?", (track_id,)
+            )).fetchone()
+            if not track:
+                raise KeyError(track_id)
+            rows = await (await db.execute(
+                "SELECT id, name FROM music_station_playlists"
+            )).fetchall()
+            by_name = {str(name).strip().casefold(): (pid, str(name).strip()) for pid, name in rows}
+            matched: list[tuple[str, str]] = [by_name[k] for k in wanted if k in by_name]
+            if not matched:
+                return []
+            now = time.time()
+            for pid, _canonical in matched:
+                await db.execute(
+                    "INSERT OR IGNORE INTO music_station_playlist_tracks "
+                    "(playlist_id,track_id,sort_order,added_at) "
+                    "VALUES (?,?,(SELECT COALESCE(MAX(sort_order),-1)+1 "
+                    "FROM music_station_playlist_tracks WHERE playlist_id=?),?)",
+                    (pid, track_id, pid, now),
+                )
+            await db.commit()
+            return [canonical for _pid, canonical in matched]
+
+    async def set_track_playlists(self, track_id: str, playlist_ids: list[str]) -> list[str]:
+        ids = list(dict.fromkeys(str(item).strip() for item in playlist_ids if str(item).strip()))
+        async with aiosqlite.connect(self.db_path) as db:
+            track = await (await db.execute(
+                "SELECT 1 FROM music_station_tracks WHERE id=?", (track_id,)
+            )).fetchone()
+            if not track:
+                raise KeyError(track_id)
+            if ids:
+                placeholders = ",".join("?" for _ in ids)
+                rows = await (await db.execute(
+                    f"SELECT id FROM music_station_playlists WHERE id IN ({placeholders})", ids
+                )).fetchall()
+                if len(rows) != len(ids):
+                    raise KeyError("playlist")
+            existing_rows = await (await db.execute(
+                "SELECT playlist_id FROM music_station_playlist_tracks WHERE track_id=?",
+                (track_id,),
+            )).fetchall()
+            existing = {row[0] for row in existing_rows}
+            desired = set(ids)
+            to_remove = list(existing - desired)
+            to_add = [pid for pid in ids if pid not in existing]
+            if to_remove:
+                placeholders = ",".join("?" for _ in to_remove)
+                await db.execute(
+                    f"DELETE FROM music_station_playlist_tracks "
+                    f"WHERE track_id=? AND playlist_id IN ({placeholders})",
+                    (track_id, *to_remove),
+                )
+            if to_add:
+                now = time.time()
+                for pid in to_add:
+                    await db.execute(
+                        "INSERT OR IGNORE INTO music_station_playlist_tracks "
+                        "(playlist_id,track_id,sort_order,added_at) "
+                        "VALUES (?,?,(SELECT COALESCE(MAX(sort_order),-1)+1 "
+                        "FROM music_station_playlist_tracks WHERE playlist_id=?),?)",
+                        (pid, track_id, pid, now),
+                    )
+            await db.commit()
+        return ids
 
     async def delete_tracks(self, track_ids: list[str]) -> dict[str, Any]:
         ids = list(dict.fromkeys(str(item) for item in track_ids if str(item)))
@@ -759,6 +912,24 @@ def get_music_station_store() -> MusicStationStore:
     return _default_store
 
 
+def get_playlist_names_sync(db_path: str | Path | None = None) -> list[str]:
+    """Synchronously read current playlist names for dynamic prompt injection."""
+    target = Path(db_path) if db_path is not None else get_music_station_store().db_path
+    if not target.is_file():
+        return []
+    try:
+        conn = sqlite3.connect(str(target), timeout=1.0)
+        try:
+            rows = conn.execute(
+                "SELECT name FROM music_station_playlists ORDER BY sort_order, created_at, id"
+            ).fetchall()
+        finally:
+            conn.close()
+        return [str(row[0]).strip() for row in rows if row and str(row[0]).strip()]
+    except sqlite3.Error:
+        return []
+
+
 async def init_music_station() -> int:
     store = get_music_station_store()
     await store.init()
@@ -772,6 +943,7 @@ async def record_music_request(
     source_type: str,
     source_id: str,
     source_message_id: str,
+    playlist_names: list[str] | None = None,
 ) -> str:
     store = get_music_station_store()
     track_id = await store.record_request(
@@ -782,6 +954,12 @@ async def record_music_request(
         source_id=source_id,
         source_message_id=source_message_id,
     )
+    tags = list(playlist_names) if playlist_names is not None else list(song.get("playlist_tags") or [])
+    if track_id and tags:
+        try:
+            await store.add_track_to_playlists_by_name(track_id, tags)
+        except Exception as exc:
+            log.info("点歌台标签写入失败 %s: %s", track_id, exc)
     spawn_generation_task(_refresh_new_netease_track(track_id))
     return track_id
 

@@ -922,6 +922,7 @@ async def _run_calendar_compression(
         batch_id = f"mcb_{time.time_ns()}"
         input_ids = [mem_id for period in period_chunk for mem_id in period["memory_ids"]]
         template_row = by_id[input_ids[0]] if input_ids else {}
+        durable_inserted_count = sum(1 for output in prepared if output.get("durable"))
         async with get_db() as db:
             try:
                 await db.execute("BEGIN IMMEDIATE")
@@ -943,7 +944,7 @@ async def _run_calendar_compression(
                         time.time(),
                         _optional_reflection((parsed or {}).get("reflection")),
                         actor_context["name"],
-                        len(durable_facts),
+                        durable_inserted_count,
                     ),
                 )
                 for mem_id in input_ids:
@@ -953,6 +954,7 @@ async def _run_calendar_compression(
                         (batch_id, target, mem_id),
                     )
                 output_ids = []
+                table = "memories" if target == "main" else "chatroom_memories"
                 for index, output in enumerate(prepared):
                     mem_id = f"memc_{time.time_ns()}_{index}"
                     await _insert_output(
@@ -977,7 +979,6 @@ async def _run_calendar_compression(
                     )
                     output_ids.append(mem_id)
                 placeholders = ",".join("?" for _ in input_ids)
-                table = "memories" if target == "main" else "chatroom_memories"
                 await db.execute(
                     f"UPDATE {table} SET archive_state='cold', archived_at=?, embedding=NULL "
                     f"WHERE id IN ({placeholders}) AND COALESCE(archive_state,'active')='active'",

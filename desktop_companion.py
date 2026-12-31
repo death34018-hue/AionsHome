@@ -995,13 +995,10 @@ class NeteaseDesktopController:
 
     def pause_if_playing(self) -> str:
         with self._lock:
-            res = self._run_smtc("pause")
-            if res != "NONE":
-                return res
             hwnd, _ = find_cloudmusic_hwnd()
-            if hwnd and send_appcommand(hwnd, 47):  # APPCOMMAND_MEDIA_PAUSE
-                return "APPCOMMAND_PAUSED"
-            return "NONE"
+            if not hwnd and (time.time() - self._last_started_ts) > 3600:
+                return "NONE"
+            return self._run_smtc("pause")
 
     def _launch_uri(self, uri: str) -> None:
         try:

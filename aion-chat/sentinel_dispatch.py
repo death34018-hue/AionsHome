@@ -1,9 +1,8 @@
-"""Stage both bookkeeping jobs before either worker starts a model request."""
+"""Dispatch incoming user messages to independent sentinel queues."""
 import asyncio
 import contextvars
 import logging
 
-queue_lock = asyncio.Lock()
 _enqueue_tasks = set()
 
 
@@ -13,14 +12,9 @@ async def enqueue_event(event):
     import kitchen
     generation = kitchen.generation()
     try:
-        async with queue_lock:
-            try:
-                await post_sentinel.enqueue_event(event, wake=False)
-            finally:
-                await kitchen_sentinel.enqueue_event(event, expected_generation=generation, wake=False)
+        await post_sentinel.enqueue_event(event, wake=True)
     finally:
-        post_sentinel.wake()
-        kitchen_sentinel.wake()
+        await kitchen_sentinel.enqueue_event(event, expected_generation=generation, wake=True)
 
 
 def observe_message_event(event):

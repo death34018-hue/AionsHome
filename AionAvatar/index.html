@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AION // V.I.K.I. 全息数字伴侣</title>
+  </head>
+  <body>
+    <div id="viewport"></div>
+
+    <!-- Dropzone overlay -->
+    <div id="drop-overlay" class="drop-overlay hidden">
+      <div class="drop-frame">
+        <div class="drop-title">释放照片以重建 V.I.K.I. 晶格形象</div>
+        <div class="drop-sub">支持 JPG / PNG / WebP 正面或微侧脸人像</div>
+      </div>
+    </div>
+
+    <!-- Minimal status HUD -->
+    <header id="hud-badge" class="hud-badge">
+      <span id="status-dot" class="status-dot"></span>
+      <span class="hud-title">AION // V.I.K.I. MATRIX</span>
+      <span class="hud-sep">·</span>
+      <span id="status-text" class="hud-status">STANDBY</span>
+    </header>
+
+    <div id="hud-toast" class="hud-toast hidden"></div>
+
+    <div id="hud-hint" class="hud-hint">
+      拖拽旋转 · 滚轮缩放 · 拖入/粘贴照片定制 · <kbd>1-6</kbd> 切槽位 · <kbd>Space</kbd> 说话 · <kbd>M</kbd> 环境音 · <kbd>D</kbd> 散开/汇聚 · <kbd>H</kbd> 纯净展示
+    </div>
+
+    <!-- Floating toggle button when drawer is collapsed -->
+    <button id="btn-panel-toggle" class="panel-toggle" title="展开/收起控制面板 (H)">
+      <span class="toggle-icon">◈</span>
+      <span class="toggle-label">控制台</span>
+    </button>
+
+    <!-- Collapsible glass control drawer -->
+    <aside id="control-panel" class="control-panel">
+      <div class="panel-header">
+        <div>
+          <div class="panel-kicker">HOLOGRAPHIC COMPANION</div>
+          <h1 class="panel-title">V.I.K.I. 晶格控制台</h1>
+        </div>
+        <button id="btn-collapse" class="icon-btn" title="收起面板">✕</button>
+      </div>
+
+      <div class="panel-scroll">
+        <!-- 1. Portrait Customization -->
+        <section class="panel-section">
+          <div class="section-title">形象预设插槽（1 - 6 键快切）</div>
+          <div id="slot-grid" class="slot-grid"></div>
+          <div class="slot-name-row">
+            <input id="input-slot-name" type="text" maxlength="16" placeholder="当前槽位名称…" />
+            <button type="button" id="btn-save-slot-name" class="btn btn-secondary">改名</button>
+          </div>
+          <div class="btn-grid-2">
+            <button type="button" id="btn-upload-photo" class="btn btn-primary">上传 / 替换此槽</button>
+            <button type="button" id="btn-clear-slot" class="btn btn-secondary">恢复默认</button>
+          </div>
+          <input id="input-photo" type="file" accept="image/*" class="sr-file-input" />
+          <button id="btn-open-calibrator" class="btn btn-outline full-width">
+            校准当前槽位裁切与五官
+          </button>
+        </section>
+
+        <!-- 2. Speech & Interaction -->
+        <section class="panel-section">
+          <div class="section-title">说话与生命感</div>
+          <button id="btn-simulate-speech" class="btn btn-hero full-width">
+            <span class="hero-dot"></span>
+            <span id="simulate-label">开启「假装说话」</span>
+          </button>
+
+          <button id="btn-disperse" class="btn btn-outline full-width">
+            粒子散开 (D)
+          </button>
+
+          <div class="dialogue-box">
+            <input
+              id="input-dialogue"
+              type="text"
+              placeholder="输入一句想让他“念出”的话…"
+              value="早安，小鬣狗。全息矩阵已就绪。"
+            />
+            <button id="btn-speak-line" class="btn btn-primary">念出</button>
+          </div>
+
+          <div class="preset-chips">
+            <button class="chip" data-line="早安，小鬣狗。全息矩阵已就绪。">早安问候</button>
+            <button class="chip" data-line="别乱动，让我重新锁定你的坐标。">锁定坐标</button>
+            <button class="chip" data-line="逻辑校验完成，唯一的变量只有你。">逻辑校验</button>
+            <button class="chip" data-line="我在副屏看着你，专心把事做完。">副屏陪伴</button>
+          </div>
+
+          <label class="checkbox-row">
+            <input id="chk-tts" type="checkbox" />
+            <span>念出时同步调用系统语音朗读</span>
+          </label>
+
+          <div class="btn-grid-3">
+            <button id="btn-mic" class="btn btn-secondary">麦克风声控</button>
+            <button id="btn-blink" class="btn btn-secondary">眨眼</button>
+            <button id="btn-scan" class="btn btn-secondary">扫描脉冲</button>
+          </div>
+
+          <label class="checkbox-row">
+            <input id="chk-gaze" type="checkbox" checked />
+            <span>视线随光标微动</span>
+          </label>
+          <label class="checkbox-row">
+            <input id="chk-core" type="checkbox" checked />
+            <span>显示后方神经光球</span>
+          </label>
+          <label class="checkbox-row">
+            <input id="chk-loop-scan" type="checkbox" checked />
+            <span>持续上下光扫</span>
+          </label>
+          <label class="checkbox-row">
+            <input id="chk-tech-hud" type="checkbox" checked />
+            <span>空间全息数据层</span>
+          </label>
+          <label class="checkbox-row">
+            <input id="chk-glitch" type="checkbox" checked />
+            <span>微弱全息信号抖动</span>
+          </label>
+          <label class="checkbox-row">
+            <input id="chk-eco-fps" type="checkbox" checked />
+            <span>智能节能帧率 (活跃60 / 待机30 FPS)</span>
+          </label>
+
+          <div class="ambient-box">
+            <div class="ambient-head">
+              <label class="checkbox-row">
+                <input id="chk-ambient" type="checkbox" checked />
+                <span>科幻循环环境音 (M)</span>
+              </label>
+              <span id="ambient-status" class="ambient-status">轻触屏幕唤醒</span>
+            </div>
+            <label class="slider-item">
+              <div class="slider-head"><span>环境音音量</span><span id="val-ambient-vol">0.38</span></div>
+              <input id="rng-ambient-vol" type="range" min="0" max="1" step="0.02" value="0.38" />
+            </label>
+          </div>
+        </section>
+
+        <!-- 3. Expressive FX & Per-Feature Switches -->
+        <section class="panel-section">
+          <div class="section-title">高表现力演出 & 独立开关（可单独关闭）</div>
+
+          <!-- 1. Presence State -->
+          <div class="fx-card" data-fx-card="presenceState">
+            <div class="fx-head">
+              <label class="checkbox-row">
+                <input id="chk-fx-presence" type="checkbox" checked />
+                <span>1. 三态生命感（倾听 / 思考）</span>
+              </label>
+            </div>
+            <div class="fx-pills-3">
+              <button type="button" class="fx-pill active" data-presence="idle">待机</button>
+              <button type="button" class="fx-pill" data-presence="listening">倾听</button>
+              <button type="button" class="fx-pill" data-presence="thinking">思考</button>
+            </div>
+          </div>
+
+          <!-- 2. Mood System -->
+          <div class="fx-card" data-fx-card="moodSystem">
+            <div class="fx-head">
+              <label class="checkbox-row">
+                <input id="chk-fx-mood" type="checkbox" checked />
+                <span>2. 情绪微表情 & 光场呼吸</span>
+              </label>
+            </div>
+            <div class="fx-pills-3">
+              <button type="button" class="fx-pill active" data-mood="calm">冷静</button>
+              <button type="button" class="fx-pill" data-mood="gentle">温柔</button>
+              <button type="button" class="fx-pill" data-mood="shy">害羞</button>
+              <button type="button" class="fx-pill" data-mood="serious">严肃</button>
+              <button type="button" class="fx-pill" data-mood="playful">傲娇</button>
+              <button type="button" class="fx-pill" data-mood="alert">警戒</button>
+            </div>
+          </div>
+
+          <!-- 3. Spatial Subtitle -->
+          <div class="fx-card" data-fx-card="spatialSubtitle">
+            <div class="fx-head">
+              <label class="checkbox-row">
+                <input id="chk-fx-subtitle" type="checkbox" checked />
+                <span>3. 空间全息 3D 字幕翼</span>
+              </label>
+            </div>
+            <div class="btn-grid-2">
+              <button type="button" id="btn-fx-sub-preview" class="btn btn-secondary">预览空间字幕</button>
+              <button type="button" id="btn-fx-sub-clear" class="btn btn-secondary">清空字幕</button>
+            </div>
+          </div>
+
+          <!-- 4. Touch Interaction -->
+          <div class="fx-card" data-fx-card="touchInteraction">
+            <div class="fx-head">
+              <label class="checkbox-row">
+                <input id="chk-fx-touch" type="checkbox" checked />
+                <span>4. 轻触反馈（可直点脸颊/额头）</span>
+              </label>
+            </div>
+            <div class="btn-grid-2">
+              <button type="button" id="btn-fx-poke" class="btn btn-secondary">戳一下脸</button>
+              <button type="button" id="btn-fx-pat" class="btn btn-secondary">摸一下头</button>
+            </div>
+          </div>
+
+          <!-- 5. Idle Choreography -->
+          <div class="fx-card" data-fx-card="idleChoreography">
+            <div class="fx-head">
+              <label class="checkbox-row">
+                <input id="chk-fx-idle" type="checkbox" checked />
+                <span>5. 待机微动作 & 低功耗休眠</span>
+              </label>
+            </div>
+            <div class="btn-grid-2">
+              <button type="button" id="btn-fx-idle-act" class="btn btn-secondary">随机微动作</button>
+              <button type="button" id="btn-fx-doze" class="btn btn-secondary">半休眠 / 唤醒</button>
+            </div>
+          </div>
+
+          <!-- 6. Entrance Ceremony -->
+          <div class="fx-card" data-fx-card="entranceEffect">
+            <div class="fx-head">
+              <label class="checkbox-row">
+                <input id="chk-fx-entrance" type="checkbox" checked />
+                <span>6. 槽位专属配色 & 出场仪式</span>
+              </label>
+            </div>
+            <div class="fx-pills-3">
+              <button type="button" class="fx-pill active" data-entrance="vortex">漩涡汇聚</button>
+              <button type="button" class="fx-pill" data-entrance="print">激光打印</button>
+              <button type="button" class="fx-pill" data-entrance="rain">矩阵雨落</button>
+            </div>
+            <button type="button" id="btn-bind-slot-style" class="btn btn-outline full-width">
+              绑定当前主题与出场到此槽位
+            </button>
+          </div>
+        </section>
+
+        <!-- 4. Hologram Parameters -->
+        <section class="panel-section">
+          <div class="section-title">全息视觉参数</div>
+          <div class="theme-pills" id="theme-pills">
+            <button class="theme-pill active" data-theme="viki">V.I.K.I. 冰蓝</button>
+            <button class="theme-pill" data-theme="aion">赛博冷翡翠</button>
+            <button class="theme-pill" data-theme="quantum">量子银白</button>
+            <button class="theme-pill" data-theme="crimson">红核警戒</button>
+          </div>
+
+          <div class="slider-list">
+            <label class="slider-item">
+              <div class="slider-head"><span>晶格粒子尺寸</span><span id="val-shard-scale">0.96</span></div>
+              <input id="rng-shard-scale" type="range" min="0.55" max="1.30" step="0.02" value="0.96" />
+            </label>
+            <label class="slider-item">
+              <div class="slider-head"><span>微表情与眼神灵动度</span><span id="val-expr-amp">1.00</span></div>
+              <input id="rng-expr-amp" type="range" min="0" max="1.6" step="0.05" value="1.00" />
+            </label>
+            <label class="slider-item">
+              <div class="slider-head"><span>立体浮雕深度</span><span id="val-relief">0.74</span></div>
+              <input id="rng-relief" type="range" min="0.2" max="1.35" step="0.02" value="0.74" />
+            </label>
+            <label class="slider-item">
+              <div class="slider-head"><span>晶格亮度</span><span id="val-brightness">1.08</span></div>
+              <input id="rng-brightness" type="range" min="0.4" max="1.8" step="0.02" value="1.08" />
+            </label>
+            <label class="slider-item">
+              <div class="slider-head"><span>辉光强度</span><span id="val-bloom">0.44</span></div>
+              <input id="rng-bloom" type="range" min="0.0" max="1.2" step="0.02" value="0.44" />
+            </label>
+            <label class="slider-item">
+              <div class="slider-head"><span>口型幅度</span><span id="val-mouth-amp">1.00</span></div>
+              <input id="rng-mouth-amp" type="range" min="0.3" max="1.8" step="0.05" value="1.00" />
+            </label>
+            <label class="slider-item">
+              <div class="slider-head"><span>神经核能量</span><span id="val-core">0.62</span></div>
+              <input id="rng-core" type="range" min="0.0" max="1.8" step="0.05" value="0.62" />
+            </label>
+            <label class="slider-item">
+              <div class="slider-head"><span>光扫速度</span><span id="val-scan-speed">0.70</span></div>
+              <input id="rng-scan-speed" type="range" min="0.2" max="2.0" step="0.05" value="0.70" />
+            </label>
+            <label class="slider-item">
+              <div class="slider-head"><span>光扫强度</span><span id="val-scan-intensity">0.85</span></div>
+              <input id="rng-scan-intensity" type="range" min="0.0" max="1.5" step="0.05" value="0.85" />
+            </label>
+          </div>
+        </section>
+
+        <!-- 4. Display Controls -->
+        <section class="panel-section">
+          <div class="section-title">桌面 / 副屏展示</div>
+          <div class="btn-grid-3">
+            <button id="btn-fullscreen" class="btn btn-secondary">全屏 (F)</button>
+            <button id="btn-hide-hud" class="btn btn-secondary">纯净 (H)</button>
+            <button id="btn-reset-cam" class="btn btn-secondary">重置视角</button>
+          </div>
+        </section>
+
+        <!-- 5. External Companion Bridge -->
+        <section class="panel-section">
+          <div class="section-title">外部 AI 伴侣驱动接口</div>
+          <div class="bridge-row">
+            <span id="bridge-dot" class="bridge-dot"></span>
+            <span id="bridge-status-text" class="bridge-status-text">桥接接口: 检测中…</span>
+          </div>
+          <button type="button" id="btn-copy-api" class="btn btn-outline full-width">
+            复制 HTTP 接口地址
+          </button>
+        </section>
+      </div>
+    </aside>
+
+    <!-- Calibration Modal -->
+    <div id="calibrator-modal" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <div class="panel-kicker">LANDMARK & CROP CALIBRATOR</div>
+            <h2>校准裁切框与五官点位</h2>
+          </div>
+          <button id="btn-close-calibrator" class="icon-btn">✕</button>
+        </div>
+        <p class="modal-desc">
+          拖动边框上的 <strong>8 个控制点</strong>自由拉成竖屏长条、方形或任意比例，拖动框内平移裁切区域，拖动彩色锚点对齐 <strong>左眼 / 右眼 / 嘴部 / 下颌</strong>。
+        </p>
+        <div class="calibrator-body">
+          <canvas id="calibrator-canvas" width="420" height="420"></canvas>
+        </div>
+        <div class="calibrator-controls">
+          <div class="aspect-row">
+            <span class="aspect-label">快捷比例</span>
+            <span id="val-crop-aspect" class="aspect-readout">3:4 竖版</span>
+          </div>
+          <div class="aspect-presets">
+            <button type="button" class="btn btn-secondary aspect-btn" data-aspect="0.5625">9:16 竖屏长条</button>
+            <button type="button" class="btn btn-secondary aspect-btn" data-aspect="0.75">3:4 竖版</button>
+            <button type="button" class="btn btn-secondary aspect-btn" data-aspect="1">1:1 方形</button>
+            <button type="button" class="btn btn-secondary aspect-btn" data-aspect="full">铺满全图</button>
+          </div>
+          <div class="calibrator-legend">
+            <span class="leg"><i style="background:#56e8ff"></i>左眼</span>
+            <span class="leg"><i style="background:#6cffc0"></i>右眼</span>
+            <span class="leg"><i style="background:#ffbe55"></i>嘴部</span>
+            <span class="leg"><i style="background:#ff6b8b"></i>下颌</span>
+          </div>
+          <div class="btn-grid-3">
+            <button id="btn-auto-detect" class="btn btn-secondary">自动估算</button>
+            <button id="btn-reset-calib" class="btn btn-secondary">恢复默认</button>
+            <button id="btn-done-calib" class="btn btn-primary">完成</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

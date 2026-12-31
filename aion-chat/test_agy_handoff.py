@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta
 import importlib.util
 import json
 import os
@@ -1129,6 +1130,433 @@ class AgyHandoffTests(unittest.TestCase):
                 "/surprises/%2e%2e/outside.png",
             ):
                 self.assertEqual(client.get(blocked).status_code, 404, msg=f"expected 404 for {blocked}")
+
+    def test_scheduled_surprise_lifecycle_and_teaser_hides_time(self):
+        async def _run():
+            surprises_root = self.tmp_path / "surprises_sched"
+            work_dir = surprises_root / "2026-12-31_nye"
+            work_dir.mkdir(parents=True, exist_ok=True)
+            index_html = work_dir / "index.html"
+            index_html.write_text("<h1>Happy New Year</h1>", encoding="utf-8")
+
+            img_file = self.tmp_path / "nye.png"
+            img_file.write_bytes(b"\x89PNG\r\n\x1a\nnye")
+
+            now_ts = time.time()
+            target_dt = datetime.fromtimestamp(now_ts + 7200).replace(second=0, microsecond=0)
+            target_str = target_dt.strftime("%Y-%m-%d %H:%M")
+            expected_ts = target_dt.timestamp()
+
+            # Aion scheduled surprise
+            task = agy_handoff.agy_handoff_mgr.create_task(
+                actor="aion",
+                kind="surprise",
+                title="跨年礼盒",
+                instructions="做一个跨年动画页面",
+                source_type="private",
+                source_id="conv_nye",
+            )
+            agy_handoff.agy_handoff_mgr.mark_dispatched(task["id"], ok=True)
+            rep = agy_handoff.agy_handoff_mgr.receive_report(
+                task["id"],
+                status="done",
+                summary="跨年动画已完成",
+                image_path=str(img_file),
+                artifact_dir=str(work_dir),
+                url=index_html.as_uri(),
+                trigger_review=False,
+            )
+
+            delivered = []
+            notices = []
+            call_count = 0
+
+            async def _fake_deliver(task_obj, text, image_url="", extra_attachments=None):
+                delivered.append((task_obj, text, image_url, list(extra_attachments or [])))
+
+            async def _fake_notice(task_obj, text):
+                notices.append((task_obj["actor"], text))
+
+            async def _fake_review(task_obj, report_obj):
+                nonlocal call_count
+                call_count += 1
+                return {
+                    "decision": "accept",
+                    "revision_notes": "",
+                    "notify_user": False,
+                    "deliver_at": target_str,
+                    "user_message": "新年快乐，小鬣狗，拆开看看。",
+                    "attach_image": False,
+                    "auto_open": True,
+                }
+
+            with patch.object(agy_handoff, "SURPRISES_DIR", surprises_root), patch.object(
+                agy_handoff.agy_handoff_mgr, "_review_with_actor", side_effect=_fake_review
+            ), patch.object(
+                agy_handoff.agy_handoff_mgr, "_deliver_actor_message", side_effect=_fake_deliver
+            ), patch.object(
+                agy_handoff.agy_handoff_mgr, "_deliver_system_notice", side_effect=_fake_notice
+            ):
+                out = await agy_handoff.agy_handoff_mgr._review_and_finalize(task["id"], rep["report_id"])
+
+            self.assertTrue(out["scheduled"])
+            self.assertEqual(out["status"], "scheduled")
+            self.assertFalse(out["notified"])
+            self.assertEqual(out["auto_open_target"], "")
+            self.assertEqual(delivered, [])
+            self.assertEqual(notices, [("aion", "Aion 备好了一份小惊喜，稍后会送给你")])
+            self.assertFalse(any(ch.isdigit() for ch in notices[0][1]))
+
+            stored = agy_handoff.agy_handoff_mgr.get_task(task["id"])
+            self.assertEqual(stored["status"], "scheduled")
+            self.assertEqual(stored["user_notified"], 0)
+            self.assertEqual(stored["pending_open_target"], "")
+            self.assertAlmostEqual(stored["deliver_at"], expected_ts, delta=1.0)
+
+            # Cannot accept new report while scheduled
+            with self.assertRaises(ValueError):
+                agy_handoff.agy_handoff_mgr.receive_report(
+                    task["id"], status="done", summary="duplicate", trigger_review=False
+                )
+
+            # Age updated_at > 6h and verify recent_context_text still keeps scheduled task
+            with agy_handoff.agy_handoff_mgr._connect() as conn:
+                conn.execute(
+                    "UPDATE handoff_tasks SET updated_at = ? WHERE id = ?",
+                    (time.time() - 10 * 3600, task["id"]),
+                )
+                conn.commit()
+            ctx_text = agy_handoff.agy_handoff_mgr.recent_context_text(actor="aion", hours=6.0)
+            self.assertIn("跨年礼盒", ctx_text)
+            self.assertIn(target_str, ctx_text)
+            self.assertIn("保密", ctx_text)
+
+            # Before due time -> 0 delivered
+            with patch.object(
+                agy_handoff.agy_handoff_mgr, "_deliver_actor_message", side_effect=_fake_deliver
+            ):
+                count_early = await agy_handoff.agy_handoff_mgr.deliver_due_scheduled_tasks(
+                    now=expected_ts - 10
+                )
+                self.assertEqual(count_early, 0)
+                self.assertEqual(delivered, [])
+
+                # At/after due time -> delivered once without re-invoking reviewer/LLM
+                count_due = await agy_handoff.agy_handoff_mgr.deliver_due_scheduled_tasks(
+                    now=expected_ts + 1
+                )
+                self.assertEqual(count_due, 1)
+                self.assertEqual(call_count, 1)
+                self.assertEqual(len(delivered), 1)
+                self.assertEqual(delivered[0][1], "新年快乐，小鬣狗，拆开看看。")
+                self.assertEqual(delivered[0][2], "")
+                self.assertEqual(delivered[0][3][0]["type"], "agy_surprise_card")
+
+                # Second pass -> 0 delivered
+                count_again = await agy_handoff.agy_handoff_mgr.deliver_due_scheduled_tasks(
+                    now=expected_ts + 30
+                )
+                self.assertEqual(count_again, 0)
+
+            done_task = agy_handoff.agy_handoff_mgr.get_task(task["id"])
+            self.assertEqual(done_task["status"], "done")
+            self.assertEqual(done_task["user_notified"], 1)
+            self.assertGreater(done_task["delivered_at"], 0)
+
+            # Connor scheduled surprise teaser uses Connor
+            notices.clear()
+            c_task = agy_handoff.agy_handoff_mgr.create_task(
+                actor="connor",
+                kind="surprise",
+                title="Connor 跨年彩蛋",
+                instructions="做一个小彩蛋",
+                source_type="chatroom",
+                source_id="room_nye",
+            )
+            agy_handoff.agy_handoff_mgr.mark_dispatched(c_task["id"], ok=True)
+            c_rep = agy_handoff.agy_handoff_mgr.receive_report(
+                c_task["id"],
+                status="done",
+                summary="完成了",
+                artifact_dir=str(work_dir),
+                url=index_html.as_uri(),
+                trigger_review=False,
+            )
+            with patch.object(agy_handoff, "SURPRISES_DIR", surprises_root), patch.object(
+                agy_handoff.agy_handoff_mgr, "_review_with_actor", side_effect=_fake_review
+            ), patch.object(
+                agy_handoff.agy_handoff_mgr, "_deliver_system_notice", side_effect=_fake_notice
+            ):
+                out_c = await agy_handoff.agy_handoff_mgr._review_and_finalize(c_task["id"], c_rep["report_id"])
+            self.assertTrue(out_c["scheduled"])
+            self.assertEqual(notices, [("connor", "Connor 备好了一份小惊喜，稍后会送给你")])
+
+        asyncio.run(_run())
+
+    def test_scheduled_fallback_to_immediate_and_archival(self):
+        async def _run():
+            surprises_root = self.tmp_path / "surprises_fb"
+            work_dir = surprises_root / "2026-12-31_fb"
+            work_dir.mkdir(parents=True, exist_ok=True)
+            (work_dir / "index.html").write_text("<h1>Gift</h1>", encoding="utf-8")
+
+            past_str = (datetime.now() - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M")
+            far_str = (datetime.now() + timedelta(days=9)).strftime("%Y-%m-%d %H:%M")
+
+            cases = [
+                ("missing", {"decision": "accept", "notify_user": False, "deliver_at": "", "user_message": "直接给你"}),
+                ("past", {"decision": "accept", "notify_user": False, "deliver_at": past_str, "user_message": "直接给你"}),
+                ("over_7d", {"decision": "accept", "notify_user": False, "deliver_at": far_str, "user_message": "直接给你"}),
+            ]
+
+            for label, verdict_obj in cases:
+                task = agy_handoff.agy_handoff_mgr.create_task(
+                    actor="aion",
+                    kind="surprise",
+                    title=f"兜底测试_{label}",
+                    instructions="测试",
+                    source_type="private",
+                    source_id="conv_fb",
+                )
+                agy_handoff.agy_handoff_mgr.mark_dispatched(task["id"], ok=True)
+                rep = agy_handoff.agy_handoff_mgr.receive_report(
+                    task["id"],
+                    status="done",
+                    summary="成品已完成",
+                    artifact_dir=str(work_dir),
+                    trigger_review=False,
+                )
+                delivered = []
+
+                async def _fake_deliver(task_obj, text, image_url="", extra_attachments=None):
+                    delivered.append((text, list(extra_attachments or [])))
+
+                with patch.object(agy_handoff, "SURPRISES_DIR", surprises_root), patch.object(
+                    agy_handoff.agy_handoff_mgr, "_review_with_actor", new=AsyncMock(return_value=verdict_obj)
+                ), patch.object(
+                    agy_handoff.agy_handoff_mgr, "_deliver_actor_message", side_effect=_fake_deliver
+                ):
+                    out = await agy_handoff.agy_handoff_mgr._review_and_finalize(task["id"], rep["report_id"])
+
+                self.assertEqual(out["status"], "done", msg=label)
+                self.assertTrue(out["notified"], msg=label)
+                self.assertEqual(len(delivered), 1, msg=label)
+                self.assertEqual(delivered[0][1][0]["type"], "agy_surprise_card", msg=label)
+                saved = agy_handoff.agy_handoff_mgr.get_task(task["id"])
+                self.assertEqual(saved["status"], "done", msg=label)
+                self.assertEqual(saved["user_notified"], 1, msg=label)
+                self.assertTrue(saved["delivery_fallback_reason"], msg=label)
+
+            # Reviewer exception on successful report -> immediate fallback + archived reason
+            err_task = agy_handoff.agy_handoff_mgr.create_task(
+                actor="aion",
+                kind="surprise",
+                title="验收异常兜底",
+                instructions="测试",
+                source_type="private",
+                source_id="conv_fb",
+            )
+            agy_handoff.agy_handoff_mgr.mark_dispatched(err_task["id"], ok=True)
+            err_rep = agy_handoff.agy_handoff_mgr.receive_report(
+                err_task["id"],
+                status="done",
+                summary="成品已完成",
+                artifact_dir=str(work_dir),
+                trigger_review=False,
+            )
+            err_delivered = []
+
+            async def _fake_err_deliver(task_obj, text, image_url="", extra_attachments=None):
+                err_delivered.append((text, list(extra_attachments or [])))
+
+            with patch.object(agy_handoff, "SURPRISES_DIR", surprises_root), patch.object(
+                agy_handoff.agy_handoff_mgr, "_review_with_actor", new=AsyncMock(side_effect=RuntimeError("model down"))
+            ), patch.object(
+                agy_handoff.agy_handoff_mgr, "_generate_persona_notice", new=AsyncMock(return_value="做好啦，直接看。")
+            ), patch.object(
+                agy_handoff.agy_handoff_mgr, "_deliver_actor_message", side_effect=_fake_err_deliver
+            ):
+                out_err = await agy_handoff.agy_handoff_mgr._review_and_finalize(err_task["id"], err_rep["report_id"])
+
+            self.assertEqual(out_err["status"], "done")
+            self.assertTrue(out_err["notified"])
+            self.assertEqual(len(err_delivered), 1)
+            self.assertEqual(err_delivered[0][1][0]["type"], "agy_surprise_card")
+            saved_err = agy_handoff.agy_handoff_mgr.get_task(err_task["id"])
+            self.assertIn("review_error:RuntimeError", saved_err["delivery_fallback_reason"])
+
+            # Failed desktop report with notify_user=False -> silently archived as failed
+            fail_task = agy_handoff.agy_handoff_mgr.create_task(
+                actor="aion",
+                kind="surprise",
+                title="小助手失败",
+                instructions="测试",
+                source_type="private",
+                source_id="conv_fb",
+            )
+            agy_handoff.agy_handoff_mgr.mark_dispatched(fail_task["id"], ok=True)
+            fail_rep = agy_handoff.agy_handoff_mgr.receive_report(
+                fail_task["id"],
+                status="failed",
+                summary="生图接口超时",
+                trigger_review=False,
+            )
+            fail_delivered = []
+
+            async def _fake_fail_deliver(task_obj, text, image_url="", extra_attachments=None):
+                fail_delivered.append(text)
+
+            with patch.object(
+                agy_handoff.agy_handoff_mgr,
+                "_review_with_actor",
+                new=AsyncMock(return_value={"decision": "accept", "notify_user": False}),
+            ), patch.object(
+                agy_handoff.agy_handoff_mgr, "_deliver_actor_message", side_effect=_fake_fail_deliver
+            ):
+                out_fail = await agy_handoff.agy_handoff_mgr._review_and_finalize(fail_task["id"], fail_rep["report_id"])
+
+            self.assertEqual(out_fail["status"], "failed")
+            self.assertFalse(out_fail["notified"])
+            self.assertEqual(fail_delivered, [])
+            saved_fail = agy_handoff.agy_handoff_mgr.get_task(fail_task["id"])
+            self.assertEqual(saved_fail["status"], "failed")
+            self.assertEqual(saved_fail["user_notified"], 0)
+            self.assertIn("生图接口超时", saved_fail["last_error"])
+
+        asyncio.run(_run())
+
+    def test_scheduled_delivery_retry_and_failure_archival(self):
+        async def _run():
+            task = agy_handoff.agy_handoff_mgr.create_task(
+                actor="aion",
+                kind="surprise",
+                title="重试归档测试",
+                instructions="测试",
+                source_type="private",
+                source_id="conv_retry",
+            )
+            base_ts = time.time() + 100
+            with agy_handoff.agy_handoff_mgr._connect() as conn:
+                conn.execute(
+                    """
+                    UPDATE handoff_tasks
+                    SET status = 'scheduled',
+                        deliver_at = ?,
+                        scheduled_message = '跨年快乐',
+                        scheduled_attachments_json = ?,
+                        delivery_attempts = 0
+                    WHERE id = ?
+                    """,
+                    (
+                        base_ts,
+                        json.dumps([{"type": "agy_surprise_card", "title": "重试归档测试"}], ensure_ascii=False),
+                        task["id"],
+                    ),
+                )
+                conn.commit()
+
+            with patch.object(
+                agy_handoff.agy_handoff_mgr,
+                "_deliver_actor_message",
+                new=AsyncMock(side_effect=RuntimeError("db busy")),
+            ):
+                # Attempt 1 -> re-queued
+                cnt1 = await agy_handoff.agy_handoff_mgr.deliver_due_scheduled_tasks(now=base_ts + 1)
+                self.assertEqual(cnt1, 0)
+                t1 = agy_handoff.agy_handoff_mgr.get_task(task["id"])
+                self.assertEqual(t1["status"], "scheduled")
+                self.assertEqual(t1["delivery_attempts"], 1)
+                self.assertIn("scheduled_delivery_error:RuntimeError", t1["last_error"])
+
+                # Attempt 2 -> re-queued
+                cnt2 = await agy_handoff.agy_handoff_mgr.deliver_due_scheduled_tasks(now=t1["deliver_at"] + 1)
+                self.assertEqual(cnt2, 0)
+                t2 = agy_handoff.agy_handoff_mgr.get_task(task["id"])
+                self.assertEqual(t2["status"], "scheduled")
+                self.assertEqual(t2["delivery_attempts"], 2)
+
+                # Attempt 3 -> max attempts reached, archived as failed
+                cnt3 = await agy_handoff.agy_handoff_mgr.deliver_due_scheduled_tasks(now=t2["deliver_at"] + 1)
+                self.assertEqual(cnt3, 0)
+                t3 = agy_handoff.agy_handoff_mgr.get_task(task["id"])
+                self.assertEqual(t3["status"], "failed")
+                self.assertEqual(t3["delivery_attempts"], agy_handoff.MAX_SCHEDULE_DELIVERY_ATTEMPTS)
+                self.assertIn("scheduled_delivery_error:RuntimeError", t3["delivery_fallback_reason"])
+
+        asyncio.run(_run())
+
+    def test_legacy_schema_migration_adds_scheduled_columns_before_index(self):
+        import sqlite3
+
+        legacy_db = self.tmp_path / "legacy_agy_handoff.sqlite3"
+        now = time.time()
+        conn = sqlite3.connect(str(legacy_db))
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE handoff_tasks (
+                    id TEXT PRIMARY KEY,
+                    actor TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    instructions TEXT NOT NULL,
+                    source_type TEXT NOT NULL,
+                    source_id TEXT NOT NULL DEFAULT '',
+                    source_msg_id TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL,
+                    agy_conversation_id TEXT NOT NULL DEFAULT '',
+                    round_num INTEGER NOT NULL DEFAULT 1,
+                    revision_count INTEGER NOT NULL DEFAULT 0,
+                    latest_revision_notes TEXT NOT NULL DEFAULT '',
+                    latest_summary TEXT NOT NULL DEFAULT '',
+                    latest_image_url TEXT NOT NULL DEFAULT '',
+                    latest_artifact_dir TEXT NOT NULL DEFAULT '',
+                    latest_url TEXT NOT NULL DEFAULT '',
+                    last_error TEXT NOT NULL DEFAULT '',
+                    user_notified INTEGER NOT NULL DEFAULT 0,
+                    dispatch_started_at REAL NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO handoff_tasks (
+                    id, actor, kind, title, instructions, source_type,
+                    status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("agy_legacy_1", "aion", "surprise", "旧任务", "旧要求", "private", "done", now, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        mgr = agy_handoff.AgyHandoffManager(db_path=legacy_db, uploads_dir=self.uploads_dir)
+        tasks = mgr.list_tasks()
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0]["id"], "agy_legacy_1")
+        ctx = mgr.recent_context_text(actor="aion")
+        self.assertIn("旧任务", ctx)
+        self.assertEqual(mgr.claim_due_scheduled_tasks(), [])
+
+        with mgr._connect() as check_conn:
+            cols = {row["name"] for row in check_conn.execute("PRAGMA table_info(handoff_tasks)").fetchall()}
+            indexes = {row["name"] for row in check_conn.execute("PRAGMA index_list(handoff_tasks)").fetchall()}
+        for col in (
+            "pending_open_target",
+            "auto_opened",
+            "deliver_at",
+            "delivered_at",
+            "scheduled_message",
+            "scheduled_image_url",
+            "scheduled_attachments_json",
+            "delivery_fallback_reason",
+            "delivery_attempts",
+        ):
+            self.assertIn(col, cols)
+        self.assertIn("idx_handoff_status_deliver", indexes)
 
 
 if __name__ == "__main__":

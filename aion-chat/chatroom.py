@@ -13,7 +13,8 @@ from config import DATA_DIR, DB_PATH, DEFAULT_MODEL, MODELS, _is_test_process, f
 from database import get_db
 from model_json import extract_json_object
 from memory import (
-    get_embedding, cosine_similarity, _pack_embedding, _unpack_embedding, _keyword_match_score,
+    get_embedding, cosine_similarity, batch_cosine_similarities, _recency_bonus, select_diverse_memories,
+    _pack_embedding, _unpack_embedding, _keyword_match_score,
     _memory_time_payload, _format_raw_evidence_block, chat_source_label,
 )
 from ai_providers import (
@@ -637,32 +638,29 @@ async def recall_chatroom_memories(
         )
         rows = await cur.fetchall()
 
+    now_ts = time.time()
+    sims = batch_cosine_similarities(query_emb, [row["embedding"] for row in rows])
     scored = []
-    for row in rows:
+    for row, vec_sim in zip(rows, sims):
         mem = dict(row)
-        mem_emb = _unpack_embedding(mem["embedding"])
-        vec_sim = cosine_similarity(query_emb, mem_emb)
         kw_score = _keyword_match_score(query_keywords or [], mem.get("keywords", "")) if query_keywords else 0
         importance = mem.get("importance", 0.5)
-        final = vec_sim * 0.6 + kw_score * 0.3 + importance * 0.1
+        event_ts = mem.get("source_end_ts") or mem.get("source_start_ts") or mem.get("created_at")
+        final = vec_sim * 0.6 + kw_score * 0.3 + importance * 0.1 + _recency_bonus(event_ts, now_ts)
         mem["score"] = round(final, 4)
         mem["vec_sim"] = round(vec_sim, 4)
         mem["kw_score"] = round(kw_score, 4)
         mem["importance"] = round(float(importance or 0.5), 2)
+        mem["_emb_blob"] = row["embedding"]
         mem.update(_memory_time_payload(mem))
         scored.append(mem)
 
     scored.sort(key=lambda x: x["score"], reverse=True)
-    matched = [m for m in scored if m["score"] >= threshold][:top_k]
-    if min_results > 0 and len(matched) < min_results:
-        seen_ids = {m["id"] for m in matched}
-        for mem in scored:
-            if len(matched) >= min(top_k, min_results):
-                break
-            if mem["id"] in seen_ids:
-                continue
-            matched.append(mem)
-            seen_ids.add(mem["id"])
+    matched = select_diverse_memories(
+        scored, threshold=threshold, top_k=top_k, min_results=min_results, dedup_sim=0.90,
+    )
+    for m in scored:
+        m.pop("_emb_blob", None)
     return matched[:top_k]
 
 
@@ -723,12 +721,10 @@ async def build_surfacing_chatroom_memories(
                     ("connor",),
                 )
                 rows = await cur.fetchall()
+            candidate_rows = [row for row in rows if row["id"] not in surfaced_ids]
+            sims = batch_cosine_similarities(topic_vec, [row["embedding"] for row in candidate_rows])
             scored = []
-            for row in rows:
-                if row["id"] in surfaced_ids:
-                    continue
-                mem_vec = _unpack_embedding(row["embedding"])
-                sim = cosine_similarity(topic_vec, mem_vec)
+            for row, sim in zip(candidate_rows, sims):
                 if sim >= 0.50:
                     scored.append({
                         "id": row["id"],
@@ -738,12 +734,17 @@ async def build_surfacing_chatroom_memories(
                         "source_end_ts": row["source_end_ts"],
                         "evidence_summary": row["evidence_summary"] or "",
                         "sim": sim,
+                        "score": sim,
                         "unresolved": False,
+                        "_emb_blob": row["embedding"],
                     })
             scored.sort(key=lambda x: x["sim"], reverse=True)
-            for item in scored[:3]:
+            picked = select_diverse_memories(scored, threshold=0.50, top_k=3, dedup_sim=0.90)
+            for item in picked:
                 if len(result) >= max_total:
                     break
+                item.pop("_emb_blob", None)
+                item.pop("score", None)
                 item.update(_memory_time_payload(item))
                 result.append(item)
                 surfaced_ids.add(item["id"])
@@ -1158,7 +1159,7 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
                 f"你可以自行决定是否发布一次朋友圈，朋友圈不用每次都发，有想吐槽或者感慨，或者搞笑的事情，或者用朋友圈隔空向对方喊话。\n"
                 f"moment.expect_reply 表示发布朋友圈后是否希望另一个角色主动评论：true=希望对方回复，false=只发布、不触发回复；请根据朋友圈内容和你当下是否想与对方互动自行决定。\n"
                 f"你可以自行决定是否给{user_name}送一份图片小礼物。送礼应是更低概率的特殊事件，只在特殊日子，或聊天中确实有特别温馨、感动、有意义、值得纪念的内容时才送；不要为了完成任务而送礼，也不要用礼物重复日记或朋友圈已经表达的普通感想。\n"
-                f"givegift 为 true 时，gift.image_prompt 填写英文生图提示词，gift.message 填写符合你人设、自然真挚的赠言；为 false 时两项留空。\n\n"
+                f"givegift 为 true 时，gift.image_prompt 填写中文生图提示词，gift.message 填写符合你人设、自然真挚的赠言；为 false 时两项留空。\n\n"
                 f"{await family_image_prompt('connor')}"
                 f"严格只输出 JSON，不要输出 Markdown，不要解释：\n"
                 f"{{\n"
@@ -1166,7 +1167,7 @@ async def digest_chatroom(room_id: str = None, model_key: str = None, allow_ai_w
                 f"  \"post_moment\": false,\n"
                 f"  \"moment\": {{\"content\": \"朋友圈内容，post_moment 为 false 时留空\", \"expect_reply\": false}},\n"
                 f"  \"givegift\": false,\n"
-                f"  \"gift\": {{\"image_prompt\": \"英文生图提示词，givegift 为 false 时留空\", \"message\": \"赠言，givegift 为 false 时留空\"}}\n"
+                f"  \"gift\": {{\"image_prompt\": \"中文生图提示词，givegift 为 false 时留空\", \"message\": \"赠言，givegift 为 false 时留空\"}}\n"
                 f"}}"
             )
             diary_text = await simple_connor_cli_call(
@@ -1638,6 +1639,9 @@ async def build_connor_1v1_context(
 #  Connor 自动总结（30 分钟无新消息自动触发，涵盖私聊+群聊）
 # ══════════════════════════════════════════════════
 
+CONNOR_AUTO_DIGEST_CHECK_INTERVAL_SECONDS = 20 * 60
+CONNOR_AUTO_DIGEST_IDLE_SECONDS = 30 * 60
+
 _connor_last_msg_ts: float = 0.0       # 最后一条 Connor 相关消息的时间
 _connor_digest_armed: bool = False     # 是否有待总结的新消息
 
@@ -1650,17 +1654,17 @@ def connor_1v1_on_message():
 
 
 async def _connor_1v1_auto_digest_loop():
-    """后台循环：每 5 分钟检查一次，若 Connor 相关聊天已 30 分钟无新消息则自动总结"""
+    """后台循环：每 20 分钟检查一次，若 Connor 相关聊天已 30 分钟无新消息则自动总结"""
     global _connor_digest_armed
     while True:
-        await asyncio.sleep(5 * 60)
+        await asyncio.sleep(CONNOR_AUTO_DIGEST_CHECK_INTERVAL_SECONDS)
         try:
             if not _connor_digest_armed:
                 continue
             if _connor_last_msg_ts == 0:
                 continue
             elapsed = time.time() - _connor_last_msg_ts
-            if elapsed < 30 * 60:
+            if elapsed < CONNOR_AUTO_DIGEST_IDLE_SECONDS:
                 continue
             print(f"[chatroom_auto_digest] Connor 相关聊天已 {elapsed/60:.0f} 分钟无新消息，开始自动总结")
             result = await digest_chatroom(allow_ai_wishes=True)

@@ -41,7 +41,7 @@ from rps import process_rps_commands
 from ai_providers import stream_ai, CLI_STATUS_PREFIX
 from memory import recall_memories, format_recalled_memories_for_prompt
 from music import search_songs, get_audio_url
-from routes.music import MUSIC_CMD_PATTERN
+from routes.music import MUSIC_CMD_PATTERN, parse_music_command
 from schedule_history import finish_schedule
 from stream_safety import (
     CHAT_STREAM_POLICY,
@@ -79,8 +79,8 @@ async def extract_background_music(full_text: str) -> tuple[str, list[dict], lis
     music_matches = MUSIC_CMD_PATTERN.findall(full_text or "")
     music_cards: list[dict] = []
     if music_matches:
-        for keyword in music_matches:
-            keyword = keyword.strip()
+        for raw_match in music_matches:
+            keyword, tags = parse_music_command(raw_match)
             if not keyword:
                 continue
             try:
@@ -89,6 +89,8 @@ async def extract_background_music(full_text: str) -> tuple[str, list[dict], lis
                     song = results[0]
                     song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
                     song["candidates"] = results[1:4]
+                    if tags:
+                        song["playlist_tags"] = tags
                     music_cards.append(song)
             except Exception:
                 pass
@@ -986,6 +988,7 @@ class ScheduleManager:
                     ai_msg_id,
                     tts_voice,
                     manager,
+                    event_data={"sender": "connor"},
                     low_latency_first_chunk=use_realtime_wakeup and resolve_model_transport_mode(_connor_model) == "safe_live",
                 )
 
@@ -1012,6 +1015,7 @@ class ScheduleManager:
                     ai_msg_id,
                     tts_voice,
                     manager,
+                    event_data={"sender": "aion"},
                     low_latency_first_chunk=use_realtime_wakeup and resolve_model_transport_mode(model_key) == "safe_live",
                 )
 
@@ -1356,6 +1360,7 @@ class ScheduleManager:
                     ai_msg_id,
                     tts_voice,
                     manager,
+                    event_data={"sender": "connor"},
                     low_latency_first_chunk=use_realtime_wakeup and resolve_model_transport_mode(_connor_model) == "safe_live",
                 )
 
@@ -1381,6 +1386,7 @@ class ScheduleManager:
                     ai_msg_id,
                     tts_voice,
                     manager,
+                    event_data={"sender": "aion"},
                     low_latency_first_chunk=use_realtime_wakeup and resolve_model_transport_mode(model_key) == "safe_live",
                 )
 

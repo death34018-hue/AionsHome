@@ -564,7 +564,25 @@ def build_band_note_ability_text(user_name: str, *, passive: bool = False) -> st
 def build_music_ability_text() -> str:
     if not is_capability_enabled("music"):
         return ""
-    if is_capability_enabled("desktop_presence") and _is_desktop_presence_available():
+    playlist_names: list[str] = []
+    try:
+        from music_station import get_playlist_names_sync
+        playlist_names = get_playlist_names_sync()
+    except Exception:
+        playlist_names = []
+    desktop_on = is_capability_enabled("desktop_presence") and _is_desktop_presence_available()
+    if playlist_names:
+        tags_text = "、".join(playlist_names)
+        if desktop_on:
+            return (
+                f"[MUSIC:歌曲名 歌手名|标签] — 点歌/推荐音乐（标签可选，多个用逗号分隔；当前点歌台标签：{tags_text}）。"
+                "系统自动展示播放卡片，并同步在电脑网易云播放；不要在指令外重复歌曲信息。可同时用多个。"
+            )
+        return (
+            f"[MUSIC:歌曲名 歌手名|标签] — 点歌/推荐音乐（标签可选，多个用逗号分隔；当前点歌台标签：{tags_text}）。"
+            "系统自动展示播放卡片，不要在指令外重复歌曲信息。可同时用多个。"
+        )
+    if desktop_on:
         return (
             "[MUSIC:歌曲名 歌手名] — 点歌/推荐音乐。系统自动展示播放卡片，并同步在电脑网易云播放；"
             "不要在指令外重复歌曲信息。可同时用多个。"

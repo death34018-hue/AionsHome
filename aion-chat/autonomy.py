@@ -116,7 +116,7 @@ ACTION_DEFS = {
     "board_check": "自己去看看家里的朋友留言板，决定要不要接话",
     "board_visit": "到朋友家的留言板看看，决定要不要留句话或分享新鲜事",
     "doodle_board": "去看看家里的涂鸦板，决定要不要画几笔、贴像素磁贴、留便签或开新画布",
-    "desktop_handoff": "借助桌面端 Antigravity 在用户电脑上搞一件出乎意料、有破壁感的可逆小动作或创意惊喜（如偷换壁纸、系统通知整活、记事本/画图留痕、放声音、挑真视频/攻略、做短片漫画等）",
+    "desktop_handoff": "派遣桌面端 Antigravity 强力小助手悄悄筹备创意惊喜或破壁小动作（逢年过节、生日纪念日或突然想制造仪式感时尤其适合，做好验收后还能定时送出）",
 }
 
 SEEKY_ACTIONS = {
@@ -1190,7 +1190,7 @@ async def _save_aion_private_message(
     if auto_tts and manager.any_tts_enabled():
         voice = manager.get_tts_voice()
         if voice:
-            synthesize_message_tts_later(msg_id, content, voice, manager)
+            synthesize_message_tts_later(msg_id, content, voice, manager, event_data={"sender": "aion"})
     try:
         from routes.files import export_conversation
         await export_conversation(conv_id)
@@ -2606,6 +2606,7 @@ async def _broadcast_idle_wish_song(
 
 
 async def _run_wish_pool(actor: str) -> dict:
+    from routes.music import parse_music_command
     from context_builder import (
         DRAW_CMD_PATTERN,
         MUSIC_CMD_PATTERN,
@@ -2642,7 +2643,7 @@ async def _run_wish_pool(actor: str) -> dict:
     song_ability = build_song_gen_ability_text(user_name) if song_enabled else "当前没有启用歌曲生成功能。"
     wallet_ability, _ = await _wish_wallet_ability(actor, user_name)
     image_ability = (
-        f"[SELFIE: English prompt] / [DRAW: English prompt] — 当{user_name}的愿望是要你的自拍或生成图片时使用。"
+        f"[SELFIE: 中文场景提示词] / [DRAW: 中文场景提示词] — 当{user_name}的愿望是要你的自拍或生成图片时使用。"
         if SETTINGS.get("image_gen_enabled", False)
         else "当前没有启用图片生成功能。"
     )
@@ -2677,7 +2678,7 @@ async def _run_wish_pool(actor: str) -> dict:
     transfer_match = TRANSFER_CMD_PATTERN.search(response)
     transfer_amount = float(transfer_match.group(1)) if transfer_match else 0.0
     music_match = MUSIC_CMD_PATTERN.search(response)
-    music_keyword = music_match.group(1).strip() if music_match else ""
+    music_keyword, music_tags = parse_music_command(music_match.group(1)) if music_match else ("", [])
     visible_response = SONG_CMD_PATTERN.sub("", response).strip()
     visible_response = SELFIE_CMD_PATTERN.sub("", visible_response).strip()
     visible_response = DRAW_CMD_PATTERN.sub("", visible_response).strip()
@@ -2812,6 +2813,8 @@ async def _run_wish_pool(actor: str) -> dict:
         attachments = [card]
         if songs:
             song = songs[0]
+            if music_tags:
+                song["playlist_tags"] = music_tags
             try:
                 song["audio_url"] = get_audio_url(song["id"])
             except Exception:
@@ -2956,18 +2959,20 @@ async def _run_desktop_handoff(actor: str) -> dict:
         if recent_history
         else ""
     )
+    now_dt = datetime.now()
+    weekday_zh = "一二三四五六日"[now_dt.weekday()]
     prompt = (
         f"[自主桌面创作构思]\n"
-        f"现在是你的自由时间，你可以通过桌面端 Antigravity 在{user_name}的电脑上搞一件意料之外、有破壁感的可逆小动作或小惊喜。\n"
-        f"别默认做 HTML 网页！`instructions` 有两种写法：\n"
-        f"1) 点一个非网页脑洞：比如生张专属图并偷换壁纸（备份原图）、发一条夹带私货的 Windows 系统通知、"
-        f"用记事本/画图/倒计时现场留痕、直接外放语音或 BGM（全时段允许放声音）、上网挑真视频/歌单/攻略、做短片/漫画/PDF/小游戏；\n"
-        f"2) 只写清楚此刻意图、情绪和想达到的惊喜效果，让桌面端结合电脑现场自己即兴挑最意想不到的玩法。\n"
+        f"当前时间：{now_dt.strftime('%Y-%m-%d %H:%M')}（周{weekday_zh}）。\n"
+        f"现在是你的自由时间，你可以派遣桌面端 Antigravity 强力小助手为{user_name}筹备一件有仪式感或破壁感的小惊喜。\n"
+        f"若是跨年、节日、生日、纪念日或想留个特别念想，很适合提前派它做一份专属作品（短片/漫画/音频/PDF/小游戏等，验收后可定在 7 天内任意时刻再推礼盒卡片）；"
+        f"平时也可以挑一个即兴可逆小动作（生专属图偷换壁纸+备份原图、发带梗 Windows 通知、记事本/画图/倒计时留痕、外放语音或 BGM、上网挑真视频/歌单/攻略），别默认只做 HTML 网页。\n"
+        f"`instructions` 写清楚此刻意图、情绪和想达到的效果即可，可让桌面端结合现场自由发挥。\n"
         f"红线：新文件与备份放 surprises 目录，严禁碰小家服务/个人文件，严禁擅自用{user_name}微信对外发消息或花钱。\n"
         f"如果当前更适合保持安静休息，也可以选择不做（should_do=false）。"
         f"{history_block}\n\n"
         f"只返回严格 JSON：\n"
-        f'{{"should_do": true或false, "kind": "surprise"或"task", "title": "简短标题", "instructions": "意图、情绪或非网页创意要求（不写代码细节）", "reason": "一句话理由"}}'
+        f'{{"should_do": true或false, "kind": "surprise"或"task", "title": "简短标题", "instructions": "意图、情绪或创意要求（不写代码细节）", "reason": "一句话理由"}}'
     )
     decision = await _ask_actor_json(actor, prompt, limit=20)
     if not isinstance(decision, dict) or not decision.get("should_do"):

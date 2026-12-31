@@ -14,6 +14,31 @@ from music import search_songs, get_song_detail, get_audio_url
 router = APIRouter()
 
 MUSIC_CMD_PATTERN = re.compile(r"\[MUSIC:(.+?)\]")
+_MUSIC_TAG_SPLIT_RE = re.compile(r"[,，、/|+]+")
+
+
+def parse_music_command(raw: str) -> tuple[str, list[str]]:
+    """Split '[MUSIC:keyword|tag1,tag2]' into (keyword, deduplicated tags)."""
+    text = str(raw or "").strip()
+    if not text:
+        return "", []
+    sep = "|" if "|" in text else ("｜" if "｜" in text else "")
+    if not sep:
+        return text, []
+    keyword_part, tag_part = text.split(sep, 1)
+    keyword = keyword_part.strip()
+    tags: list[str] = []
+    seen: set[str] = set()
+    for item in _MUSIC_TAG_SPLIT_RE.split(tag_part):
+        tag = item.strip()
+        if not tag:
+            continue
+        key = tag.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        tags.append(tag)
+    return keyword, tags
 
 
 @router.get("/api/music/search")

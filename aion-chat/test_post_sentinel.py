@@ -701,6 +701,115 @@ class PostSentinelTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(doc['_analysis_errors'])
                 self.assertEqual(doc['entries'], {})
 
+    async def _insert_room_message(self, msg_id, room, text, ts, scope='private'):
+        private = scope == 'private'
+        async with self.connect() as db:
+            await db.execute(
+                f'INSERT INTO {"messages" if private else "chatroom_messages"} VALUES (?,?,?,?,?)',
+                (msg_id, room, 'user', text, ts),
+            )
+            await db.commit()
+        return {'type': 'msg_created' if private else 'chatroom_msg_created', 'data': {
+            'id': msg_id, 'conv_id' if private else 'room_id': room,
+            'role' if private else 'sender': 'user', 'content': text, 'created_at': ts,
+        }}
+
+    async def test_batch_window_waits_for_ten_messages_then_processes_in_single_call(self):
+        base = time.time() - 60
+        # Add one older pre-batch message that must remain context-only.
+        await self._insert_room_message('pre', 'room', '以前喜欢安静', base - 100)
+        for i in range(9):
+            event = await self._insert_room_message(f'm{i}', 'room', f'第{i}句', base + i)
+            await self.service.enqueue_event(event)
+        with patch.object(self.service, '_call_model', AsyncMock()) as model:
+            self.assertFalse(await self.service.run_pending_once(respect_batch_window=True, now=base + 30))
+            model.assert_not_awaited()
+        tenth = await self._insert_room_message('m9', 'room', '明天十点去体检', base + 9)
+        await self.service.enqueue_event(tenth)
+        # U1 is 'pre', U2..U11 are m0..m9. Reject pre-only update, accept m1 & m9 updates.
+        response = {
+            'updates': [
+                {'category': 'recent', 'topic': '旧喜好', 'kind': 'task',
+                 'content': '以前喜欢安静', 'reason': '误用旧上下文', 'sources': ['U1']},
+                {'category': 'recent', 'topic': '体检', 'kind': 'task',
+                 'content': '明天十点去体检', 'reason': '明确安排', 'sources': ['U11']},
+                {'category': 'recent', 'topic': '早期事项', 'kind': 'task',
+                 'content': '批内早先消息确认的安排', 'reason': '批内有效依据', 'sources': ['U3']},
+            ],
+            'state': {'text': '准备睡觉', 'phase': 'planned', 'ttl_minutes': 30, 'sources': ['U11']},
+        }
+        with patch.object(self.service, '_call_model', AsyncMock(return_value=response)) as model:
+            self.assertTrue(await self.service.run_pending_once(respect_batch_window=True, now=base + 30))
+            model.assert_awaited_once()
+            prompt = model.await_args.args[0]
+            self.assertIn('本次触发：U2、U3', prompt)
+            self.assertIn('U11', prompt)
+        data = await self.service.snapshot()
+        # Rejecting the invalid U1-only update records an error and keeps the batch pending for retry.
+        self.assertEqual(data['pending'], 10)
+        self.assertEqual(sorted(e['topic'] for e in data['entries']), ['体检', '早期事项'])
+        self.assertEqual(data['current_state']['text'], '准备睡觉')
+        self.assertIn('当前用户消息', data['last_error'])
+        # A clean retry completes the batch immediately without waiting for the batch window.
+        async with self.connect() as db:
+            await db.execute('UPDATE post_sentinel_jobs SET next_attempt_at=0')
+            await db.commit()
+        with patch.object(self.service, '_call_model', AsyncMock(return_value={'updates': [], 'state': None})) as retry:
+            self.assertTrue(await self.service.run_pending_once(respect_batch_window=True, now=base + 30))
+            retry.assert_awaited_once()
+        data = await self.service.snapshot()
+        self.assertEqual(data['pending'], 0)
+        self.assertEqual(data['last_error'], '')
+
+    async def test_batch_window_flushes_after_fifteen_minutes_idle_and_resets_on_new_message(self):
+        base = time.time() - 2000
+        await self.service.enqueue_event(await self._insert_room_message('a1', 'room', '我去洗澡了', base))
+        with patch.object(self.service, '_call_model', AsyncMock()) as model:
+            self.assertFalse(await self.service.run_pending_once(respect_batch_window=True, now=base + 899))
+            model.assert_not_awaited()
+        # A fresh message resets the 15-minute idle timer.
+        await self.service.enqueue_event(await self._insert_room_message('a2', 'room', '洗完再聊', base + 600))
+        with patch.object(self.service, '_call_model', AsyncMock()) as model:
+            self.assertFalse(await self.service.run_pending_once(respect_batch_window=True, now=base + 900))
+            model.assert_not_awaited()
+        response = {'updates': [], 'state': {'text': '正在洗澡', 'phase': 'ongoing', 'ttl_minutes': 30, 'sources': ['U2']}}
+        with patch.object(self.service, '_call_model', AsyncMock(return_value=response)) as model:
+            self.assertTrue(await self.service.run_pending_once(respect_batch_window=True, now=base + 1500))
+            model.assert_awaited_once()
+        self.assertEqual((await self.service.snapshot())['pending'], 0)
+        self.assertEqual((await self.service.snapshot())['current_state']['text'], '正在洗澡')
+
+    async def test_batch_retry_runs_without_waiting_for_batch_window(self):
+        base = time.time() - 60
+        await self.service.enqueue_event(await self._insert_room_message('r1', 'room', '明天取药', base))
+        with patch.object(self.service, '_call_model', AsyncMock(side_effect=RuntimeError('transient'))):
+            await self.service.run_pending_once()
+        async with self.connect() as db:
+            await db.execute('UPDATE post_sentinel_jobs SET next_attempt_at=0')
+            await db.commit()
+        with patch.object(self.service, '_call_model', AsyncMock(return_value=self.analysis())) as model:
+            self.assertTrue(await self.service.run_pending_once(respect_batch_window=True, now=base + 10))
+            model.assert_awaited_once()
+        self.assertEqual((await self.service.snapshot())['pending'], 0)
+
+    async def test_batch_caps_at_max_messages_and_isolates_conversations(self):
+        base = time.time() - 60
+        for i in range(14):
+            await self.service.enqueue_event(await self._insert_room_message(f'ca{i}', 'conv_a', f'A{i}', base + i))
+        await self.service.enqueue_event(await self._insert_room_message('cb0', 'conv_b', 'B0', base + 1))
+        with patch.object(self.service, '_call_model', AsyncMock(return_value={'updates': [], 'state': None})) as model:
+            self.assertTrue(await self.service.run_pending_once(respect_batch_window=True, now=base + 30))
+            model.assert_awaited_once()
+            # 14 in conv_a capped at 12 -> 2 left in conv_a + 1 in conv_b = 3 pending.
+            self.assertEqual((await self.service.snapshot())['pending'], 3)
+            # Neither remaining group has reached 10 messages or 15 min idle.
+            self.assertFalse(await self.service.run_pending_once(respect_batch_window=True, now=base + 30))
+            # After 15 minutes idle, remaining messages in conv_a and conv_b flush separately.
+            self.assertTrue(await self.service.run_pending_once(respect_batch_window=True, now=base + 1000))
+            self.assertTrue(await self.service.run_pending_once(respect_batch_window=True, now=base + 1000))
+            self.assertEqual(model.await_count, 3)
+            self.assertEqual((await self.service.snapshot())['pending'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()

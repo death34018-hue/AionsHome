@@ -138,7 +138,7 @@ codex_usage_monitor = UsageMonitor(query_codex_quota, "Codex")
 
 
 # ── 自动记忆总结定时任务 ──────────────────────────
-AUTO_DIGEST_CHECK_INTERVAL_SECONDS = 5 * 60
+AUTO_DIGEST_CHECK_INTERVAL_SECONDS = 20 * 60
 AUTO_DIGEST_IDLE_SECONDS = 30 * 60
 AUTO_DIGEST_FAILURE_COOLDOWN_SECONDS = 30 * 60
 
@@ -201,7 +201,7 @@ async def _run_auto_digest_check(
 
 
 async def _auto_digest_loop():
-    """每 5 分钟检查一次，若用户已 30 分钟未发消息（Aion 私聊+群聊）则自动总结"""
+    """每 20 分钟检查一次，若用户已 30 分钟未发消息（Aion 私聊+群聊）则自动总结"""
     import time as _time
 
     state = {"settled_ts": 0.0, "retry_after": 0.0}
@@ -289,6 +289,8 @@ async def lifespan(app: FastAPI):
     openclaw_weixin_runtime.start()
     qq_social_task = asyncio.create_task(supervise_qq_social())
     agy_update_task = asyncio.create_task(agy_update_loop())
+    from agy_handoff import agy_handoff_mgr
+    agy_handoff_mgr.start_scheduler()
     security_access_service.start(manager.broadcast)
     try:
         from billiards.service import get_service as billiards_service
@@ -337,6 +339,7 @@ async def lifespan(app: FastAPI):
             voice.stop()
             cam.close_camera()
         finally:
+            await agy_handoff_mgr.stop_scheduler()
             await close_embedding_client()
 
 
@@ -457,6 +460,11 @@ try:
     enable_billiards_assets()
 except Exception as exc:
     print(f"[billiards] module unavailable: {type(exc).__name__}")
+try:
+    from hologram_avatar_bridge import router as hologram_avatar_router
+    app.include_router(hologram_avatar_router)
+except Exception as exc:
+    print(f"[hologram_avatar] module unavailable: {type(exc).__name__}")
 app.include_router(seeky_routes.router)
 app.include_router(wallet_routes.router)
 app.include_router(connor_wallet_routes.router)

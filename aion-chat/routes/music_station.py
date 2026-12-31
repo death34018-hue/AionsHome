@@ -24,6 +24,11 @@ router = APIRouter(prefix="/api/music-station", tags=["music-station"])
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
 
+_OPEN_RANGE_CHUNK_BYTES = 1024 * 1024
+_BUFFERED_RANGE_LIMIT_BYTES = 2 * 1024 * 1024
+_STREAM_CHUNK_BYTES = 64 * 1024
+
+
 def local_audio_response(path: Path, mime_type: str, range_header: str | None):
     size = path.stat().st_size
     headers = {"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600"}
@@ -41,17 +46,35 @@ def local_audio_response(path: Path, mime_type: str, range_header: str | None):
         end = size - 1
     else:
         start = int(start_text)
-        end = min(size - 1, int(end_text)) if end_text else size - 1
+        if end_text:
+            end = min(size - 1, int(end_text))
+        else:
+            end = min(size - 1, start + _OPEN_RANGE_CHUNK_BYTES - 1)
     if start >= size or start > end:
         return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
-    with path.open("rb") as handle:
-        handle.seek(start)
-        body = handle.read(end - start + 1)
+    content_length = end - start + 1
     headers.update({
         "Content-Range": f"bytes {start}-{end}/{size}",
-        "Content-Length": str(len(body)),
+        "Content-Length": str(content_length),
     })
-    return Response(body, status_code=206, media_type=mime_type, headers=headers)
+    if content_length <= _BUFFERED_RANGE_LIMIT_BYTES:
+        with path.open("rb") as handle:
+            handle.seek(start)
+            body = handle.read(content_length)
+        return Response(body, status_code=206, media_type=mime_type, headers=headers)
+
+    def iter_range():
+        remaining = content_length
+        with path.open("rb") as handle:
+            handle.seek(start)
+            while remaining > 0:
+                chunk = handle.read(min(_STREAM_CHUNK_BYTES, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(iter_range(), status_code=206, media_type=mime_type, headers=headers)
 
 
 class TrimBody(BaseModel):
@@ -74,12 +97,39 @@ class TrackIdsBody(BaseModel):
     track_ids: list[str]
 
 
+class PlaylistIdsBody(BaseModel):
+    playlist_ids: list[str]
+
+
 @router.get("/tracks")
-async def list_tracks(playlist_id: str | None = None):
+async def list_tracks(playlist_id: str | None = None, include_lyrics: bool = False):
     try:
-        return {"tracks": await get_music_station_store().list_tracks(playlist_id)}
+        return {
+            "tracks": await get_music_station_store().list_tracks(
+                playlist_id, include_lyrics=include_lyrics
+            )
+        }
     except KeyError:
         raise HTTPException(404, "歌单不存在")
+
+
+@router.get("/tracks/{track_id}")
+async def get_track_detail(track_id: str):
+    track = await get_music_station_store().get_track_detail(track_id)
+    if not track:
+        raise HTTPException(404, "歌曲不存在")
+    return track
+
+
+@router.put("/tracks/{track_id}/playlists")
+async def set_track_playlists(track_id: str, body: PlaylistIdsBody):
+    try:
+        playlist_ids = await get_music_station_store().set_track_playlists(
+            track_id, body.playlist_ids
+        )
+        return {"track_id": track_id, "playlist_ids": playlist_ids}
+    except KeyError:
+        raise HTTPException(404, "歌单或歌曲不存在")
 
 
 @router.delete("/tracks")

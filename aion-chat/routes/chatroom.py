@@ -8,7 +8,7 @@ from dataclasses import replace
 from functools import wraps
 from typing import Optional, List, Dict
 from pathlib import Path
-from datetime import date
+from datetime import date, datetime
 
 import aiosqlite, httpx
 import chatroom_image_retry as image_retry
@@ -68,6 +68,7 @@ from context_builder import (
     build_ability_block,
     collect_user_reference_images,
 )
+from routes.music import parse_music_command
 from music_station import record_music_request
 from memory import (
     get_embedding, _pack_embedding, memory_kind_for_type, memory_kind_label,
@@ -693,6 +694,7 @@ async def _save_main_memory_from_chatroom(room_id: str, msg_id: str, content: st
     """Save an Aion-authored chatroom MEMORY command into the main Aion memory table."""
     mem_now = time.time()
     mem_id = f"mem_{int(mem_now * 1000)}"
+    date_kw = json.dumps([datetime.fromtimestamp(mem_now).strftime("%Y-%m-%d")], ensure_ascii=False)
     vec = await get_embedding(content)
     async with get_db() as mem_db:
         await mem_db.execute(
@@ -702,8 +704,8 @@ async def _save_main_memory_from_chatroom(room_id: str, msg_id: str, content: st
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 mem_id, content, "重要事件", mem_now, f"chatroom:{room_id}",
-                _pack_embedding(vec) if vec else None, "", 0.5,
-                None, None, 0, msg_id,
+                _pack_embedding(vec) if vec else None, date_kw, 0.80,
+                mem_now, mem_now, 0, msg_id,
             ),
         )
         await mem_db.commit()
@@ -712,10 +714,10 @@ async def _save_main_memory_from_chatroom(room_id: str, msg_id: str, content: st
         "content": content,
         "type": "重要事件",
         "created_at": mem_now,
-        "keywords": "",
-        "importance": 0.5,
-        "source_start_ts": None,
-        "source_end_ts": None,
+        "keywords": date_kw,
+        "importance": 0.80,
+        "source_start_ts": mem_now,
+        "source_end_ts": mem_now,
         "source_msg_id": msg_id,
         "memory_kind": memory_kind_for_type("重要事件"),
         "memory_kind_label": memory_kind_label("重要事件"),
@@ -999,14 +1001,18 @@ async def _process_chatroom_commands(
     music_matches = MUSIC_CMD_PATTERN.findall(full_text)
     music_cards = []
     if music_matches:
-        for keyword in music_matches:
-            keyword = keyword.strip()
+        for raw_match in music_matches:
+            keyword, tags = parse_music_command(raw_match)
+            if not keyword:
+                continue
             try:
                 results = await asyncio.to_thread(search_songs, keyword, limit=5)
                 if results:
                     song = results[0]
                     song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
                     song["candidates"] = results[1:4]
+                    if tags:
+                        song["playlist_tags"] = tags
                     music_cards.append(song)
             except Exception:
                 pass
@@ -1035,6 +1041,7 @@ async def _process_chatroom_commands(
                     source_type="chatroom",
                     source_id=room_id,
                     source_message_id=msg_id,
+                    playlist_names=song.get("playlist_tags"),
                 )
             except Exception as exc:
                 print(f"[music_station] 聊天室点歌记录失败: {exc}")
@@ -1142,9 +1149,13 @@ async def _process_chatroom_commands(
                         target_label = f"{who_label}记忆库"
                     else:
                         # Connor 的显式记忆始终进入聊天室/Connor 记忆库；群聊中也按 Connor 作用域保存。
+                        mem_now = time.time()
+                        date_kw = datetime.fromtimestamp(mem_now).strftime("%Y-%m-%d")
                         mem_id = await save_chatroom_memory(
                             room_id=room_id, scope="connor", content=mem_content,
-                            keywords="", importance=0.5,
+                            keywords=date_kw, importance=0.80,
+                            source_start_ts=mem_now, source_end_ts=mem_now,
+                            created_at=mem_now,
                         )
                         target_label = f"{who_label}记忆库"
                     await _chatroom_sys_msg(room_id, f"💾 {who_label}记住了：{mem_content[:50]}", _q, after_msg_id=msg_id)
@@ -3683,7 +3694,7 @@ async def _save_msg(
     if auto_tts and content.strip():
         voice = _chatroom_auto_tts_voice(sender)
         if voice:
-            synthesize_message_tts_later(msg_id, content, voice, manager)
+            synthesize_message_tts_later(msg_id, content, voice, manager, event_data={"sender": sender})
 
     # Connor 相关消息产生时重置自动总结计时器（私聊和群聊都触发）
     async with get_db() as _db:
@@ -4421,6 +4432,7 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
             tts_connor_voice,
             manager,
             sse_queue=_q,
+            event_data={"sender": "connor"},
             low_latency_first_chunk=True,
         )
 
@@ -4540,6 +4552,7 @@ async def _generate_connor_reply(room_id, room, msgs, _q, context_limit, *, conn
                 tts_connor_voice,
                 manager,
                 sse_queue=_q,
+                event_data={"sender": "connor"},
             )
         if transport_outcome.used_fallback or transport_mode != "safe_live":
             live_tts.feed(clean_text)
@@ -4705,6 +4718,7 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
             tts_voice,
             manager,
             sse_queue=_q,
+            event_data={"sender": "aion"},
             low_latency_first_chunk=True,
         )
 
@@ -4821,7 +4835,7 @@ async def _reply_aion(room_id, msgs, context_limit, query_text, model_key, _q, *
     tts_flush_task = None
     if tts_enabled and tts_voice and tts_text and tts_from_model:
         if live_tts is None:
-            live_tts = TTSStreamer(aion_msg_id, tts_voice, manager, sse_queue=_q)
+            live_tts = TTSStreamer(aion_msg_id, tts_voice, manager, sse_queue=_q, event_data={"sender": "aion"})
         if transport_outcome.used_fallback or transport_mode != "safe_live":
             live_tts.feed(tts_text)
         tts_flush_task = spawn_generation_task(live_tts.flush())
@@ -4911,6 +4925,7 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
             tts_voice,
             manager,
             sse_queue=_q,
+            event_data={"sender": "connor"},
             low_latency_first_chunk=True,
         )
 
@@ -5035,6 +5050,7 @@ async def _reply_connor(room_id, msgs, context_limit, query_text, _q, *, connor_
                 tts_voice,
                 manager,
                 sse_queue=_q,
+                event_data={"sender": "connor"},
             )
         if transport_outcome.used_fallback or transport_mode != "safe_live":
             live_tts.feed(tts_text)

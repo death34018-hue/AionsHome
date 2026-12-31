@@ -170,6 +170,21 @@ public class AionPushService extends Service {
         @Override public void remove(Runnable task) { mainHandler.removeCallbacks(task); }
     }, this::connectWebSocket);
     private volatile boolean cloudflareAuthRequired;
+    private static volatile boolean cloudflareAuthRequiredSnapshot = false;
+    private static volatile boolean cloudflareWsConnectedSnapshot = false;
+
+    static boolean isCloudflareAuthRequired() {
+        return cloudflareAuthRequiredSnapshot;
+    }
+
+    static boolean isCloudflareWsConnected() {
+        return cloudflareWsConnectedSnapshot;
+    }
+
+    private void setCloudflareAuthRequiredState(boolean required) {
+        cloudflareAuthRequired = required;
+        cloudflareAuthRequiredSnapshot = required;
+    }
     private final ScheduledExecutorService pushSyncExecutor = Executors.newSingleThreadScheduledExecutor();
     private volatile ScheduledFuture<?> pushReplayRetry;
     private volatile okhttp3.Call pushReplayCall;
@@ -479,7 +494,7 @@ public class AionPushService extends Service {
                 Log.i(TAG, "Mi Band setting action cold-started service; continuing bootstrap");
             }
             if (ACTION_REFRESH_CLOUDFLARE_AUTH.equals(action)) {
-                cloudflareAuthRequired = false;
+                setCloudflareAuthRequiredState(false);
                 if (PushServiceStartPolicy.canReturnAfterLightweightAction(
                         action, serverUrl, isHeartbeatThreadAlive())) {
                     if (isCloudflareServer() && !wsConnected.get()) {
@@ -599,7 +614,8 @@ public class AionPushService extends Service {
     private synchronized void resetWebSocketForEndpointChange() {
         socketReconnect.cancel();
         cancelMessageReplay();
-        cloudflareAuthRequired = false;
+        setCloudflareAuthRequiredState(false);
+        cloudflareWsConnectedSnapshot = false;
         wsGeneration.incrementAndGet();
         wsConnected.set(false);
         wsConnecting.set(false);
@@ -664,6 +680,8 @@ public class AionPushService extends Service {
         stopPhoneCameraAlert();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
+        cloudflareWsConnectedSnapshot = false;
+        cloudflareAuthRequiredSnapshot = false;
         unregisterNetworkCallback();
         super.onDestroy();
     }
@@ -708,8 +726,9 @@ public class AionPushService extends Service {
                     if (shouldRun) {
                         boolean needsLogin = cloudflareAuthRequired;
                         resetWebSocketForEndpointChange();
-                        cloudflareAuthRequired = needsLogin;
+                        setCloudflareAuthRequiredState(needsLogin);
                         socketReconnect.soon();
+                        WebViewActivity.onNetworkAvailable();
                     }
                 }
             }
@@ -734,7 +753,7 @@ public class AionPushService extends Service {
                     Log.w(TAG, "★ Default network lost");
                     boolean needsLogin = cloudflareAuthRequired;
                     resetWebSocketForEndpointChange();
-                    cloudflareAuthRequired = needsLogin;
+                    setCloudflareAuthRequiredState(needsLogin);
                     updateKeepAlive("网络断开，等待恢复...");
                     if (shouldRun) socketReconnect.failed();
                 }
@@ -2241,9 +2260,12 @@ public class AionPushService extends Service {
         // Access authentication comes from the WebView login. Do not follow an
         // Access redirect as a WebSocket handshake and do not bypass Access.
         if (isCloudflareServer() && getCloudflareCookie() == null) {
+            setCloudflareAuthRequiredState(true);
+            cloudflareWsConnectedSnapshot = false;
             socketReconnect.cancel();
             Log.i(TAG, "Cloudflare Access session not available yet");
             updateKeepAlive("等待 Cloudflare 安全登录…");
+            WebViewActivity.onCloudflareAuthRequired();
             return;
         }
         if (!wsConnecting.compareAndSet(false, true)) return;
@@ -2275,6 +2297,8 @@ public class AionPushService extends Service {
                         Log.i(TAG, ">>> OPEN gen=" + gen);
                         wsConnecting.set(false);
                         wsConnected.set(true);
+                        cloudflareWsConnectedSnapshot = isCloudflareServer();
+                        setCloudflareAuthRequiredState(false);
                         socketReconnect.connected();
                         msgReceived = 0;
                         lastMessageTime = System.currentTimeMillis();
@@ -2330,12 +2354,14 @@ public class AionPushService extends Service {
                         Log.w(TAG, ">>> FAIL gen=" + gen + ": " + err);
                         wsConnecting.set(false);
                         wsConnected.set(false);
+                        cloudflareWsConnectedSnapshot = false;
                         cancelMessageReplay();
                         if (isCloudflareServer() && resp != null
                                 && (resp.code() == 302 || resp.code() == 401 || resp.code() == 403)) {
-                            cloudflareAuthRequired = true;
+                            setCloudflareAuthRequiredState(true);
                             socketReconnect.cancel();
                             updateKeepAlive("Cloudflare 登录已过期，请打开 App 重新登录");
+                            WebViewActivity.onCloudflareAuthRequired();
                         } else {
                             updateKeepAlive("连接失败: " + err);
                             if (shouldRun) socketReconnect.failed();
@@ -2351,6 +2377,7 @@ public class AionPushService extends Service {
                         Log.i(TAG, ">>> CLOSED gen=" + gen + " code=" + code);
                         wsConnecting.set(false);
                         wsConnected.set(false);
+                        cloudflareWsConnectedSnapshot = false;
                         cancelMessageReplay();
                         updateKeepAlive("连接关闭(" + code + ")");
                         if (shouldRun && !cloudflareAuthRequired) socketReconnect.failed();
@@ -4036,7 +4063,7 @@ public class AionPushService extends Service {
             } else if (networkHandoff && shouldRun) {
                 boolean needsLogin = cloudflareAuthRequired;
                 resetWebSocketForEndpointChange();
-                cloudflareAuthRequired = needsLogin;
+                setCloudflareAuthRequiredState(needsLogin);
                 socketReconnect.soon();
             } else if (shouldRun && !wsConnected.get() && !wsConnecting.get()) {
                 socketReconnect.soon();

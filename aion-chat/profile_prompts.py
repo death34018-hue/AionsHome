@@ -40,11 +40,17 @@ def maintenance_rules(user_name, actor_name=''):
 
 
 def sentinel_prompt(document, messages, sources, current_id, user_name, *, now=None):
+    if isinstance(current_id, str):
+        trigger_ids = {current_id} if current_id else set()
+    else:
+        trigger_ids = set(current_id or ())
+    trigger_labels = [label for label, source_id in sources.items() if source_id in trigger_ids]
     return maintenance_rules(user_name) + (
-        '本次只处理当前触发的这一条本人消息明确带来的变化，最多10项。旧上下文用于理解指代，不重复提取旧事实。'
-        'sources引用U标签，每项updates和state必须包含当前触发消息的U标签。'
+        '本次只处理本次触发范围内的本人消息明确带来的变化，最多10项。更早的对话只用于理解指代，不重复提取旧事实。'
+        'sources引用U标签，每项updates和state必须包含至少一条本次触发消息的U标签。'
         'state（此刻活动）与清单严格分工：当天一两小时内的短行动（如出门买菜、洗漱、洗澡、遛狗、吃饭、准备睡觉）只放state，绝不进清单；'
         '结束、买完或回来时立刻输出phase="finished"清空state。'
+        '多条触发消息涉及活动变化时，state只输出截至最后一条触发消息的最新状态（已结束则phase="finished"）。'
         'state格式：{"text":"准备出门买菜","phase":"planned","ttl_minutes":45,"sources":["U1"]}（phase=planned/ongoing/finished/unknown，ttl_minutes一般15到90，睡眠最多600；无变化时state=null）。'
         '只返回JSON：{"updates":['
         '{"ref":"P1","category":"recent","subcategory":"projects","topic":"本次就医","kind":"project",'
@@ -53,21 +59,10 @@ def sentinel_prompt(document, messages, sources, current_id, user_name, *, now=N
         '"content":"换了新枕头开始实测，留意这几天睡得怎么样。","reason":"近几天需持续观察体验","sources":["U1"]}'
         '],"state":null}。'
         '无变化返回{"updates":[],"state":null}。\n'
-        f'本次触发：{next((r for r,s in sources.items() if s == current_id), "")}\n'
+        f'本次触发：{"、".join(trigger_labels)}\n'
         f'现有清单：{json.dumps(profile_material(document, now), ensure_ascii=False)}\n'
         f'此刻活动：{json.dumps(live_current_state(document, now), ensure_ascii=False)}\n'
         f'近期对话：{json.dumps(messages, ensure_ascii=False)}'
-    )
-
-
-def joint_sentinel_prompt(life, kitchen):
-    return (
-        '同时分析同一条本人消息的近期生活变化和厨房库存变化。下面两个模块的规则分别适用于各自结果，'
-        '模块内的输出格式只约束该模块。普通吃喝的活动放life.state，具体食材变化放kitchen.changes。'
-        '最终只返回一个JSON，顶层固定为life和kitchen，两个字段都必须提供。'
-        '无变化时返回{"life":{"updates":[],"state":null},"kitchen":{"changes":[]}}。\n'
-        '<life模块>\n' + life + '\n</life模块>\n'
-        '<kitchen模块>\n' + kitchen + '\n</kitchen模块>'
     )
 
 

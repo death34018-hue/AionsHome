@@ -94,6 +94,20 @@ public class WebViewActivity extends AppCompatActivity
         }
     }
 
+    static void onNetworkAvailable() {
+        WebViewActivity activity = activeInstance.get();
+        if (activity != null) {
+            activity.mainHandler.post(activity::maybeRecoverFromExhaustedErrorPage);
+        }
+    }
+
+    static void onCloudflareAuthRequired() {
+        WebViewActivity activity = activeInstance.get();
+        if (activity != null) {
+            activity.mainHandler.post(activity::handleCloudflareAuthRequiredSignal);
+        }
+    }
+
     static void notifyNativeMessages() {
         WebViewActivity activity = visibleChat.get();
         if (activity != null) activity.mainHandler.post(() -> {
@@ -111,6 +125,8 @@ public class WebViewActivity extends AppCompatActivity
     private boolean pendingClientUpdateReady = false;
     private boolean cloudflareAuthManifestRetried = false;
     private final CloudflareReauthState cloudflareReauthState = new CloudflareReauthState();
+    private final WebViewErrorRecoveryPolicy errorRecoveryPolicy =
+            new WebViewErrorRecoveryPolicy(System::currentTimeMillis);
     private ValueCallback<Uri[]> fileCallback;
     private PermissionRequest pendingPermRequest;
     private static final String CLOUDFLARE_HOST = ConnectionEndpoint.CLOUDFLARE_HOST;
@@ -480,6 +496,7 @@ public class WebViewActivity extends AppCompatActivity
                     if ("retry".equals(host)) {
                         retryCount = 0;
                         pageLoaded = false;
+                        errorRecoveryPolicy.onPageLoaded();
                         if (AutoRouteManager.isAutoRouteEnabled(WebViewActivity.this)) {
                             AutoRouteManager.shared().invalidateWifiCache();
                             AutoRouteManager.shared().resolveAsync(WebViewActivity.this, targetUrl, true,
@@ -488,11 +505,11 @@ public class WebViewActivity extends AppCompatActivity
                                         if (!AutoRoutePolicy.sameOrigin(targetUrl, resolved)) {
                                             applyRouteSwitch(resolved, extractRoutePathFromShellUrl(targetUrl), null);
                                         } else {
-                                            webView.loadUrl(targetUrl);
+                                            reloadTargetUrl();
                                         }
                                     });
                         } else {
-                            webView.loadUrl(targetUrl);
+                            reloadTargetUrl();
                         }
                     } else if ("switch".equals(host)) {
                         SharedPreferences prefs = getSharedPreferences("aion_prefs", MODE_PRIVATE);
@@ -544,6 +561,8 @@ public class WebViewActivity extends AppCompatActivity
                 if (url != null && !url.startsWith("data:")) {
                     pageLoaded = true;
                     retryCount = 0;
+                    errorRecoveryPolicy.onPageLoaded();
+                    boolean isAccessLoginPage = ConnectionEndpoint.isCloudflareAccessUrl(url);
                     // 页面加载成功后，延迟请求权限（串行，不阻塞页面）
                     if (!permissionsRequested) {
                         permissionsRequested = true;
@@ -553,10 +572,12 @@ public class WebViewActivity extends AppCompatActivity
                         CookieManager.getInstance().flush();
                     }
                     notifyCloudflareAuthReady(url);
-                    runForegroundResumeSync();
-                    if (activityResumed) {
-                        view.evaluateJavascript(
-                                "window.onAionAppForegroundChanged?.(true)", null);
+                    if (!isAccessLoginPage) {
+                        runForegroundResumeSync();
+                        if (activityResumed) {
+                            view.evaluateJavascript(
+                                    "window.onAionAppForegroundChanged?.(true)", null);
+                        }
                     }
                     notifyClientUpdateReady();
                     deliverPendingSharedText();
@@ -568,6 +589,9 @@ public class WebViewActivity extends AppCompatActivity
                 // 只处理主页面加载失败（非子资源）
                 if (request.isForMainFrame()) {
                     pageLoaded = false;
+                    if (cloudflareReauthState.fail()) {
+                        errorRecoveryPolicy.markCloudflareReauthPending();
+                    }
                     android.util.Log.e("AionWebView", "页面加载失败: " + error.getDescription());
                     showErrorPage(view, error.getDescription().toString());
                 }
@@ -693,6 +717,12 @@ public class WebViewActivity extends AppCompatActivity
     }
 
     private void scheduleInitialAssetRefresh() {
+        if (ConnectionEndpoint.isCloudflareUrl(targetUrl)
+                && AionPushService.isCloudflareAuthRequired()) {
+            errorRecoveryPolicy.markCloudflareReauthPending();
+            beginCloudflareReauthentication();
+            return;
+        }
         long delayMs = ConnectionEndpoint.isCloudflareUrl(targetUrl) ? 4000L : 0L;
         if (delayMs > 0L) {
             mainHandler.postDelayed(() -> {
@@ -789,10 +819,11 @@ public class WebViewActivity extends AppCompatActivity
             view.loadDataWithBaseURL(null, retryHtml, "text/html", "utf-8", null);
             mainHandler.postDelayed(() -> {
                 if (webView != null && !pageLoaded) {
-                    webView.loadUrl(targetUrl);
+                    reloadTargetUrl();
                 }
             }, delay);
         } else {
+            errorRecoveryPolicy.onRetriesExhausted();
             // 重试耗尽，显示手动操作页面
             String failHtml = "<html><body style='background:#1a1a2e;color:#e0e0e0;font-family:sans-serif;"
                     + "display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;margin:0;'>"
@@ -1112,7 +1143,7 @@ public class WebViewActivity extends AppCompatActivity
             ringBleBridge.resumeHealthPageConnection();
         }
         // 回到前台：重连 WebSocket（如需要），并补拉当前会话，避免 WebView 后台冻结漏消息。
-        if (webView != null && pageLoaded) {
+        if (webView != null && pageLoaded && !isCloudflareLoginPageActive()) {
             webView.evaluateJavascript(ForegroundResumeSyncScript.build(), null);
             webView.evaluateJavascript(
                     "window.onAionAppForegroundChanged?.(true)", null);
@@ -1120,6 +1151,17 @@ public class WebViewActivity extends AppCompatActivity
         if (privateMemoBridge != null) privateMemoBridge.sync();
         WidgetStateSyncClient.sync(this);
         maybeRefreshClientAssets(false);
+        if (ConnectionEndpoint.isCloudflareUrl(targetUrl) && !isCloudflareLoginPageActive()) {
+            if (errorRecoveryPolicy.isCloudflareReauthPending()
+                    || AionPushService.isCloudflareAuthRequired()) {
+                errorRecoveryPolicy.markCloudflareReauthPending();
+                beginCloudflareReauthentication();
+            } else if (errorRecoveryPolicy.shouldProbeCloudflareAuth(
+                    targetUrl, AionPushService.isCloudflareWsConnected(), false)) {
+                maybeRefreshClientAssets(true);
+            }
+        }
+        maybeRecoverFromExhaustedErrorPage();
         if (AutoRouteManager.isAutoRouteEnabled(this)) {
             if (pendingAutoRouteUrl != null && !AutoRoutePolicy.sameOrigin(targetUrl, pendingAutoRouteUrl)) {
                 String queued = pendingAutoRouteUrl;
@@ -1137,6 +1179,10 @@ public class WebViewActivity extends AppCompatActivity
         if (!AutoRouteManager.isAutoRouteEnabled(this)) return;
         if (AutoRoutePolicy.sameOrigin(targetUrl, resolvedPageUrl)) {
             pendingAutoRouteUrl = null;
+            maybeRecoverFromExhaustedErrorPage();
+            return;
+        }
+        if (isCloudflareLoginPageActive() && !AutoRoutePolicy.isHomeLanUrl(resolvedPageUrl)) {
             return;
         }
         if (!activityResumed) {
@@ -1197,8 +1243,29 @@ public class WebViewActivity extends AppCompatActivity
         retryCount = 0;
         pageLoaded = false;
         startPushService(targetUrl);
-        sharedAssetCache.freezeForPageLoad();
-        webView.loadUrl(targetUrl);
+        boolean toCloudflare = ConnectionEndpoint.isCloudflareUrl(targetUrl);
+        errorRecoveryPolicy.onRouteOriginChanged(toCloudflare);
+        if (!toCloudflare) {
+            cloudflareReauthState.cancel();
+            sharedAssetCache.freezeForPageLoad();
+            webView.loadUrl(targetUrl);
+        } else {
+            cloudflareAuthManifestRetried = false;
+            String cfCookie = CookieManager.getInstance()
+                    .getCookie(ConnectionEndpoint.CLOUDFLARE_COOKIE_URL);
+            boolean missingOrExpired = AionPushService.isCloudflareAuthRequired()
+                    || !ConnectionEndpoint.hasCloudflareAccessCookie(cfCookie);
+            if (missingOrExpired) {
+                errorRecoveryPolicy.markCloudflareReauthPending();
+                sharedAssetCache.freezeForPageLoad();
+                beginCloudflareReauthentication();
+            } else {
+                sharedAssetCache.freezeForPageLoad();
+                webView.loadUrl(targetUrl);
+                errorRecoveryPolicy.recordCloudflareProbeAttempt();
+                maybeRefreshClientAssets(true);
+            }
+        }
         if (toastText != null && !toastText.isEmpty()) {
             Toast.makeText(this, toastText, Toast.LENGTH_SHORT).show();
         }
@@ -1323,11 +1390,17 @@ public class WebViewActivity extends AppCompatActivity
             String cookie = CookieManager.getInstance()
                     .getCookie(ConnectionEndpoint.CLOUDFLARE_COOKIE_URL);
             if (!ConnectionEndpoint.hasCloudflareAccessCookie(cookie)) return;
-            cloudflareReauthState.authenticationCompleted();
-            Intent intent = new Intent(this, AionPushService.class);
-            intent.putExtra("action", AionPushService.ACTION_REFRESH_CLOUDFLARE_AUTH);
-            intent.putExtra("url", pageUrl);
-            startService(intent);
+            boolean wasReauthInProgress = cloudflareReauthState.isInProgress();
+            if (wasReauthInProgress) {
+                cloudflareReauthState.authenticationCompleted();
+                errorRecoveryPolicy.clearCloudflareReauthPending();
+            }
+            if (wasReauthInProgress || !AionPushService.isCloudflareAuthRequired()) {
+                Intent intent = new Intent(this, AionPushService.class);
+                intent.putExtra("action", AionPushService.ACTION_REFRESH_CLOUDFLARE_AUTH);
+                intent.putExtra("url", pageUrl);
+                startService(intent);
+            }
             // Retry at most once if the cold-start check raced the Access cookie.
             if (!cloudflareAuthManifestRetried) {
                 cloudflareAuthManifestRetried = true;
@@ -1361,9 +1434,63 @@ public class WebViewActivity extends AppCompatActivity
         }));
     }
 
+    private boolean isCloudflareLoginPageActive() {
+        return cloudflareReauthState.isInProgress()
+                || (webView != null && ConnectionEndpoint.isCloudflareAccessUrl(webView.getUrl()));
+    }
+
+    private void reloadTargetUrl() {
+        if (webView == null || isDestroyed()) return;
+        if (errorRecoveryPolicy.isCloudflareReauthPending()
+                && ConnectionEndpoint.isCloudflareUrl(targetUrl)) {
+            beginCloudflareReauthentication();
+        } else {
+            webView.loadUrl(targetUrl);
+        }
+    }
+
+    private void handleCloudflareAuthRequiredSignal() {
+        if (isDestroyed() || webView == null
+                || !ConnectionEndpoint.isCloudflareUrl(targetUrl)
+                || isCloudflareLoginPageActive()) {
+            return;
+        }
+        errorRecoveryPolicy.markCloudflareReauthPending();
+        if (activityResumed) {
+            beginCloudflareReauthentication();
+        }
+    }
+
+    private void maybeRecoverFromExhaustedErrorPage() {
+        if (isDestroyed() || webView == null) return;
+        if (!errorRecoveryPolicy.shouldRecoverFromErrorPage(
+                pageLoaded, activityResumed, isCloudflareLoginPageActive())) {
+            return;
+        }
+        retryCount = 0;
+        pageLoaded = false;
+        if (AutoRouteManager.isAutoRouteEnabled(this)) {
+            AutoRouteManager.shared().invalidateWifiCache();
+            AutoRouteManager.shared().resolveAsync(this, targetUrl, true, (resolved, urgent) -> {
+                if (isDestroyed() || webView == null) return;
+                if (!AutoRoutePolicy.sameOrigin(targetUrl, resolved)) {
+                    applyRouteSwitch(resolved, extractRoutePathFromShellUrl(targetUrl),
+                            AutoRoutePolicy.isHomeLanUrl(resolved)
+                                    ? "已自动切回家庭 WiFi"
+                                    : "已自动切换至户外线路");
+                } else {
+                    reloadTargetUrl();
+                }
+            });
+        } else {
+            reloadTargetUrl();
+        }
+    }
+
     private void beginCloudflareReauthentication() {
-        if (webView == null || !cloudflareReauthState.begin(targetUrl)) return;
+        if (webView == null || isDestroyed() || !cloudflareReauthState.begin(targetUrl)) return;
         android.util.Log.i("AionWebView", "Opening Cloudflare Access authentication");
+        retryCount = 0;
         pageLoaded = false;
         webView.loadUrl(targetUrl);
     }

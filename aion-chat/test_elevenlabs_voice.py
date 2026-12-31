@@ -57,12 +57,39 @@ class ElevenLabsTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(provider, 'client') as factory, patch.object(provider, 'get_key', return_value='fixture'), patch.dict(provider.SETTINGS, {'elevenlabs_tts_model':'eleven_v4'}):
             factory.return_value.__aenter__.return_value = conn
             self.assertEqual(await tts._request_tts_audio('[softly] 你好。', 'elevenlabs:fixture'), b'mp3')
-            self.assertEqual(conn.post.call_args.kwargs['json'], {'text':'[softly] 你好。', 'model_id':'eleven_v4'})
+            self.assertEqual(
+                conn.post.call_args.kwargs['json'],
+                {'text':'[softly] 你好。', 'model_id':'eleven_v4', 'language_code':'zh', 'voice_settings':{'stability':0.7}},
+            )
             conn.post.reset_mock()
             conn.post.side_effect = httpx.ReadTimeout('fixture')
             with self.assertRaises(RuntimeError):
                 await provider.request_audio('你好', 'fixture')
             self.assertEqual(conn.post.await_count, 1)
+
+    def test_payload_language_and_stability_rules(self):
+        cases = [
+            ('eleven_v4', '[softly] Come here, baby.',
+             {'text': '[softly] Come here, baby.', 'model_id': 'eleven_v4'}),
+            ('eleven_v4', '[Beijing accent, playful] 您吉祥啊媳妇儿！',
+             {'text': '[Beijing accent, playful] 您吉祥啊媳妇儿！', 'model_id': 'eleven_v4',
+              'language_code': 'zh', 'voice_settings': {'stability': 0.7}}),
+            ('eleven_v4', '[Cantonese, warm] 老婆，仲笑？',
+             {'text': '[Cantonese, warm] 老婆，仲笑？', 'model_id': 'eleven_v4',
+              'language_code': 'yue', 'voice_settings': {'stability': 0.7}}),
+            ('eleven_v4', '[softly] 移驾御膳房切苹果去吧，嗯？Satisfied now?',
+             {'text': '[softly] 移驾御膳房切苹果去吧，嗯？Satisfied now?', 'model_id': 'eleven_v4',
+              'voice_settings': {'stability': 0.7}}),
+            ('eleven_v4', '[quietly] ねぇ、可愛い子犬ちゃん',
+             {'text': '[quietly] ねぇ、可愛い子犬ちゃん', 'model_id': 'eleven_v4'}),
+            ('eleven_v3', '[softly] 你好。',
+             {'text': '[softly] 你好。', 'model_id': 'eleven_v3', 'language_code': 'zh'}),
+            ('eleven_v3', '[Cantonese] 老婆，仲笑？',
+             {'text': '[Cantonese] 老婆，仲笑？', 'model_id': 'eleven_v3'}),
+        ]
+        for model, text, expected in cases:
+            with self.subTest(model=model, text=text):
+                self.assertEqual(provider._build_payload(text, model), expected)
 
     async def test_voice_catalog_paginates_and_deduplicates(self):
         conn = AsyncMock()
@@ -246,6 +273,21 @@ class MessageTests(unittest.IsolatedAsyncioTestCase):
             await voice._tasks[event['data']['id']]
         self.assertEqual([c.args[0]['type'] for c in manager.send_tts_event.call_args_list], ['tts_chunk', 'tts_done'])
         self.assertEqual(manager.send_tts_event.call_args_list[0].args[0]['data']['text'], '先歇一会儿。')
+        self.assertEqual(manager.send_tts_event.call_args_list[0].args[0]['data']['sender'], 'aion')
+
+    async def test_chatroom_connor_expressive_autoplay_includes_sender(self):
+        event = {'type': 'chatroom_msg_created', 'data': {'sender': 'connor', 'id': 'cm_connor_1',
+                 'content': '【语音】I am here.【/语音】'}}
+        async with self.connect() as db:
+            await db.execute('CREATE TABLE IF NOT EXISTS chatroom_messages (id TEXT PRIMARY KEY, content TEXT, attachments TEXT)')
+            await db.execute('INSERT INTO chatroom_messages VALUES (?,?,?)', ('cm_connor_1', event['data']['content'], '[]'))
+            await db.commit()
+        manager = AsyncMock()
+        with patch.object(voice, 'enabled', return_value=True), patch.object(voice, 'get_key', return_value='fixture'), patch.object(provider, 'voice_for', return_value='connor-voice'), patch.object(provider, 'request_audio', new_callable=AsyncMock, return_value=b'mp3'):
+            await voice.prepare_message(event)
+            await voice._produce(('chatroom_messages', 'connor'), event['data'], manager, True)
+        self.assertEqual([c.args[0]['type'] for c in manager.send_tts_event.call_args_list], ['tts_chunk', 'tts_done'])
+        self.assertEqual(manager.send_tts_event.call_args_list[0].args[0]['data']['sender'], 'connor')
 
 
     async def test_autoplay_waits_for_ordinary_tts_and_preserves_queue_protocol(self):

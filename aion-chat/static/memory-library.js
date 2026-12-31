@@ -5,10 +5,28 @@
   const params = new URLSearchParams(location.search);
   const names = {main:'主AI', chatroom:'第二AI'};
   const state = {store:params.get('store') === 'chatroom' || params.get('store') === 'second' ? 'chatroom' : 'main',
-    view:params.get('view') === 'unresolved' ? 'unresolved' : 'memories', filter:['friend','unresolved'].includes(params.get('kind')) ? params.get('kind') : 'all', page:1, limit:20, total:0, items:[], selected:null, detail:null,
+    view:['unresolved','archived'].includes(params.get('view')) ? params.get('view') : 'memories', filter:['friend','unresolved'].includes(params.get('kind')) ? params.get('kind') : 'all', page:1, limit:20, total:0, items:[], selected:null, detail:null,
     pane:'source', sources:[], sourcePage:0, sourceTotal:0, sourceExact:true, sourceMore:false};
+  let batchMode = false;
+  const selectedIds = new Set();
   let listRequest = 0, detailRequest = 0, sourceRequest = 0, dialogRequest = 0, searchTimer, dialogBusy = false, refreshPending = false;
   let initialDraft = null;
+  const recentLocalDeletes = new Map();
+  function rememberLocalDelete(store, id) {
+    const now = Date.now();
+    for (const [k, exp] of recentLocalDeletes) { if (exp <= now) recentLocalDeletes.delete(k); }
+    recentLocalDeletes.set(`${store}:${id}`, now + 4000);
+  }
+  function consumeLocalDelete(message) {
+    if (!['memory_deleted', 'memory_collection_changed'].includes(message?.type)) return false;
+    const id = message?.data?.id;
+    if (!id) return false;
+    const key = `${message?.data?.target || state.store}:${id}`;
+    const exp = recentLocalDeletes.get(key);
+    if (!exp) return false;
+    recentLocalDeletes.delete(key);
+    return exp > Date.now();
+  }
   const base = (store = state.store) => `/api/memory-library/${store}`;
   const endpoint = (id, store = state.store) => `${base(store)}/${encodeURIComponent(id)}`;
   const request = (method, url, data, timeoutMs = 45000) => api(method, url, data, {timeoutMs});
@@ -24,9 +42,21 @@
   function renderControls() {
     document.querySelectorAll('[data-store]').forEach(b => b.setAttribute('aria-pressed', b.dataset.store === state.store));
     document.querySelectorAll('[data-view]').forEach(b => b.setAttribute('aria-selected', b.dataset.view === state.view));
-    el('viewHelp').textContent = state.view === 'atoms' ? '活跃与归档原文' : state.view === 'unresolved' || state.filter === 'unresolved' ? '含已归档的未完成记忆' : '当前参与召回';
-    const filters = state.view === 'atoms' ? [['all','全部'],['active','活跃'],['cold','已归档']] : [['all','全部'],['daily','日常'],['long_term','长期重要'],['friend','朋友记忆'],...(state.view === 'memories' ? [['unresolved','当前未完成']] : [])];
+    el('viewHelp').textContent = state.view === 'atoms' ? '活跃与归档原文' : state.view === 'archived' ? '已冷归档，不参与召回，可随时恢复' : state.view === 'unresolved' || state.filter === 'unresolved' ? '含已归档的未完成记忆' : '当前参与召回';
+    const filters = state.view === 'atoms' ? [['all','全部'],['active','活跃'],['cold','已归档']] : state.view === 'archived' ? [['all','全部'],['long_term','长期重要'],['daily','日常'],['friend','朋友记忆']] : [['all','全部'],['daily','日常'],['long_term','长期重要'],['friend','朋友记忆'],...(state.view === 'memories' ? [['unresolved','当前未完成']] : [])];
     el('chips').innerHTML = filters.map(([id,label]) => `<button class="chip" data-filter="${id}" aria-pressed="${state.filter === id}">${label}</button>`).join('');
+    el('batchToggle').setAttribute('aria-pressed', String(batchMode));
+    renderBatchBar();
+  }
+  function renderBatchBar() {
+    const bar = el('batchBar');
+    if (!batchMode) { bar.hidden = true; bar.innerHTML = ''; return; }
+    bar.hidden = false;
+    const count = selectedIds.size;
+    const actions = state.view === 'archived'
+      ? `<button type="button" data-batch-action="restore" ${count ? '' : 'disabled'}>恢复</button>`
+      : `<button type="button" data-batch-action="archive" ${count ? '' : 'disabled'}>冷归档</button><button type="button" data-batch-action="downgrade_daily" ${count ? '' : 'disabled'}>降为日常</button>`;
+    bar.innerHTML = `<span class="batch-count">已选 ${count} 条</span><button type="button" data-batch-action="select-page">全选本页</button>${actions}<button type="button" class="danger" data-batch-action="delete" ${count ? '' : 'disabled'}>删除</button><button type="button" data-batch-action="cancel">取消</button>`;
   }
   function renderList() {
     el('count').textContent = `${state.total} 条`;
@@ -36,9 +66,11 @@
     el('pageLabel').textContent = `/ ${pages} 页`;
     el('prev').disabled = state.page <= 1;
     el('next').disabled = state.page >= pages;
-    el('list').innerHTML = state.items.length ? state.items.map(m => `<article class="entry ${m.id === state.selected ? 'selected' : ''}" data-id="${esc(m.id)}">
-      <button class="entry-open"><div class="entry-head"><time>${esc(day(m.source_start_ts || m.created_at).replaceAll('-','.'))}</time><span class="pill ${m.memory_kind === 'daily' ? 'green' : ''}">${kindLabel(m)}</span><span class="end">${m.unresolved ? '未完成 · ' : ''}${state.view === 'atoms' ? (m.archive_state === 'cold' ? '<span class="pill gray">已归档</span>' : '<i class="dot"></i>活跃') : periodLabel(m)}</span></div><p class="bodytext">${esc(m.content)}</p></button>
+    el('list').innerHTML = state.items.length ? state.items.map(m => `<article class="entry ${m.id === state.selected ? 'selected' : ''} ${batchMode ? 'batch-mode' : ''}" data-id="${esc(m.id)}">
+      ${batchMode ? `<input type="checkbox" class="batch-check" data-batch-id="${esc(m.id)}" aria-label="选择记忆" ${selectedIds.has(m.id) ? 'checked' : ''}>` : ''}
+      <button class="entry-open"><div class="entry-head"><time>${esc(day(m.source_start_ts || m.created_at).replaceAll('-','.'))}</time><span class="pill ${m.memory_kind === 'daily' ? 'green' : ''}">${kindLabel(m)}</span><span class="end">${m.unresolved ? '未完成 · ' : ''}${state.view === 'atoms' || state.view === 'archived' ? (m.archive_state === 'cold' ? '<span class="pill gray">已归档</span>' : '<i class="dot"></i>活跃') : periodLabel(m)}</span></div><p class="bodytext">${esc(m.content)}</p></button>
       <div class="entry-foot"><span class="entry-keywords" title="${esc(keywords(m.keywords))}">${esc(keywords(m.keywords) || '无关键词')}</span><div class="entry-actions"><button data-action="source">原文</button><button data-action="edit">编辑</button><button class="danger" data-action="delete">删除</button></div></div></article>`).join('') : '<div class="empty">没有找到匹配的记忆<br><small>试试其他关键词，或新增一条记忆</small></div>';
+    renderBatchBar();
   }
   function refreshBlocked() {
     return el('dialog').open || (state.detailReading && el('detail').classList.contains('open')) || state.page > 1 || el('list').scrollTop > 20;
@@ -155,6 +187,7 @@
   function renderDetail() {
     const {item:m, related, originals} = state.detail;
     el('detailBody').innerHTML = `<div class="eyebrow">${esc(names[state.store])} · ${m.is_atom ? '原子记忆' : periodLabel(m)}</div><p class="detail-text">${esc(m.content)}</p>
+      ${m.archive_state === 'cold' ? `<button class="secondary restore-btn" type="button" data-restore="${esc(m.id)}">恢复为活跃记忆</button>` : ''}
       <div class="kv"><div><label>发生时间</label>${esc(m.memory_time_label || stamp(m.source_start_ts || m.created_at))}</div><div><label>状态</label>${m.archive_state === 'cold' ? '已归档 · 保留来源' : '活跃 · 参与召回'}</div><div><label>分类</label>${kindLabel(m)}${m.unresolved ? ' · 当前未完成' : ''}</div><div><label>关键词</label>${esc(keywords(m.keywords) || '无')}</div></div>
       <div class="detail-tabs"><button data-pane="source" class="${state.pane === 'source' ? 'active' : ''}">聊天原文</button><button data-pane="related" class="${state.pane === 'related' ? 'active' : ''}">关联记忆${related.length + originals.length ? ` · ${related.length + originals.length}` : ''}</button></div><div id="detailPane"></div>`;
     if (state.pane === 'related') {
@@ -269,14 +302,16 @@
     const store = state.store;
     const ticket = modal('删除这条记忆？', '<p class="note">正在检查关联…</p>');
     try {
-      const {item,related} = await request('GET', endpoint(id,store));
+      const {item,related} = await request('GET', `${endpoint(id,store)}?include_originals=0`);
       if (!el('dialog').open || ticket !== dialogRequest) return;
       modal('删除这条记忆？', `<p class="detail-text">${esc(item.content)}</p><p class="note">删除后无法恢复，聊天原文会保留。</p>${related.length ? `<p class="dialog-error">${related.length} 条关联记忆将失去这条来源；它们的正文不会自动修改。</p>${relationNote(related)}` : ''}`, '<button class="secondary" id="cancelDelete">取消</button><button class="primary" id="confirmDelete">确认删除</button>');
       el('cancelDelete').onclick = dismissDialog;
       el('confirmDelete').onclick = () => submitDialog(el('confirmDelete'), async () => {
         await request('DELETE', `${endpoint(id,store)}?confirm_related=${related.length > 0}`);
+        rememberLocalDelete(store, id);
+        if (store === state.store) refreshPending = false;
         el('dialog').close(); notify('记忆已删除，聊天原文已保留');
-        if (store === state.store) { closeDetail(); await loadList({keepPosition:true}); }
+        if (store === state.store) { closeDetail(); loadList({keepPosition:true}); }
       });
     } catch (e) { if (el('dialog').open && ticket === dialogRequest) el('dialogError').textContent = e.message; }
   }
@@ -288,7 +323,7 @@
   function openTools() {
     const store = state.store;
     modal('记忆库工具', `<p class="note">当前：${esc(names[store])} 的记忆库</p>` +
-      [['compression','整理记忆','查看压缩任务与历史'],['digest','总结新消息','使用当前记忆库的独立锚点'],['anchor','总结锚点','查看与调整总结起点'],['rebuild','重建向量索引','更换向量模型后使用']].map(([id,title,description]) => `<button class="tool-row" data-tool="${id}"><div>${title}<small>${description}</small></div><span>›</span></button>`).join(''));
+      [['compression','整理记忆','日/周/月压缩与长期记忆整理'],['digest','总结新消息','使用当前记忆库的独立锚点'],['anchor','总结锚点','查看与调整总结起点'],['rebuild','重建向量索引','更换向量模型后使用']].map(([id,title,description]) => `<button class="tool-row" data-tool="${id}"><div>${title}<small>${description}</small></div><span>›</span></button>`).join(''));
     el('dialogBody').querySelectorAll('[data-tool]').forEach(button => button.onclick = async () => {
       const tool = button.dataset.tool;
       if (tool === 'compression') { navigate(`/memory-compression?target=${store}&return=${encodeURIComponent('/memory?' + new URLSearchParams({store,return:params.get('return') || '/'}))}`); return; }
@@ -336,16 +371,79 @@
   el('prev').onclick = () => { state.page--; loadList(); };
   el('next').onclick = () => { state.page++; loadList(); };
   el('pageJump').onsubmit = e => { e.preventDefault(); if (!el('jump').disabled) jumpToPage(); };
+  el('batchToggle').onclick = () => {
+    batchMode = !batchMode;
+    selectedIds.clear();
+    renderControls();
+    renderList();
+  };
+  el('batchBar').onclick = async e => {
+    const btn = e.target.closest('[data-batch-action]');
+    if (!btn) return;
+    const action = btn.dataset.batchAction;
+    if (action === 'cancel') { batchMode = false; selectedIds.clear(); renderControls(); renderList(); return; }
+    if (action === 'select-page') {
+      const allSelected = state.items.length > 0 && state.items.every(m => selectedIds.has(m.id));
+      state.items.forEach(m => { if (allSelected) selectedIds.delete(m.id); else selectedIds.add(m.id); });
+      renderList();
+      return;
+    }
+    const ids = [...selectedIds];
+    if (!ids.length) return;
+    const labels = {archive:'冷归档', restore:'恢复为活跃', downgrade_daily:'降级为日常', delete:'永久删除'};
+    if (action === 'delete' && !confirm(`确定永久删除已选的 ${ids.length} 条记忆吗？聊天原文会保留。`)) return;
+    if (action !== 'delete' && !confirm(`确定对已选的 ${ids.length} 条记忆执行「${labels[action]}」吗？`)) return;
+    btn.disabled = true;
+    try {
+      const res = await request('POST', `${base()}/batch`, {ids, action, confirm_related: true});
+      batchMode = false; selectedIds.clear();
+      notify(`已${labels[action]} ${res.affected || 0} 条记忆`);
+      renderControls();
+      closeDetail();
+      loadList({keepPosition:true});
+    } catch (err) {
+      notify(err.message || '批量操作失败');
+      btn.disabled = false;
+    }
+  };
   el('list').onclick = e => {
     if (e.target.closest('[data-retry]')) { loadList(); return; }
+    const check = e.target.closest('.batch-check');
+    if (check) {
+      if (check.checked) selectedIds.add(check.dataset.batchId);
+      else selectedIds.delete(check.dataset.batchId);
+      renderBatchBar();
+      return;
+    }
     const row = e.target.closest('[data-id]'); if (!row) return;
+    if (batchMode) {
+      const id = row.dataset.id;
+      if (selectedIds.has(id)) selectedIds.delete(id); else selectedIds.add(id);
+      renderList();
+      return;
+    }
     const action = e.target.closest('[data-action]')?.dataset.action;
     if (action === 'edit') editRecord(row.dataset.id);
     else if (action === 'delete') deleteRecord(row.dataset.id);
     else openDetail(row.dataset.id);
   };
-  el('detailBody').onclick = e => {
+  el('detailBody').onclick = async e => {
     state.detailReading = true;
+    const restoreBtn = e.target.closest('[data-restore]');
+    if (restoreBtn) {
+      const id = restoreBtn.dataset.restore;
+      restoreBtn.disabled = true;
+      try {
+        const res = await request('POST', `${endpoint(id)}/restore`);
+        notify(res.embedding_ready === false ? '记忆已恢复；向量暂未生成，可稍后重建索引' : '记忆已恢复为活跃');
+        closeDetail();
+        loadList({keepPosition:true});
+      } catch (err) {
+        notify(err.message || '恢复失败');
+        restoreBtn.disabled = false;
+      }
+      return;
+    }
     const related = e.target.closest('[data-related]');
     if (related) { openDetail(related.dataset.related); return; }
     if (e.target.closest('[data-source-retry]')) { loadSources(); return; }
@@ -393,6 +491,7 @@
   };
   el('status').onclick = e => { if (e.target.id === 'refreshLibrary') { status(''); loadList({keepPosition:true}); } };
   connectRetainedPageWS(message => {
+    if (consumeLocalDelete(message)) return;
     if (['memory_added','memory_updated','memory_deleted','memory_collection_changed','sync_reset_required'].includes(message.type)) onRefresh();
   }, {reconcile:onRefresh});
   [window, window.visualViewport].filter(Boolean).forEach(target => {

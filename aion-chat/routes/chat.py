@@ -38,6 +38,30 @@ from chatroom import pick_random_model_from_pool
 from system_logs import emit_chat_debug
 
 
+async def _save_live_main_memory(conv_id: str, mem_content: str) -> tuple[str, dict]:
+    """Save an explicit [MEMORY] command with date metadata (no auto-LLM dedup)."""
+    mem_now = time.time()
+    mem_id = f"mem_{int(mem_now * 1000)}"
+    date_kw = json.dumps([datetime.fromtimestamp(mem_now).strftime("%Y-%m-%d")], ensure_ascii=False)
+    vec = await get_embedding(mem_content)
+    async with get_db() as mem_db:
+        await mem_db.execute(
+            "INSERT INTO memories (id, content, type, created_at, source_conv, embedding, keywords, importance, source_start_ts, source_end_ts, unresolved) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                mem_id, mem_content, "重要事件", mem_now, conv_id,
+                _pack_embedding(vec) if vec else None, date_kw, 0.80, mem_now, mem_now, 0,
+            ),
+        )
+        await mem_db.commit()
+    mem_data = {
+        "id": mem_id, "content": mem_content, "type": "重要事件",
+        "created_at": mem_now, "keywords": date_kw, "importance": 0.80,
+        "source_start_ts": mem_now, "source_end_ts": mem_now,
+    }
+    return mem_id, mem_data
+
+
 def _resolve_private_chat_model(fixed_model: str | None, *, allow_random: bool = True) -> tuple[str, bool]:
     resolved_fixed = resolve_model_key(fixed_model)
     if allow_random:
@@ -72,7 +96,7 @@ from activity import get_activity_summary_for_prompt, get_user_dynamics_for_prom
 from message_dedup import build_message_dedupe_key, reserve_message_ingress
 from routes.files import export_conversation
 from book import ReadingContextRef, load_reading_selection_context
-from routes.music import MUSIC_CMD_PATTERN
+from routes.music import MUSIC_CMD_PATTERN, parse_music_command
 from music_station import record_music_request
 from song_gen import SONG_CMD_PATTERN, clean_song_visible_reply
 from stream_reply import resolve_stream_failure
@@ -977,6 +1001,7 @@ async def _music_sys_msg(conv_id: str, music_cards: list):
                 source_type="private",
                 source_id=conv_id,
                 source_message_id=msg_id,
+                playlist_names=song.get("playlist_tags"),
             )
         except Exception as exc:
             print(f"[music_station] 私聊点歌记录失败: {exc}")
@@ -1800,14 +1825,18 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
             music_matches = MUSIC_CMD_PATTERN.findall(full_text)
             music_cards = []
             if music_matches:
-                for keyword in music_matches:
-                    keyword = keyword.strip()
+                for raw_match in music_matches:
+                    keyword, tags = parse_music_command(raw_match)
+                    if not keyword:
+                        continue
                     try:
                         results = await asyncio.to_thread(search_songs, keyword, limit=5)
                         if results:
                             song = results[0]
                             song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
                             song["candidates"] = results[1:4]
+                            if tags:
+                                song["playlist_tags"] = tags
                             music_cards.append(song)
                     except Exception:
                         pass
@@ -1971,20 +2000,7 @@ async def edit_resend_message(msg_id: str, body: MsgEditResend):
                 for mem_content in memory_matches:
                     mem_content = mem_content.strip()
                     if mem_content:
-                        mem_now = time.time()
-                        mem_id = f"mem_{int(mem_now*1000)}"
-                        vec = await get_embedding(mem_content)
-                        async with get_db() as mem_db:
-                            await mem_db.execute(
-                                "INSERT INTO memories (id, content, type, created_at, source_conv, embedding, keywords, importance, source_start_ts, source_end_ts, unresolved) "
-                                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                                (mem_id, mem_content, "重要事件", mem_now, conv_id,
-                                 _pack_embedding(vec) if vec else None, '', 0.5, None, None, 0)
-                            )
-                            await mem_db.commit()
-                        mem_data = {"id": mem_id, "content": mem_content, "type": "重要事件",
-                                    "created_at": mem_now, "keywords": "", "importance": 0.5,
-                                    "source_start_ts": None, "source_end_ts": None}
+                        mem_id, mem_data = await _save_live_main_memory(conv_id, mem_content)
                         await manager.broadcast({"type": "memory_added", "data": mem_data})
                         mr_data = {'type': 'memory_record', 'msg_id': ai_msg_id, 'content': mem_content, 'mem_id': mem_id}
                         await _q.put(mr_data)
@@ -2587,14 +2603,18 @@ async def send_message(conv_id: str, body: MsgCreate):
             music_matches = MUSIC_CMD_PATTERN.findall(full_text)
             music_cards = []
             if music_matches:
-                for keyword in music_matches:
-                    keyword = keyword.strip()
+                for raw_match in music_matches:
+                    keyword, tags = parse_music_command(raw_match)
+                    if not keyword:
+                        continue
                     try:
                         results = await asyncio.to_thread(search_songs, keyword, limit=5)
                         if results:
                             song = results[0]
                             song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
                             song["candidates"] = results[1:4]
+                            if tags:
+                                song["playlist_tags"] = tags
                             music_cards.append(song)
                     except Exception:
                         pass
@@ -2767,20 +2787,7 @@ async def send_message(conv_id: str, body: MsgCreate):
                 for mem_content in memory_matches:
                     mem_content = mem_content.strip()
                     if mem_content:
-                        mem_now = time.time()
-                        mem_id = f"mem_{int(mem_now*1000)}"
-                        vec = await get_embedding(mem_content)
-                        async with get_db() as mem_db:
-                            await mem_db.execute(
-                                "INSERT INTO memories (id, content, type, created_at, source_conv, embedding, keywords, importance, source_start_ts, source_end_ts, unresolved) "
-                                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                                (mem_id, mem_content, "重要事件", mem_now, conv_id,
-                                 _pack_embedding(vec) if vec else None, '', 0.5, None, None, 0)
-                            )
-                            await mem_db.commit()
-                        mem_data = {"id": mem_id, "content": mem_content, "type": "重要事件",
-                                    "created_at": mem_now, "keywords": "", "importance": 0.5,
-                                    "source_start_ts": None, "source_end_ts": None}
+                        mem_id, mem_data = await _save_live_main_memory(conv_id, mem_content)
                         await manager.broadcast({"type": "memory_added", "data": mem_data})
                         mr_data = {'type': 'memory_record', 'msg_id': ai_msg_id, 'content': mem_content, 'mem_id': mem_id}
                         await _q.put(mr_data)
@@ -4158,14 +4165,18 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
             music_matches = MUSIC_CMD_PATTERN.findall(full_text)
             music_cards = []
             if music_matches:
-                for keyword in music_matches:
-                    keyword = keyword.strip()
+                for raw_match in music_matches:
+                    keyword, tags = parse_music_command(raw_match)
+                    if not keyword:
+                        continue
                     try:
                         results = await asyncio.to_thread(search_songs, keyword, limit=5)
                         if results:
                             song = results[0]
                             song["audio_url"] = await asyncio.to_thread(get_audio_url, song["id"])
                             song["candidates"] = results[1:4]
+                            if tags:
+                                song["playlist_tags"] = tags
                             music_cards.append(song)
                     except Exception:
                         pass
@@ -4338,20 +4349,7 @@ async def regenerate_message(conv_id: str, context_limit: int = 30, whisper_mode
                 for mem_content in memory_matches:
                     mem_content = mem_content.strip()
                     if mem_content:
-                        mem_now = time.time()
-                        mem_id = f"mem_{int(mem_now*1000)}"
-                        vec = await get_embedding(mem_content)
-                        async with get_db() as mem_db:
-                            await mem_db.execute(
-                                "INSERT INTO memories (id, content, type, created_at, source_conv, embedding, keywords, importance, source_start_ts, source_end_ts, unresolved) "
-                                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                                (mem_id, mem_content, "重要事件", mem_now, conv_id,
-                                 _pack_embedding(vec) if vec else None, '', 0.5, None, None, 0)
-                            )
-                            await mem_db.commit()
-                        mem_data = {"id": mem_id, "content": mem_content, "type": "重要事件",
-                                    "created_at": mem_now, "keywords": "", "importance": 0.5,
-                                    "source_start_ts": None, "source_end_ts": None}
+                        mem_id, mem_data = await _save_live_main_memory(conv_id, mem_content)
                         await manager.broadcast({"type": "memory_added", "data": mem_data})
                         mr_data = {'type': 'memory_record', 'msg_id': ai_msg_id, 'content': mem_content, 'mem_id': mem_id}
                         await _q.put(mr_data)

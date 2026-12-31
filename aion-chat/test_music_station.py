@@ -272,6 +272,65 @@ class MusicStationStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.headers["content-length"], "4")
         self.assertEqual(response.headers["accept-ranges"], "bytes")
 
+    def test_open_ended_range_caps_chunk_size_for_large_files(self):
+        audio_path = self.root / "large.mp3"
+        audio_path.write_bytes(b"a" * (3 * 1024 * 1024))
+
+        response = local_audio_response(audio_path, "audio/mpeg", "bytes=0-")
+
+        self.assertEqual(response.status_code, 206)
+        self.assertEqual(response.headers["content-range"], f"bytes 0-{1024 * 1024 - 1}/{3 * 1024 * 1024}")
+        self.assertEqual(len(response.body), 1024 * 1024)
+
+    def test_parse_music_command_and_dynamic_playlist_tags(self):
+        from routes.music import parse_music_command
+        import capabilities
+        from unittest.mock import patch
+
+        self.assertEqual(parse_music_command("晴天 周杰伦"), ("晴天 周杰伦", []))
+        self.assertEqual(parse_music_command("Stronger|健身"), ("Stronger", ["健身"]))
+        self.assertEqual(
+            parse_music_command("Weightless｜哄睡,日常闲晃, 哄睡"),
+            ("Weightless", ["哄睡", "日常闲晃"]),
+        )
+
+        async def _run():
+            fit = await self.store.create_playlist("健身")
+            sleep = await self.store.create_playlist("哄睡")
+            track_id = await self.store.record_request(
+                {"id": 777, "name": "燃曲", "artist": "歌手"},
+                requester_identity="aion",
+                requester_name="AI",
+                source_type="private",
+                source_id="conv-1",
+                source_message_id="msg-777",
+            )
+            matched = await self.store.add_track_to_playlists_by_name(
+                track_id, ["健身", "不存在的标签", "哄睡"]
+            )
+            self.assertEqual(matched, ["健身", "哄睡"])
+            self.assertEqual(
+                {p["name"] for p in await self.store.list_playlists()},
+                {"健身", "哄睡"},
+            )
+            detail = await self.store.get_track_detail(track_id)
+            self.assertEqual(set(detail["playlist_ids"]), {fit["id"], sleep["id"]})
+
+            await self.store.set_track_playlists(track_id, [sleep["id"]])
+            detail_after = await self.store.get_track_detail(track_id)
+            self.assertEqual(detail_after["playlist_ids"], [sleep["id"]])
+
+            names = music_station.get_playlist_names_sync(self.db_path)
+            self.assertEqual(names, ["健身", "哄睡"])
+            with patch.object(music_station, "get_playlist_names_sync", return_value=names), \
+                 patch.object(capabilities, "is_capability_enabled", return_value=True), \
+                 patch.object(capabilities, "_is_desktop_presence_available", return_value=False):
+                text = capabilities.build_music_ability_text()
+            self.assertTrue(text.startswith("[MUSIC:"))
+            self.assertIn("健身、哄睡", text)
+
+        asyncio.run(_run())
+
 
 class MusicStationApiTests(unittest.TestCase):
     def setUp(self):
@@ -284,6 +343,9 @@ class MusicStationApiTests(unittest.TestCase):
         self.track_id = asyncio.run(
             self.store.add_local_track(audio_file, "api-song.mp3", "audio/mpeg")
         )
+        asyncio.run(
+            self.store.update_metadata(self.track_id, lyrics_lrc="[00:01.00]测试歌词")
+        )
         self.previous_store = music_station._default_store
         music_station._default_store = self.store
         app = FastAPI()
@@ -294,6 +356,27 @@ class MusicStationApiTests(unittest.TestCase):
         self.client.close()
         music_station._default_store = self.previous_store
         self.tmp.cleanup()
+
+    def test_tracks_list_omits_lyrics_until_detail_endpoint(self):
+        listing = self.client.get("/api/music-station/tracks").json()["tracks"]
+        self.assertEqual(len(listing), 1)
+        self.assertEqual(listing[0]["lyrics_lrc"], "")
+        self.assertTrue(listing[0]["has_lyrics"])
+        self.assertEqual(listing[0]["playlist_ids"], [])
+
+        detail = self.client.get(f"/api/music-station/tracks/{self.track_id}").json()
+        self.assertEqual(detail["lyrics_lrc"], "[00:01.00]测试歌词")
+        self.assertTrue(detail["lyrics_loaded"])
+
+        pl = self.client.post("/api/music-station/playlists", json={"name": "日常闲晃"}).json()
+        put_res = self.client.put(
+            f"/api/music-station/tracks/{self.track_id}/playlists",
+            json={"playlist_ids": [pl["id"]]},
+        )
+        self.assertEqual(put_res.status_code, 200)
+        self.assertEqual(put_res.json()["playlist_ids"], [pl["id"]])
+        listing_after = self.client.get("/api/music-station/tracks").json()["tracks"]
+        self.assertEqual(listing_after[0]["playlist_ids"], [pl["id"]])
 
     def test_playlist_api_keeps_tracks_when_playlist_is_deleted(self):
         response = self.client.post(

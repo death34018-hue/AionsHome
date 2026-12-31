@@ -354,11 +354,14 @@ function crRememberTTSMsgSender(msgId, sender) {
 }
 
 function crSenderForTTSMsg(msgId) {
-  if (crTtsMsgSenders[msgId]) return crTtsMsgSenders[msgId];
-  const stored = crMessagesById[msgId]?.sender;
+  const rawId = String(msgId || "");
+  const baseId = rawId.replace(/_expressive$/, "");
+  if (crTtsMsgSenders[rawId]) return crTtsMsgSenders[rawId];
+  if (baseId && crTtsMsgSenders[baseId]) return crTtsMsgSenders[baseId];
+  const stored = crMessagesById[rawId]?.sender || (baseId ? crMessagesById[baseId]?.sender : "");
   if (stored) return stored;
-  if (String(msgId || "").endsWith("_a")) return "aion";
-  if (String(msgId || "").endsWith("_c")) return "connor";
+  if (baseId.endsWith("_a")) return "aion";
+  if (baseId.endsWith("_c")) return "connor";
   return currentRoom?.type === "connor_1v1" ? "connor" : "aion";
 }
 
@@ -494,6 +497,7 @@ const _ttsEngine = (function() {
       eng.audio.endSpeech?.();
       crAmbientResumeAfterTts();
       crNotifyVoiceCallTTSEnd();
+      window.AionHologramAvatar?.notifyTTSEnd?.({ immediate: true });
     }
   };
 
@@ -542,6 +546,13 @@ const _ttsEngine = (function() {
 	          if (myId !== _cbId || startNotified) return;
 	          startNotified = true;
 	          crNotifyVoiceCallTTSStart(msgId, seq, item);
+	          const avatarSender = typeof crSenderForTTSMsg === 'function' ? crSenderForTTSMsg(msgId) : 'aion';
+	          window.AionHologramAvatar?.notifyTTSStart?.({
+	            speaker: avatarSender,
+	            speakerName: typeof crName === 'function' ? crName(avatarSender) : avatarSender,
+	            text: (item && typeof item === 'object' ? item.text : '') || '',
+	            audio: eng.audio,
+	          });
 	        };
 	        const advance = () => {
 	          if (myId !== _cbId) return; // 过时回调，忽略
@@ -582,6 +593,7 @@ const _ttsEngine = (function() {
 	      eng.playing = false;
 	      crAmbientResumeAfterTts();
 	      crNotifyVoiceCallTTSEnd();
+	      window.AionHologramAvatar?.notifyTTSEnd?.();
 	    },
 	    enqueue(msgId, seq, url, text = "") {
 	      if (!eng.chunkQueues[msgId]) {
@@ -696,6 +708,7 @@ const _ttsEngine = (function() {
 	      eng.chunkQueues = {}; eng.playOrder = []; eng.playing = false;
 	      crAmbientResumeAfterTts(500);
 	      crNotifyVoiceCallTTSEnd();
+	      window.AionHologramAvatar?.notifyTTSEnd?.({ immediate: true });
 	    }
   };
 
@@ -984,11 +997,12 @@ function crPlayMusicOnline(songId) {
   audio.play().catch(() => {});
 }
 
-function crEnqueueTTSChunk(msgId, seq, url, createdAt, targetClientId, text = "", expressive = false, parentMsgId = "") {
+function crEnqueueTTSChunk(msgId, seq, url, createdAt, targetClientId, text = "", expressive = false, parentMsgId = "", sender = "") {
   if (currentRoom?.type === 'peer_dm') return;
   const voiceCallActive = !!(window.VoiceCall && window.VoiceCall.isActive && window.VoiceCall.isActive());
   if (!expressive && !crTtsEnabled && !voiceCallActive) return;
   if (parentMsgId && crSuppressedTTSMsgIds.has(parentMsgId)) return;
+  if (sender) crRememberTTSMsgSender(msgId, sender);
   const key = `${msgId}:${seq}`;
   if (crSeenTTSChunks.has(key)) return;
   if (!crShouldAcceptTTSMsg(msgId, createdAt, targetClientId)) return;
@@ -1100,6 +1114,7 @@ let crReplayIdx = 0;
 let crReplayToken = 0;
 let crReplayDiscoverPromise = null;
 let crReplayActive = false;
+let crReplayMsgId = '';
 
 async function crReplayTTS(msgId, triggerBtn = null) {
   const btn = triggerBtn || document.querySelector(`[data-msg-id="${msgId}"] .tts-replay-btn`);
@@ -1110,8 +1125,10 @@ async function crReplayTTS(msgId, triggerBtn = null) {
     crReplayToken++;
     crReplayDiscoverPromise = null;
     crReplayActive = false;
+    crReplayMsgId = '';
     crReplayAudio.endSpeech?.();
     crAmbientResumeAfterTts(500);
+    window.AionHologramAvatar?.notifyTTSEnd?.({ immediate: true });
     return;
   }
   crReplayAudio.pause(); crReplayChunks = [];
@@ -1121,6 +1138,7 @@ async function crReplayTTS(msgId, triggerBtn = null) {
   const token = ++crReplayToken;
   crReplayChunks = [`/api/tts/audio/${msgId}_s0`];
   crReplayIdx = 0;
+  crReplayMsgId = msgId || '';
   if (btn) btn.classList.add('playing');
   crReplayActive = true;
   crReplayAudio.beginSpeech?.();
@@ -1157,8 +1175,10 @@ function crFinishReplay(btn) {
   if (btn) btn.classList.remove('playing');
   crReplayDiscoverPromise = null;
   crReplayActive = false;
+  crReplayMsgId = '';
   crReplayAudio.endSpeech?.();
   crAmbientResumeAfterTts();
+  window.AionHologramAvatar?.notifyTTSEnd?.();
 }
 
 function _crPlayReplayChunk(btn, token = crReplayToken) {
@@ -1179,9 +1199,22 @@ function _crPlayReplayChunk(btn, token = crReplayToken) {
   }
   crReplayAudio.src = crReplayChunks[crReplayIdx];
   crReplayAudio.prefetch?.(crReplayChunks.slice(crReplayIdx, crReplayIdx + 3));
+  let crAvatarReplayNotified = false;
+  const notifyCrReplayAvatarStart = () => {
+    if (token !== crReplayToken || crAvatarReplayNotified) return;
+    crAvatarReplayNotified = true;
+    const avatarSender = typeof crSenderForTTSMsg === 'function' ? crSenderForTTSMsg(crReplayMsgId) : 'aion';
+    window.AionHologramAvatar?.notifyTTSStart?.({
+      speaker: avatarSender,
+      speakerName: typeof crName === 'function' ? crName(avatarSender) : avatarSender,
+      text: '',
+      audio: crReplayAudio,
+    });
+  };
+  crReplayAudio.onplaying = notifyCrReplayAvatarStart;
   crReplayAudio.onended = () => { crReplayIdx++; _crPlayReplayChunk(btn, token); };
   crReplayAudio.onerror = () => { crReplayIdx++; _crPlayReplayChunk(btn, token); };
-  crReplayAudio.play().catch((err) => {
+  crReplayAudio.play().then(notifyCrReplayAvatarStart).catch((err) => {
     if (token !== crReplayToken) return;
     crReportAudioPlayFailure('replay chunk', err, crReplayAudio);
     crFinishReplay(btn);
@@ -5743,7 +5776,7 @@ function handleSSE(data) {
       appendAiChatStatus(`AI 互聊 第 ${data.round}/${data.total} 轮`);
       break;
     case 'tts_chunk':
-      crEnqueueTTSChunk(data.data.msg_id, data.data.seq, data.data.url, data.data.created_at, data.data.target_client_id, data.data.text, data.data.expressive, data.data.parent_msg_id);
+      crEnqueueTTSChunk(data.data.msg_id, data.data.seq, data.data.url, data.data.created_at, data.data.target_client_id, data.data.text, data.data.expressive, data.data.parent_msg_id, data.data.sender);
       break;
     case 'tts_cancel':
       crCancelTTSMessage(data.data?.msg_id);
@@ -7378,7 +7411,7 @@ function connectWS() {
       }
 
       if (data.type === 'tts_chunk' && data.data) {
-        crEnqueueTTSChunk(data.data.msg_id, data.data.seq, data.data.url, data.data.created_at, data.data.target_client_id, data.data.text, data.data.expressive, data.data.parent_msg_id);
+        crEnqueueTTSChunk(data.data.msg_id, data.data.seq, data.data.url, data.data.created_at, data.data.target_client_id, data.data.text, data.data.expressive, data.data.parent_msg_id, data.data.sender);
       }
 
       if (data.type === 'tts_cancel' && data.data) crCancelTTSMessage(data.data.msg_id);
@@ -9121,9 +9154,15 @@ window.addEventListener('message', (event) => {
 })();
 
 let expressiveReplaySequence = 0;
-window.ExpressiveVoice?.configure((url, text) => {
+window.ExpressiveVoice?.configure((url, text, button) => {
   const id = "cm_ev_" + Date.now() + "_" + (++expressiveReplaySequence);
   const now = Date.now() / 1000;
-  crEnqueueTTSChunk(id, 0, url, now, crAmbientClientId, text, true);
+  const domMsgId = button?.closest?.('[data-msg-id]')?.dataset?.msgId || '';
+  const urlMatch = String(url || '').match(/\/api\/tts\/audio\/([A-Za-z0-9_-]+)_expressive$/);
+  const origMsgId = domMsgId || (urlMatch ? urlMatch[1] : '');
+  const sender = origMsgId && typeof crSenderForTTSMsg === 'function'
+    ? crSenderForTTSMsg(origMsgId)
+    : (typeof currentRoom !== 'undefined' && currentRoom?.type === 'connor_1v1' ? 'connor' : 'aion');
+  crEnqueueTTSChunk(id, 0, url, now, crAmbientClientId, text, true, '', sender);
   crFinishTTSForMsg(id, now, crAmbientClientId);
 }, { audio: _ttsEngine.audio, isPlaying: () => _ttsEngine.playing, stop: crStopTTS });

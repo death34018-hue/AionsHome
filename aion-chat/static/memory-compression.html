@@ -220,6 +220,43 @@
     .history-change { color: var(--compression-ok); font-size: 12px; font-weight: 700; }
     .history-change.grown { color: var(--compression-warn); }
     .history-meta { margin-top: 5px; overflow-wrap: anywhere; }
+    .lt-section { margin-top: 22px; padding: 14px; border: 1px solid var(--border); border-radius: 15px; background: var(--surface); box-shadow: var(--compression-shadow); }
+    .lt-section h3 { margin: 0 0 6px; font-size: 16px; }
+    .lt-stats { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 10px 0; font-size: 12px; color: var(--text2); }
+    .lt-stats strong { color: var(--accent); font-size: 15px; }
+    .lt-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+    .lt-actions button.secondary { background: var(--surface2); color: var(--text); border: 1px solid var(--border); }
+    .lt-actions a.lt-link { color: var(--accent); font-size: 12px; text-decoration: none; margin-left: auto; }
+    .lt-plan { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px; }
+    .lt-plan-item { display: flex; gap: 9px; align-items: flex-start; padding: 10px; margin: 8px 0; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); font-size: 12px; line-height: 1.5; }
+    .lt-plan-item input[type=checkbox] { margin-top: 3px; accent-color: var(--accent); flex: none; }
+    .lt-badge { display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 10px; font-weight: 700; background: var(--compression-accent-soft); color: var(--accent); margin-right: 6px; }
+    .lt-old { color: var(--text3); margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .lt-new { color: var(--text); margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .lt-reason { color: var(--text2); font-size: 11px; margin-top: 4px; }
+    .lt-screen-box { margin-top: 12px; }
+    .lt-screen { margin-top: 8px; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--bg); }
+    .lt-screen summary { cursor: pointer; font-size: 12px; font-weight: 700; color: var(--text); }
+    .lt-cluster { margin-top: 10px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+    .lt-cluster-head { font-size: 11px; color: var(--accent); font-weight: 700; margin-bottom: 6px; }
+    .lt-row { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; padding: 6px 0; border-top: 1px solid var(--border); font-size: 12px; line-height: 1.5; }
+    .lt-row:first-of-type { border-top: 0; }
+    .lt-row-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+    .lt-row-meta { color: var(--text3); font-size: 11px; margin-right: 6px; }
+    .lt-row-actions { display: flex; gap: 5px; flex: none; }
+    .lt-row-actions button { min-height: 28px; padding: 3px 8px; font-size: 11px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); }
+    .lt-row-actions button.danger { color: var(--compression-warn); }
+    .lt-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 8px; }
+    .lt-tab-group { display: inline-flex; gap: 4px; background: var(--surface2); padding: 3px; border-radius: 9px; border: 1px solid var(--border); }
+    .lt-tab { min-height: 30px; padding: 4px 10px; border-radius: 7px; font-size: 12px; background: transparent; color: var(--text2); font-weight: 600; }
+    .lt-tab[aria-selected="true"] { background: var(--surface); color: var(--accent); box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+    .lt-filter { flex: 1; min-width: 160px; height: 34px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 12px; }
+    .lt-cluster-head-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+    .lt-cluster-head-row .lt-cluster-head { margin-bottom: 0; }
+    .lt-keep-btn { min-height: 26px; padding: 2px 9px; font-size: 11px; border-radius: 6px; border: 1px solid var(--accent); background: var(--compression-accent-soft); color: var(--accent); font-weight: 600; }
+    .lt-tag { display: inline-block; padding: 0 5px; margin-right: 4px; border-radius: 4px; font-size: 10px; border: 1px solid var(--border); color: var(--text2); background: var(--surface2); }
+    .lt-tag.newest { color: var(--compression-ok); border-color: var(--compression-ok); }
+    .lt-tag.fact { color: var(--accent); border-color: var(--accent); }
     @media (max-width: 720px) {
       .sub-page { max-width: 600px; }
       .controls { grid-template-columns: 1fr; }
@@ -312,6 +349,26 @@
       </article>
       </section>
       <div id="compressionStatus" class="status"></div>
+      <section class="lt-section" aria-label="长期记忆人工速筛">
+        <h3>长期记忆人工速筛（纯本地 · 0 模型调用）</h3>
+        <p class="history-note">纯本地向量聚类，绝不自动调用模型；平时聊天与压缩正常写入。你可以随时在这里一键冷归档重复项、降为日常或删除（冷归档保留向量，随时可在「已归档」恢复）。</p>
+        <div class="lt-stats" id="ltStats">正在统计长期记忆……</div>
+        <div class="lt-actions">
+          <button id="ltPlanBtn" type="button" class="secondary">可选：让角色出整理建议（不改库）</button>
+          <a class="lt-link" id="ltArchivedLink" href="/memory?store=main&view=archived">查看已归档 ›</a>
+        </div>
+        <div id="ltStatus" class="status"></div>
+        <div id="ltPlanBox" class="lt-plan" hidden></div>
+        <div class="lt-toolbar">
+          <div class="lt-tab-group" role="tablist" aria-label="速筛列表切换">
+            <button type="button" class="lt-tab" role="tab" data-lt-tab="clusters" aria-selected="true">相似重复（0 组）</button>
+            <button type="button" class="lt-tab" role="tab" data-lt-tab="stale" aria-selected="false">超 90 天旧记忆（0 条）</button>
+          </div>
+          <input id="ltFilter" class="lt-filter" type="search" placeholder="筛选关键词（如 16+8、称重）…">
+        </div>
+        <div id="ltScreenBox" class="lt-screen-box"></div>
+        <div id="ltHistory" style="margin-top:12px"></div>
+      </section>
       <section class="history">
         <h3>整理存档</h3>
         <p class="history-note">每条记录对应一次成功保存的批次，按完成时间排列；条数是当时的快照，包含提取出的长期事实，不含家庭动态感想。</p>
@@ -570,7 +627,7 @@
         jobs[level] = null;
         renderJob(level, null);
       });
-      await Promise.all([loadPreviews(), pollCompressionJobs(false), loadHistory()]);
+      await Promise.all([loadPreviews(), pollCompressionJobs(false), loadHistory(), loadLongTermCuration()]);
     });
     document.getElementById("compressionModel").addEventListener("change", event => {
       localStorage.setItem("memory_compression_model", event.target.value);
@@ -589,8 +646,189 @@
     if (memoryReturn && memoryReturn.startsWith('/memory?')) {
       document.querySelector('.back-btn').href = memoryReturn;
     }
-    Promise.all([loadModels(), loadPreviews(), pollCompressionJobs(false), loadHistory()]).catch(error => {
+    Promise.all([loadModels(), loadPreviews(), pollCompressionJobs(false), loadHistory(), loadLongTermCuration()]).catch(error => {
       status(`页面初始化失败：${error.message}`, "error");
+    });
+
+    let currentLtPlan = null;
+    function ltStatus(message, kind = "info") {
+      const el = document.getElementById("ltStatus");
+      el.className = `status ${kind}`;
+      el.textContent = message;
+    }
+    const ltActionLabels = {merge:'合并去重', supersede:'新替旧', downgrade_daily:'降为日常', retire_cold:'归档过期'};
+    function renderLtPlan(plan) {
+      currentLtPlan = plan;
+      const box = document.getElementById("ltPlanBox");
+      if (!plan) { box.hidden = true; box.innerHTML = ""; return; }
+      box.hidden = false;
+      const actions = plan.actions || [];
+      if (!actions.length) {
+        box.innerHTML = `<p class="history-note">${escapeHistoryText(plan.actor_name || '角色')}检查了 ${Number(plan.candidate_count || 0)} 条长期记忆，认为目前没有需要整理的条目。${plan.reflection ? `<br>感想：${escapeHistoryText(plan.reflection)}` : ''}</p>`;
+        return;
+      }
+      box.innerHTML = `<p class="history-note">共给出 <strong>${actions.length}</strong> 条整理建议（取消勾选则保留不动）。${plan.reflection ? `<br>感想：${escapeHistoryText(plan.reflection)}` : ''}</p>` +
+        actions.map(act => {
+          const olds = (act.source_previews || []).map(p => `<div class="lt-old">原 [${escapeHistoryText(p.date)}]：${escapeHistoryText(p.content)}</div>`).join('');
+          const next = act.action === 'merge'
+            ? `<div class="lt-new">合并为：${escapeHistoryText(act.merged_content)}</div>`
+            : act.action === 'supersede' && act.keep_preview
+              ? `<div class="lt-new">保留 [${escapeHistoryText(act.keep_preview.date)}]：${escapeHistoryText(act.keep_preview.content)}</div>`
+              : '';
+          return `<label class="lt-plan-item"><input type="checkbox" data-lt-action-id="${escapeHistoryText(act.id)}" checked><div><div><span class="lt-badge">${ltActionLabels[act.action] || act.action}</span></div>${olds}${next}<div class="lt-reason">原因：${escapeHistoryText(act.reason || '同义整理或状态更新')}</div></div></label>`;
+        }).join('') +
+        `<div class="lt-actions"><button type="button" id="ltApplyBtn">应用已勾选建议</button><button type="button" class="secondary" id="ltDiscardBtn">放弃预览</button></div>`;
+      document.getElementById("ltDiscardBtn").onclick = () => { renderLtPlan(null); ltStatus("已放弃本次预览，记忆库未做修改。", "info"); };
+      document.getElementById("ltApplyBtn").onclick = async () => {
+        const excluded = [...box.querySelectorAll("[data-lt-action-id]")].filter(i => !i.checked).map(i => i.dataset.ltActionId);
+        const btn = document.getElementById("ltApplyBtn"); btn.disabled = true;
+        try {
+          const res = await api("POST", `/api/memories/long-term-curation/runs/${encodeURIComponent(plan.run_id)}/apply`, {excluded_action_ids: excluded});
+          if (!res.ok) throw new Error(res.message || "应用失败");
+          renderLtPlan(null);
+          ltStatus(`已应用：冷归档 ${res.archived_count} 条，合并新建 ${res.merged_count} 条，降为日常 ${res.downgraded_count} 条。`, "success");
+          await loadLongTermCuration();
+        } catch (err) {
+          ltStatus(`应用失败：${err.message}`, "error");
+          btn.disabled = false;
+        }
+      };
+    }
+    let currentLtPreview = null;
+    let ltActiveTab = "clusters";
+    function ltMetaTags(item) {
+      const tags = [];
+      if (item.is_newest) tags.push('<span class="lt-tag newest">最新</span>');
+      tags.push(item.period_kind === 'fact' ? '<span class="lt-tag fact">压缩提炼</span>' : '<span class="lt-tag">直接记录</span>');
+      if (item.age_days != null) tags.push(`<span class="lt-row-meta">${Number(item.age_days)}天前</span>`);
+      return `<span class="lt-row-meta">[${escapeHistoryText(item.date)}]</span>${tags.join('')}`;
+    }
+    function renderLtScreening() {
+      const box = document.getElementById("ltScreenBox");
+      const preview = currentLtPreview;
+      if (!preview) { box.innerHTML = ""; return; }
+      const q = (document.getElementById("ltFilter").value || "").trim().toLowerCase();
+      const hit = item => !q || String(item.content || "").toLowerCase().includes(q) || String(item.date || "").includes(q);
+      document.querySelectorAll("[data-lt-tab]").forEach(btn => {
+        const isCluster = btn.dataset.ltTab === "clusters";
+        btn.setAttribute("aria-selected", String(btn.dataset.ltTab === ltActiveTab));
+        btn.textContent = isCluster
+          ? `相似重复（${Number(preview.cluster_count || 0)} 组）`
+          : `超 90 天旧记忆（${Number(preview.stale_count || 0)} 条）`;
+      });
+      const rowHtml = item => `<div class="lt-row" data-mem-id="${escapeHistoryText(item.id)}"><div class="lt-row-text">${ltMetaTags(item)}${escapeHistoryText(item.content)}</div><div class="lt-row-actions"><button type="button" data-screen-action="archive" data-mem-id="${escapeHistoryText(item.id)}">冷归档</button><button type="button" data-screen-action="downgrade_daily" data-mem-id="${escapeHistoryText(item.id)}">降为日常</button><button type="button" class="danger" data-screen-action="delete" data-mem-id="${escapeHistoryText(item.id)}">删除</button></div></div>`;
+      if (ltActiveTab === "clusters") {
+        const clusters = (preview.clusters || []).filter(c => (c.items || []).some(hit));
+        box.innerHTML = clusters.length
+          ? clusters.map((c, idx) => {
+              const items = c.items || [];
+              const olderIds = items.slice(1).map(it => it.id);
+              const keepBtn = olderIds.length
+                ? `<button type="button" class="lt-keep-btn" data-cluster-keep-newest="${escapeHistoryText(JSON.stringify(olderIds))}">只留最新，其余冷归档（${olderIds.length}）</button>`
+                : '';
+              const minPct = Math.round(Number(c.min_sim ?? c.max_sim ?? 0) * 100);
+              const maxPct = Math.round(Number(c.max_sim || 0) * 100);
+              const simText = minPct === maxPct ? `组内相似度 ${maxPct}%` : `组内相似度 ${minPct}%～${maxPct}%`;
+              return `<div class="lt-cluster"><div class="lt-cluster-head-row"><div class="lt-cluster-head">相似组 #${idx + 1} · 共 ${items.length} 条 · ${simText}</div>${keepBtn}</div>${items.map(rowHtml).join('')}</div>`;
+            }).join('')
+          : `<p class="history-note">${q ? '没有匹配筛选词的相似重复组。' : '当前没有相似度 ≥ 85% 的重复记忆组，很干净。'}</p>`;
+      } else {
+        const staleItems = (preview.stale_items || []).filter(hit);
+        const truncNote = Number(preview.stale_count || 0) > (preview.stale_items || []).length
+          ? `<p class="history-note" style="margin:6px 0">展示最早的 ${(preview.stale_items || []).length} 条（共 ${Number(preview.stale_count)} 条）。</p>` : '';
+        box.innerHTML = staleItems.length
+          ? truncNote + `<div class="lt-cluster">${staleItems.map(rowHtml).join('')}</div>`
+          : `<p class="history-note">${q ? '没有匹配筛选词的超期旧记忆。' : '当前没有超过 90 天的未聚类旧长期记忆。'}</p>`;
+      }
+    }
+    document.querySelectorAll("[data-lt-tab]").forEach(btn => {
+      btn.addEventListener("click", () => { ltActiveTab = btn.dataset.ltTab; renderLtScreening(); });
+    });
+    document.getElementById("ltFilter").addEventListener("input", renderLtScreening);
+    document.getElementById("ltScreenBox").addEventListener("click", async e => {
+      const target = document.getElementById("compressionTarget").value;
+      const keepBtn = e.target.closest("[data-cluster-keep-newest]");
+      if (keepBtn) {
+        let olderIds = [];
+        try { olderIds = JSON.parse(keepBtn.dataset.clusterKeepNewest || "[]"); } catch (_) {}
+        if (!olderIds.length) return;
+        keepBtn.disabled = true;
+        try {
+          const res = await api("POST", `/api/memory-library/${encodeURIComponent(target)}/batch`, {ids: olderIds, action: "archive", confirm_related: true});
+          if (!res.ok) throw new Error(res.message || "操作失败");
+          ltStatus(`已保留最新 1 条，其余 ${Number(res.affected || olderIds.length)} 条已移入冷归档（随时可恢复）。`, "success");
+          await loadLongTermCuration();
+        } catch (err) {
+          ltStatus(`操作失败：${err.message}`, "error");
+          keepBtn.disabled = false;
+        }
+        return;
+      }
+      const btn = e.target.closest("[data-screen-action]");
+      if (!btn) return;
+      const action = btn.dataset.screenAction;
+      const memId = btn.dataset.memId;
+      if (action === "delete" && !confirm("永久删除这条记忆？聊天原文会保留。")) return;
+      const row = btn.closest(".lt-row");
+      if (row) row.querySelectorAll("button").forEach(b => b.disabled = true);
+      try {
+        const res = await api("POST", `/api/memory-library/${encodeURIComponent(target)}/batch`, {ids: [memId], action, confirm_related: true});
+        if (!res.ok) throw new Error(res.message || "操作失败");
+        const msg = action === "archive"
+          ? "已移入冷归档，随时可在「已归档」恢复。"
+          : action === "downgrade_daily"
+            ? "已降级为日常记忆，后续会参与正常日/周压缩。"
+            : "已永久删除，聊天原文已保留。";
+        ltStatus(msg, "success");
+        await loadLongTermCuration();
+      } catch (err) {
+        ltStatus(`操作失败：${err.message}`, "error");
+        if (row) row.querySelectorAll("button").forEach(b => b.disabled = false);
+      }
+    });
+    async function loadLongTermCuration() {
+      const target = document.getElementById("compressionTarget").value;
+      document.getElementById("ltArchivedLink").href = `/memory?store=${encodeURIComponent(target)}&view=archived`;
+      try {
+        const [pRes, hRes] = await Promise.all([
+          api("GET", `/api/memories/long-term-curation/preview?target=${encodeURIComponent(target)}`),
+          api("GET", `/api/memories/long-term-curation/history?target=${encodeURIComponent(target)}&limit=5`)
+        ]);
+        if (target !== document.getElementById("compressionTarget").value) return;
+        const p = pRes.preview || {};
+        currentLtPreview = p;
+        document.getElementById("ltStats").innerHTML =
+          `<span>活跃长期 <strong>${Number(p.active_long_term_count || 0)}</strong> 条</span>` +
+          `<span>相似重复簇 <strong>${Number(p.cluster_count || 0)}</strong> 组</span>` +
+          `<span>超 90 天旧条 <strong>${Number(p.stale_count || 0)}</strong> 条</span>`;
+        document.getElementById("ltPlanBtn").disabled = !p.can_run;
+        renderLtScreening();
+        const items = hRes.items || [];
+        document.getElementById("ltHistory").innerHTML = items.length
+          ? `<p class="history-note">历史整理记录：</p>` + items.map(it =>
+              `<div class="history-meta">· ${escapeHistoryText(new Date(it.created_at * 1000).toLocaleString('zh-CN', {hour12:false}))} [${escapeHistoryText(it.status)}] 冷归档 ${Number(it.archived_count || 0)} · 合并 ${Number(it.merged_count || 0)} · 降日常 ${Number(it.downgraded_count || 0)}${it.reflection ? ` — ${escapeHistoryText(it.reflection)}` : ''}</div>`
+            ).join('')
+          : '';
+      } catch (err) {
+        document.getElementById("ltStats").textContent = `统计失败：${err.message}`;
+      }
+    }
+    document.getElementById("ltPlanBtn").addEventListener("click", async () => {
+      const target = document.getElementById("compressionTarget").value;
+      const model_key = document.getElementById("compressionModel").value;
+      if (!model_key) { ltStatus("请先选择整理模型。", "error"); return; }
+      ltStatus(`正在让角色生成整理建议预览（不改库）……`, "info");
+      document.getElementById("ltPlanBtn").disabled = true;
+      try {
+        const res = await api("POST", "/api/memories/long-term-curation/plan", {target, model_key});
+        if (!res.ok) throw new Error(res.message || "预览生成失败");
+        renderLtPlan(res);
+        ltStatus(`预览已生成：共 ${res.action_count} 条建议，核对后可一键应用。`, "success");
+      } catch (err) {
+        ltStatus(`预览失败：${err.message}`, "error");
+      } finally {
+        document.getElementById("ltPlanBtn").disabled = false;
+      }
     });
     syncCompressionConnection();
   </script>

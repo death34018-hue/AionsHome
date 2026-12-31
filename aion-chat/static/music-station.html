@@ -61,6 +61,10 @@
     </section>
 
     <aside class="side-panel" id="sidePanel" aria-label="歌词与歌曲设置">
+      <div class="track-tag-bar" id="trackTagBar" hidden>
+        <span class="track-tag-label">标签</span>
+        <div class="track-tag-chips" id="trackTagChips"></div>
+      </div>
       <div class="side-tabs" role="tablist">
         <button class="side-tab active" data-panel="lyricsPanel" type="button" role="tab">歌词</button>
         <button class="side-tab" data-panel="historyPanel" type="button" role="tab">点歌记录</button>
@@ -100,6 +104,7 @@
       </div>
     </div>
     <div class="player-tools">
+      <button id="sleepTimerButton" type="button" aria-label="睡眠定时" title="睡眠定时">定时</button>
       <button id="lyricsButton" type="button">歌词</button>
       <button id="trimButton" type="button">片段</button>
       <div class="volume-control" id="volumeControl">

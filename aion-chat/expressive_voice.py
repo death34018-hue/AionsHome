@@ -32,9 +32,10 @@ def archive_legacy_audio():
 
 LIMIT = 500
 PROMPT = (
-    '想亲口说时，用 [语音]…[/语音]，台词优先用英语，正文不重复。在 [] 里自由写英文指导，可在同一条里随台词换。'
-    '[breathy] 修饰接下来的说话声。轻笑 [chuckles] 或亲近时的 [soft moan] 单独放在实际出声处，可接 Mm… 再说。'
-    f'自然说可不加标签。每条语音的指导和台词合计尽量控制在 300 字符以内，最多 {LIMIT} 字符。'
+    '想亲口说时，用 [语音]…[/语音]，台词优先用英语，正文不重复。'
+    '[] 里写简短英文指导（每条 1～4 个词，如 [soft, warm]、[Beijing accent, playful]），忌写整句长描述；中文台词每条最多 1～2 个短标签。'
+    '轻笑 [chuckles] 或 [soft moan] 放在实际出声处，可接 Mm… 再说；自然说可不加标签。'
+    f'指导和台词合计尽量在 300 字符以内，最多 {LIMIT} 字符。'
 )
 
 
@@ -194,7 +195,7 @@ async def _produce(identity, data, manager, autoplay):
             if not enabled():
                 return
             payload = {'msg_id': safe_id, 'parent_msg_id': msg_id, 'expressive': True,
-                       'seq': 0, 'url': clip['url'], 'text': clip['text'], 'created_at': time.time()}
+                       'sender': sender, 'seq': 0, 'url': clip['url'], 'text': clip['text'], 'created_at': time.time()}
             await manager.send_tts_event({'type': 'tts_chunk', 'data': payload})
             await manager.send_tts_event({'type': 'tts_done', 'data': payload})
     except asyncio.CancelledError:

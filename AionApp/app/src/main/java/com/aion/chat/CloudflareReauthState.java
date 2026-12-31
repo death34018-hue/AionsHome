@@ -23,6 +23,20 @@ final class CloudflareReauthState {
                 && bypassMainDocumentOnce.compareAndSet(true, false);
     }
 
+    boolean isInProgress() {
+        return inProgress.get();
+    }
+
+    boolean fail() {
+        bypassMainDocumentOnce.set(false);
+        return inProgress.getAndSet(false);
+    }
+
+    void cancel() {
+        bypassMainDocumentOnce.set(false);
+        inProgress.set(false);
+    }
+
     void authenticationCompleted() {
         bypassMainDocumentOnce.set(false);
         inProgress.set(false);

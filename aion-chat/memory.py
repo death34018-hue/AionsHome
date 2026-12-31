@@ -7,6 +7,10 @@ import json, time, struct, math, asyncio, re
 from datetime import datetime, timedelta
 
 import aiosqlite, httpx
+try:
+    import numpy as np
+except ImportError:
+    np = None
 
 from config import get_key, get_sentinel_config, get_embedding_config, load_worldbook, load_digest_anchor, save_digest_anchor, DEFAULT_MODEL
 from database import get_db
@@ -208,6 +212,105 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
     return dot / (norm_a * norm_b)
 
 
+def batch_cosine_similarities(query_vec: list[float], blobs: list[bytes | None]) -> list[float]:
+    """Compute cosine similarity between query_vec and packed float32 blobs."""
+    if not query_vec or not blobs:
+        return [0.0] * len(blobs)
+    result = [0.0] * len(blobs)
+    if np is not None:
+        q = np.asarray(query_vec, dtype=np.float32)
+        q_norm = float(np.linalg.norm(q))
+        if q_norm == 0.0:
+            return result
+        dim = int(q.shape[0])
+        expected_bytes = dim * 4
+        valid_indices: list[int] = []
+        chunks: list[bytes] = []
+        for idx, blob in enumerate(blobs):
+            if blob and isinstance(blob, (bytes, bytearray)) and len(blob) == expected_bytes:
+                valid_indices.append(idx)
+                chunks.append(bytes(blob))
+        if not chunks:
+            return result
+        mat = np.frombuffer(b"".join(chunks), dtype=np.float32).reshape(len(chunks), dim)
+        norms = np.linalg.norm(mat, axis=1)
+        dots = mat @ q
+        denom = norms * q_norm
+        vals = np.divide(dots, denom, out=np.zeros_like(dots, dtype=np.float32), where=denom > 0)
+        for idx, val in zip(valid_indices, vals.tolist()):
+            result[idx] = float(val)
+        return result
+    for idx, blob in enumerate(blobs):
+        if blob:
+            result[idx] = cosine_similarity(query_vec, _unpack_embedding(blob))
+    return result
+
+
+def _recency_bonus(ts: float | None, now_ts: float, max_bonus: float = 0.03, half_life_days: float = 90.0) -> float:
+    if not ts:
+        return 0.0
+    age_days = max(0.0, (now_ts - float(ts)) / 86400.0)
+    return max_bonus * math.exp(-age_days / half_life_days)
+
+
+def select_diverse_memories(
+    scored: list[dict],
+    *,
+    threshold: float,
+    top_k: int,
+    min_results: int = 0,
+    dedup_sim: float = 0.90,
+    emb_key: str = "_emb_blob",
+) -> list[dict]:
+    """Select up to top_k high-scoring memories while suppressing near-duplicate vectors."""
+    if top_k <= 0 or not scored:
+        return []
+    matched: list[dict] = []
+    selected_ids: set = set()
+    selected_blobs: list[bytes] = []
+
+    def _is_dup(candidate: dict) -> bool:
+        blob = candidate.get(emb_key)
+        if not blob or len(blob) < 16 or not selected_blobs:
+            return False
+        vec = _unpack_embedding(blob)
+        sims = batch_cosine_similarities(vec, selected_blobs)
+        return any(s >= dedup_sim for s in sims)
+
+    def _add(candidate: dict) -> None:
+        matched.append(candidate)
+        selected_ids.add(candidate.get("id"))
+        blob = candidate.get(emb_key)
+        if blob and len(blob) >= 16:
+            selected_blobs.append(blob)
+
+    for item in scored:
+        if len(matched) >= top_k:
+            break
+        if float(item.get("score", 0.0)) < threshold:
+            continue
+        if _is_dup(item):
+            continue
+        _add(item)
+
+    target_min = min(top_k, min_results) if min_results > 0 else 0
+    if len(matched) < target_min:
+        for item in scored:
+            if len(matched) >= target_min:
+                break
+            if item.get("id") in selected_ids or _is_dup(item):
+                continue
+            _add(item)
+    if len(matched) < target_min:
+        for item in scored:
+            if len(matched) >= target_min:
+                break
+            if item.get("id") in selected_ids:
+                continue
+            _add(item)
+    return matched[:top_k]
+
+
 _embedding_client: httpx.AsyncClient | None = None
 
 
@@ -316,13 +419,14 @@ async def recall_memories(query_text: str, query_keywords: list[str] = None,
             "AND COALESCE(archive_state,'active')='active'"
         )
         rows = await cur.fetchall()
+    now_ts = time.time()
+    sims = batch_cosine_similarities(query_vec, [row["embedding"] for row in rows])
     all_scored = []
-    for row in rows:
-        mem_vec = _unpack_embedding(row["embedding"])
-        vec_sim = cosine_similarity(query_vec, mem_vec)
+    for row, vec_sim in zip(rows, sims):
         kw_score = _keyword_match_score(query_keywords, row["keywords"]) if query_keywords else 0.0
         importance = float(row["importance"] or 0.5)
-        final_score = vec_sim * 0.6 + kw_score * 0.3 + importance * 0.1
+        event_ts = row["source_end_ts"] or row["source_start_ts"] or row["created_at"]
+        final_score = vec_sim * 0.6 + kw_score * 0.3 + importance * 0.1 + _recency_bonus(event_ts, now_ts)
         item = {
             "id": row["id"], "content": row["content"], "type": row["type"],
             "created_at": row["created_at"],
@@ -336,21 +440,17 @@ async def recall_memories(query_text: str, query_keywords: list[str] = None,
             "source_conv": row["source_conv"],
             "source_msg_id": row["source_msg_id"],
             "evidence_summary": row["evidence_summary"] if "evidence_summary" in row.keys() else "",
+            "_emb_blob": row["embedding"],
         }
         item.update(_memory_time_payload(item))
         all_scored.append(item)
     all_scored.sort(key=lambda x: x["score"], reverse=True)
+    matched = select_diverse_memories(
+        all_scored, threshold=threshold, top_k=top_k, min_results=min_results, dedup_sim=0.90,
+    )
+    for item in all_scored:
+        item.pop("_emb_blob", None)
     debug_top6 = all_scored[:6]
-    matched = [r for r in all_scored if r["score"] >= threshold][:top_k]
-    if min_results > 0 and len(matched) < min_results:
-        seen_ids = {m["id"] for m in matched}
-        for mem in all_scored:
-            if len(matched) >= min(top_k, min_results):
-                break
-            if mem["id"] in seen_ids:
-                continue
-            matched.append(mem)
-            seen_ids.add(mem["id"])
     return matched, debug_top6
 
 
@@ -492,12 +592,10 @@ async def build_surfacing_memories(topic: str = "", keywords: list[str] = None,
                     "AND COALESCE(archive_state,'active')='active'"
                 )
                 rows = await cur.fetchall()
+            candidate_rows = [row for row in rows if row["id"] not in surfaced_ids]
+            sims = batch_cosine_similarities(topic_vec, [row["embedding"] for row in candidate_rows])
             scored = []
-            for row in rows:
-                if row["id"] in surfaced_ids:
-                    continue
-                mem_vec = _unpack_embedding(row["embedding"])
-                sim = cosine_similarity(topic_vec, mem_vec)
+            for row, sim in zip(candidate_rows, sims):
                 if sim >= 0.50:
                     scored.append({
                         "id": row["id"],
@@ -507,12 +605,17 @@ async def build_surfacing_memories(topic: str = "", keywords: list[str] = None,
                         "source_end_ts": row["source_end_ts"],
                         "evidence_summary": row["evidence_summary"] or "",
                         "sim": sim,
+                        "score": sim,
                         "unresolved": False,
+                        "_emb_blob": row["embedding"],
                     })
             scored.sort(key=lambda x: x["sim"], reverse=True)
-            for item in scored[:3]:
+            picked = select_diverse_memories(scored, threshold=0.50, top_k=3, dedup_sim=0.90)
+            for item in picked:
                 if len(result) >= max_total:
                     break
+                item.pop("_emb_blob", None)
+                item.pop("score", None)
                 item.update(_memory_time_payload(item))
                 result.append(item)
                 surfaced_ids.add(item["id"])
@@ -1484,7 +1587,7 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False) -> di
                 f"你可以自行决定是否发布一次朋友圈，朋友圈不用每次都发，有想吐槽或者感慨，或者搞笑的事情，或者用朋友圈隔空向对方喊话。\n"
                 f"moment.expect_reply 表示发布朋友圈后是否希望另一个角色主动评论：true=希望对方回复，false=只发布、不触发回复；请根据朋友圈内容和你当下是否想与对方互动自行决定。\n"
                 f"你可以自行决定是否给{user_name}送一份图片小礼物。送礼应是更低概率的特殊事件，只在特殊日子，或聊天中确实有特别温馨、感动、有意义、值得纪念的内容时才送；不要为了完成任务而送礼，也不要用礼物重复日记或朋友圈已经表达的普通感想。\n"
-                f"givegift 为 true 时，gift.image_prompt 填写英文生图提示词，gift.message 填写符合你人设、自然真挚的赠言；为 false 时两项留空。\n\n"
+                f"givegift 为 true 时，gift.image_prompt 填写中文生图提示词，gift.message 填写符合你人设、自然真挚的赠言；为 false 时两项留空。\n\n"
                 f"{await family_image_prompt('aion')}"
                 f"直接输出JSON，不要解释，不要说话，不要输出 Markdown：\n"
                 f"{{\n"
@@ -1492,7 +1595,7 @@ async def _do_digest(min_messages: int = 0, allow_ai_wishes: bool = False) -> di
                 f"  \"post_moment\": false,\n"
                 f"  \"moment\": {{\"content\": \"朋友圈内容，post_moment 为 false 时留空\", \"expect_reply\": false}},\n"
                 f"  \"givegift\": false,\n"
-                f"  \"gift\": {{\"image_prompt\": \"英文生图提示词，givegift 为 false 时留空\", \"message\": \"赠言，givegift 为 false 时留空\"}}\n"
+                f"  \"gift\": {{\"image_prompt\": \"中文生图提示词，givegift 为 false 时留空\", \"message\": \"赠言，givegift 为 false 时留空\"}}\n"
                 f"}}"
             )
             diary_messages = [{"role": "user", "content": diary_prompt}]

@@ -58,6 +58,15 @@ class MemorySourceSelection(BaseModel):
     source_message_ids: list[str] = []
 
 
+class LongTermCurationRequest(BaseModel):
+    target: str = "main"
+    model_key: str
+
+
+class LongTermCurationApplyRequest(BaseModel):
+    excluded_action_ids: list[str] = []
+
+
 class CalendarCompressionRequest(BaseModel):
     target: str = "main"
     level: str
@@ -517,6 +526,36 @@ async def calendar_compression_job_status(job_id: str):
     if not job:
         raise HTTPException(status_code=404, detail="Compression job not found")
     return {"ok": True, "job": job}
+
+
+@router.get("/api/memories/long-term-curation/preview")
+async def preview_long_term_curation(target: str = "main"):
+    from long_term_memory_curation import curation_preview
+    return {"ok": True, "preview": await curation_preview(target=target)}
+
+
+@router.post("/api/memories/long-term-curation/plan")
+async def plan_long_term_curation(body: LongTermCurationRequest):
+    from long_term_memory_curation import generate_curation_plan
+    return await generate_curation_plan(target=body.target, model_key=body.model_key, mode="preview")
+
+
+@router.post("/api/memories/long-term-curation/runs/{run_id}/apply")
+async def apply_long_term_curation_plan(run_id: str, body: LongTermCurationApplyRequest):
+    from long_term_memory_curation import apply_curation_run
+    return await apply_curation_run(run_id=run_id, excluded_action_ids=body.excluded_action_ids)
+
+
+@router.post("/api/memories/long-term-curation/run")
+async def trigger_long_term_curation(body: LongTermCurationRequest):
+    from long_term_memory_curation import run_long_term_curation
+    return await run_long_term_curation(target=body.target, model_key=body.model_key, mode="manual")
+
+
+@router.get("/api/memories/long-term-curation/history")
+async def long_term_curation_history(target: str = "main", limit: int = Query(15, ge=1, le=100)):
+    from long_term_memory_curation import list_curation_history
+    return {"ok": True, **await list_curation_history(target=target, limit=limit)}
 
 
 @router.post("/api/memories/rebuild-embeddings")

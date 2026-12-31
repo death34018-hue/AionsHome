@@ -1,5 +1,7 @@
 """Shared, paginated management of active memories and their original archives."""
+import asyncio
 import json
+import logging
 import time
 import uuid
 from datetime import date as Date, datetime, timedelta
@@ -12,6 +14,9 @@ from pydantic import BaseModel, Field, field_validator
 from database import get_db
 from memory import get_embedding, _pack_embedding, _memory_time_payload, memory_kind_for_type, _source_ids_for_memory
 from memory_compression import resolve_source_memories
+
+log = logging.getLogger(__name__)
+_background_tasks: set[asyncio.Task] = set()
 
 router = APIRouter(prefix='/api/memory-library')
 Store = Literal['main', 'chatroom']
@@ -63,24 +68,99 @@ async def _get(db, store, mem_id):
 
 async def _related(db, store, mem_id):
     # Modern links are precise. Older batch links are shown explicitly as candidates.
+    table = _table(store)
+    scope = _scope(store)
+    matched_ids: list[str] = []
+
+    # Branch 1: modern exact source_memory_ids (uses partial covering index)
+    exact_where = [
+        scope,
+        "source_memory_ids IS NOT NULL",
+        "source_memory_ids != ''",
+        "source_memory_ids != '[]'",
+    ]
+    exact_args: list[str] = []
+    if mem_id.isascii() and '"' not in mem_id and '\\' not in mem_id:
+        exact_where.append("instr(source_memory_ids, ?) > 0")
+        exact_args.append(mem_id)
+    exact_where.append(
+        "EXISTS (SELECT 1 FROM json_each("
+        "CASE WHEN json_valid(source_memory_ids) THEN source_memory_ids ELSE '[]' END"
+        ") j WHERE j.value=?)"
+    )
+    exact_args.append(mem_id)
+    exact_rows = await (await db.execute(
+        f"SELECT id FROM {table} WHERE {' AND '.join(exact_where)}",
+        exact_args,
+    )).fetchall()
+    matched_ids.extend(row['id'] for row in exact_rows)
+
+    # Branch 2: legacy compression_batch_id links (index-first on batch_inputs)
+    batch_rows = await (await db.execute(
+        'SELECT batch_id FROM memory_compression_batch_inputs WHERE store=? AND memory_id=?',
+        (store, mem_id),
+    )).fetchall()
+    batch_ids = [row['batch_id'] for row in batch_rows if row['batch_id']]
+    if batch_ids:
+        placeholders = ','.join('?' for _ in batch_ids)
+        legacy_rows = await (await db.execute(
+            f"SELECT id FROM {table} WHERE {scope} "
+            f"AND compression_batch_id IN ({placeholders}) "
+            "AND compression_batch_id IS NOT NULL AND compression_batch_id != '' "
+            "AND source_memory_ids IS NULL",
+            batch_ids,
+        )).fetchall()
+        matched_ids.extend(row['id'] for row in legacy_rows)
+
+    unique_ids = list(dict.fromkeys(matched_ids))
+    if not unique_ids:
+        return []
+    placeholders = ','.join('?' for _ in unique_ids)
     rows = await (await db.execute(
-        f'SELECT {_fields(store)} FROM {_table(store)} m WHERE {_scope(store, "m.")} AND ('
-        "EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(m.source_memory_ids) THEN m.source_memory_ids ELSE '[]' END) j WHERE j.value=?) "
-        'OR (m.source_memory_ids IS NULL AND EXISTS (SELECT 1 FROM memory_compression_batch_inputs b '
-        'WHERE b.batch_id=m.compression_batch_id AND b.store=? AND b.memory_id=?))) '
-        f'ORDER BY {OCCURRED} DESC,id DESC', (mem_id, store, mem_id))).fetchall()
+        f"SELECT {_fields(store)} FROM {table} WHERE {scope} AND id IN ({placeholders}) "
+        f"ORDER BY {OCCURRED} DESC,id DESC",
+        unique_ids,
+    )).fetchall()
     return [{**_item(row, store), 'lineage_exact': row['source_memory_ids'] is not None} for row in rows]
 
 
-async def _broadcast(store, event_type, item):
+def _sync_event(store, event_type, item):
+    return {'type': event_type if store == 'main' else 'memory_collection_changed',
+            'data': {**item, 'target': store}}
+
+
+async def _append_sync_event_in_tx(db, store, event_type, item):
+    from sync_events import append_sync_event
+    try:
+        return await append_sync_event(db, _sync_event(store, event_type, item))
+    except Exception:
+        # Isolated test DBs may omit sync_events; production always has it.
+        return None
+
+
+def _schedule_ws_broadcast(payload):
     from ws import manager
+
+    async def _deliver():
+        try:
+            await manager.broadcast(payload)
+        except Exception as exc:
+            log.warning('memory-library broadcast failed: %s', type(exc).__name__)
+
+    task = asyncio.create_task(_deliver())
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
+
+async def _broadcast(store, event_type, item, *, seq=None, pre_recorded=False):
     from sync_events import append_sync_event, attach_sync_seq
-    event = {'type': event_type if store == 'main' else 'memory_collection_changed',
-             'data': {**item, 'target': store}}
-    async with get_db() as db:
-        seq = await append_sync_event(db, event)
-        await db.commit()
-    await manager.broadcast(attach_sync_seq(event, seq))
+    event = _sync_event(store, event_type, item)
+    if not pre_recorded:
+        async with get_db() as db:
+            seq = await append_sync_event(db, event)
+            await db.commit()
+    _schedule_ws_broadcast(attach_sync_seq(event, seq))
 
 
 class MemoryWrite(BaseModel):
@@ -101,8 +181,14 @@ class MemoryWrite(BaseModel):
         return value
 
 
+class BatchMemoryAction(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=100)
+    action: Literal['archive', 'restore', 'downgrade_daily', 'delete']
+    confirm_related: bool = True
+
+
 @router.get('/{store}')
-async def list_library(store: Store, view: Literal['memories', 'atoms', 'unresolved'] = 'memories',
+async def list_library(store: Store, view: Literal['memories', 'atoms', 'unresolved', 'archived'] = 'memories',
                        state: Literal['all', 'active', 'cold'] = 'all',
                        kind: Literal['all', 'daily', 'long_term', 'friend', 'unresolved'] = 'all',
                        q: str = Query('', max_length=200), start: Date | None = None,
@@ -111,9 +197,11 @@ async def list_library(store: Store, view: Literal['memories', 'atoms', 'unresol
         raise HTTPException(400, '开始日期不能晚于结束日期')
     where, args = [_scope(store)], []
     unresolved_only = view == 'unresolved' or kind == 'unresolved'
-    if unresolved_only:
+    if view == 'archived':
+        where.append("COALESCE(archive_state,'active')='cold'")
+    elif unresolved_only:
         where.append('unresolved=1')
-    if view == 'memories' and not unresolved_only:
+    elif view == 'memories':
         where.append("COALESCE(archive_state,'active')='active'")
     elif view == 'atoms':
         # Durable facts distilled by compression have stage=0 too, but aren't originals.
@@ -154,13 +242,124 @@ async def list_library(store: Store, view: Literal['memories', 'atoms', 'unresol
     return {'items': [_item(row, store) for row in rows], 'total': total, 'page': page, 'limit': limit}
 
 
+@router.post('/{store}/batch')
+async def batch_memory_action(store: Store, body: BatchMemoryAction):
+    ids = list(dict.fromkeys(str(i).strip() for i in body.ids if str(i).strip()))
+    if not ids:
+        raise HTTPException(400, '未选择任何记忆')
+    table = _table(store)
+    scope = _scope(store)
+    placeholders = ','.join('?' for _ in ids)
+    regen_embeddings: dict[str, bytes] = {}
+    if body.action == 'restore':
+        async with get_db() as db:
+            rows = await (await db.execute(
+                f"SELECT id, content, embedding FROM {table} WHERE {scope} AND id IN ({placeholders})",
+                ids,
+            )).fetchall()
+        for row_id, content, emb in rows:
+            if not emb:
+                vec = await get_embedding(content)
+                if vec:
+                    regen_embeddings[row_id] = _pack_embedding(vec)
+    now = time.time()
+    affected = 0
+    async with get_db() as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute('BEGIN IMMEDIATE')
+        if body.action == 'archive':
+            cur = await db.execute(
+                f"UPDATE {table} SET archive_state='cold', archived_at=? "
+                f"WHERE {scope} AND id IN ({placeholders}) AND COALESCE(archive_state,'active')='active'",
+                (now, *ids),
+            )
+            affected = cur.rowcount or 0
+        elif body.action == 'restore':
+            cur = await db.execute(
+                f"UPDATE {table} SET archive_state='active', archived_at=NULL "
+                f"WHERE {scope} AND id IN ({placeholders})",
+                ids,
+            )
+            affected = cur.rowcount or 0
+            for row_id, packed in regen_embeddings.items():
+                await db.execute(
+                    f"UPDATE {table} SET embedding=? WHERE {scope} AND id=? AND (embedding IS NULL OR length(embedding)=0)",
+                    (packed, row_id),
+                )
+        elif body.action == 'downgrade_daily':
+            if store == 'main':
+                cur = await db.execute(
+                    f"UPDATE {table} SET type='daily', period_kind=CASE WHEN period_kind='fact' THEN '' ELSE period_kind END "
+                    f"WHERE {scope} AND id IN ({placeholders})",
+                    ids,
+                )
+            else:
+                cur = await db.execute(
+                    f"UPDATE {table} SET memory_kind='daily', period_kind=CASE WHEN period_kind='fact' THEN '' ELSE period_kind END "
+                    f"WHERE {scope} AND id IN ({placeholders})",
+                    ids,
+                )
+            affected = cur.rowcount or 0
+        elif body.action == 'delete':
+            for mem_id in ids:
+                existing = await (await db.execute(f"SELECT id FROM {table} WHERE id=? AND {scope}", (mem_id,))).fetchone()
+                if not existing:
+                    continue
+                related = await _related(db, store, mem_id)
+                for row in related:
+                    if row['source_memory_ids'] is not None:
+                        parents = [p for p in _list(row['source_memory_ids']) if p != mem_id]
+                        await db.execute(f"UPDATE {table} SET source_memory_ids=? WHERE id=?", (json.dumps(parents), row['id']))
+                await db.execute('DELETE FROM memory_compression_batch_inputs WHERE store=? AND memory_id=?', (store, mem_id))
+                cur = await db.execute(f"DELETE FROM {table} WHERE id=? AND {scope}", (mem_id,))
+                affected += cur.rowcount or 0
+        event_data = {'action': body.action, 'count': affected}
+        seq = await _append_sync_event_in_tx(db, store, 'memory_collection_changed', event_data)
+        await db.commit()
+    await _broadcast(store, 'memory_collection_changed', event_data, seq=seq, pre_recorded=seq is not None)
+    return {'ok': True, 'affected': affected}
+
+
+@router.post('/{store}/{mem_id}/restore')
+async def restore_memory(store: Store, mem_id: str):
+    table = _table(store)
+    scope = _scope(store)
+    async with get_db() as db:
+        db.row_factory = aiosqlite.Row
+        item = await _get(db, store, mem_id)
+        emb_row = await (await db.execute(f"SELECT embedding FROM {table} WHERE id=? AND {scope}", (mem_id,))).fetchone()
+    has_existing_emb = bool(emb_row and emb_row['embedding'])
+    new_vec = None
+    if not has_existing_emb:
+        new_vec = await get_embedding(item['content'])
+    async with get_db() as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute('BEGIN IMMEDIATE')
+        await _get(db, store, mem_id)
+        if new_vec:
+            await db.execute(
+                f"UPDATE {table} SET archive_state='active', archived_at=NULL, embedding=? WHERE id=? AND {scope}",
+                (_pack_embedding(new_vec), mem_id),
+            )
+        else:
+            await db.execute(
+                f"UPDATE {table} SET archive_state='active', archived_at=NULL WHERE id=? AND {scope}",
+                (mem_id,),
+            )
+        updated = await _get(db, store, mem_id)
+        seq = await _append_sync_event_in_tx(db, store, 'memory_updated', updated)
+        await db.commit()
+    await _broadcast(store, 'memory_updated', updated, seq=seq, pre_recorded=seq is not None)
+    return {'ok': True, 'id': mem_id, 'embedding_ready': bool(has_existing_emb or new_vec)}
+
+
 @router.get('/{store}/{mem_id}')
-async def memory_detail(store: Store, mem_id: str):
+async def memory_detail(store: Store, mem_id: str, include_originals: bool = True):
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         item = await _get(db, store, mem_id)
         related = await _related(db, store, mem_id)
-    originals = await resolve_source_memories(store, mem_id) if not item['is_atom'] else []
+    originals = await resolve_source_memories(store, mem_id) if (include_originals and not item['is_atom']) else []
     return {'item': item, 'related': related,
             'originals': [{**_item(row, store), 'lineage_exact': row.get('lineage_exact', True)} for row in originals]}
 
@@ -180,9 +379,10 @@ async def create_memory(store: Store, body: MemoryWrite):
     async with get_db() as db:
         db.row_factory = aiosqlite.Row
         await db.execute(f'INSERT INTO {_table(store)} ({",".join(values)}) VALUES ({",".join("?" for _ in values)})', tuple(values.values()))
-        await db.commit()
         item = await _get(db, store, mem_id)
-    await _broadcast(store, 'memory_added', item)
+        seq = await _append_sync_event_in_tx(db, store, 'memory_added', item)
+        await db.commit()
+    await _broadcast(store, 'memory_added', item, seq=seq, pre_recorded=seq is not None)
     return {'ok': True, 'id': mem_id, 'embedding_ready': bool(vec)}
 
 
@@ -209,9 +409,10 @@ async def update_memory(store: Store, mem_id: str, body: MemoryWrite):
         db.row_factory = aiosqlite.Row
         await _get(db, store, mem_id)
         await db.execute(f'UPDATE {_table(store)} SET {",".join(k+"=?" for k in values)} WHERE id=? AND {_scope(store)}', (*values.values(), mem_id))
-        await db.commit()
         item = await _get(db, store, mem_id)
-    await _broadcast(store, 'memory_updated', item)
+        seq = await _append_sync_event_in_tx(db, store, 'memory_updated', item)
+        await db.commit()
+    await _broadcast(store, 'memory_updated', item, seq=seq, pre_recorded=seq is not None)
     return {'ok': True, 'embedding_ready': embedding_ready}
 
 
@@ -230,8 +431,9 @@ async def delete_memory(store: Store, mem_id: str, confirm_related: bool = False
                 await db.execute(f'UPDATE {_table(store)} SET source_memory_ids=? WHERE id=?', (json.dumps(parents), row['id']))
         await db.execute('DELETE FROM memory_compression_batch_inputs WHERE store=? AND memory_id=?', (store, mem_id))
         await db.execute(f'DELETE FROM {_table(store)} WHERE id=? AND {_scope(store)}', (mem_id,))
+        seq = await _append_sync_event_in_tx(db, store, 'memory_deleted', {'id': mem_id})
         await db.commit()
-    await _broadcast(store, 'memory_deleted', {'id': mem_id})
+    await _broadcast(store, 'memory_deleted', {'id': mem_id}, seq=seq, pre_recorded=seq is not None)
     return {'ok': True}
 
 
@@ -317,8 +519,9 @@ async def save_sources(store: Store, mem_id: str, body: SourceSelection):
         if {row['id'] for row in rows} != set(ids):
             raise HTTPException(400, '原文不存在或不属于当前记忆库')
         await db.execute(f'UPDATE {_table(store)} SET source_msg_id=? WHERE id=? AND {_scope(store)}', (json.dumps(ids), mem_id))
+        seq = await _append_sync_event_in_tx(db, store, 'memory_updated', {'id': mem_id, 'source_msg_id': json.dumps(ids)})
         await db.commit()
-    await _broadcast(store, 'memory_updated', {'id': mem_id, 'source_msg_id': json.dumps(ids)})
+    await _broadcast(store, 'memory_updated', {'id': mem_id, 'source_msg_id': json.dumps(ids)}, seq=seq, pre_recorded=seq is not None)
     return {'ok': True}
 
 

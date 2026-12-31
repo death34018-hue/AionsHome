@@ -22,6 +22,27 @@ def voice_for(sender):
     return str(SETTINGS.get(f"elevenlabs_{sender}_voice_id") or "").strip()
 
 
+def _build_payload(text: str, model: str) -> dict:
+    payload: dict = {"text": text, "model_id": model}
+    tags_text = " ".join(re.findall(r"\[[^\[\]]*\]", text))
+    spoken = re.sub(r"\[[^\[\]]*\]", "", text).strip()
+    kana = len(re.findall(r"[\u3040-\u30ff]", spoken))
+    zh = len(re.findall(r"[\u4e00-\u9fff]", spoken))
+    latin = len(re.findall(r"[A-Za-z]", spoken))
+    is_zh = zh > 0 and kana == 0 and zh * 2 >= latin
+    is_cantonese = is_zh and (
+        bool(re.search(r"cantonese|粤语|廣東話|广东话", tags_text, re.I))
+        or bool(re.search(r"[唔喺佢嘅咁咗啲嚟㗎喎]|係咪", spoken))
+    )
+    if model == "eleven_v4" and is_zh:
+        payload["voice_settings"] = {"stability": 0.7}
+        if latin == 0:
+            payload["language_code"] = "yue" if is_cantonese else "zh"
+    elif model == "eleven_v3" and is_zh and latin == 0 and not is_cantonese:
+        payload["language_code"] = "zh"
+    return payload
+
+
 async def request_audio(text: str, voice_id: str) -> bytes:
     key = get_key("elevenlabs")
     if not key or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", voice_id):
@@ -35,7 +56,7 @@ async def request_audio(text: str, voice_id: str) -> bytes:
                 f"{API}/v1/text-to-speech/{voice_id}",
                 params={"output_format": "mp3_44100_128"},
                 headers={"xi-api-key": key},
-                json={"text": text, "model_id": model},
+                json=_build_payload(text, model),
             )
         if response.status_code != 200:
             raise RuntimeError(f"ElevenLabs HTTP {response.status_code}，请检查 Key、额度和音色权限")

@@ -103,6 +103,22 @@ class DesktopCompanionTests(unittest.TestCase):
         self.assertEqual(len(moved), 1)
         self.assertTrue(len(bubbles) >= 1)
 
+    def test_pause_if_playing_never_falls_back_to_appcommand(self):
+        ctrl = desktop_companion.NeteaseDesktopController()
+        with patch("desktop_companion.find_cloudmusic_hwnd", return_value=(12345, "Song - Artist")), \
+             patch.object(ctrl, "_run_smtc", return_value="NONE") as mock_smtc, \
+             patch("desktop_companion.send_appcommand") as mock_appcmd:
+            self.assertEqual(ctrl.pause_if_playing(), "NONE")
+            mock_smtc.assert_called_once_with("pause")
+            mock_appcmd.assert_not_called()
+
+        with patch("desktop_companion.find_cloudmusic_hwnd", return_value=(0, "")), \
+             patch.object(ctrl, "_run_smtc") as mock_smtc, \
+             patch("desktop_companion.send_appcommand") as mock_appcmd:
+            self.assertEqual(ctrl.pause_if_playing(), "NONE")
+            mock_smtc.assert_not_called()
+            mock_appcmd.assert_not_called()
+
     def test_mouse_tug_skips_fullscreen(self):
         sensor = desktop_companion.DesktopSensor()
         moved: list[tuple[int, int]] = []

@@ -56,7 +56,7 @@ async def judge_and_send_gift(
         f"- 你真心想要表达什么特别的情感\n"
         f"注意：不要每次都送！只在你觉得真正值得的时候才送，过于平淡的礼物会失去惊喜。\n\n"
         f"如果决定送礼，需要提供：\n"
-        f"1. image_prompt：根据记忆和上下文，以及节日，纪念日等，提供一段英文的生图提示词。"
+        f"1. image_prompt：根据记忆和上下文，以及节日，纪念日等，提供一段中文生图提示词。"
         f"可以是你想送给{user_name}任何礼物。\n"
         f"{await family_image_prompt(sender)}"
         f"2. message：送礼时你想对{user_name}说的一段话，要完全符合你的人设性格，自然真挚。\n\n"

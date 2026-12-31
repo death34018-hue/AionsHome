@@ -469,22 +469,38 @@ async def synthesize_text_to_mp3(
     return {"segments": len(paths), "chars": len(_strip_tags(text))}
 
 
-async def synthesize_message_tts(msg_id: str, text: str, voice: str, ws_manager=None):
+async def synthesize_message_tts(
+    msg_id: str,
+    text: str,
+    voice: str,
+    ws_manager=None,
+    *,
+    event_data: dict | None = None,
+):
     """Synthesize an already-complete message and push normal tts_chunk events."""
     text = (text or "").strip()
     if not msg_id or not text or not voice:
         return
-    streamer = TTSStreamer(msg_id, voice, ws_manager)
+    streamer = TTSStreamer(msg_id, voice, ws_manager, event_data=event_data)
     streamer.feed(text)
     await streamer.flush()
 
 
-def synthesize_message_tts_later(msg_id: str, text: str, voice: str, ws_manager=None):
+def synthesize_message_tts_later(
+    msg_id: str,
+    text: str,
+    voice: str,
+    ws_manager=None,
+    *,
+    event_data: dict | None = None,
+):
     """Fire-and-forget TTS for messages created outside the normal streaming path."""
     text = (text or "").strip()
     if not msg_id or not text or not voice:
         return None
-    task = spawn_generation_task(synthesize_message_tts(msg_id, text, voice, ws_manager))
+    task = spawn_generation_task(
+        synthesize_message_tts(msg_id, text, voice, ws_manager, event_data=event_data)
+    )
     task.add_done_callback(_log_background_tts_failure)
     return task
 

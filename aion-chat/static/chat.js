@@ -1058,6 +1058,7 @@ function stopLiveTTSQueue() {
   if (window.VoiceCall && window.VoiceCall.handleTTSEnd) {
     window.VoiceCall.handleTTSEnd({ surface: "private" });
   }
+  window.AionHologramAvatar?.notifyTTSEnd?.({ immediate: true });
 }
 
 function cancelTTSMessage(msgId) {
@@ -1242,7 +1243,7 @@ function _notifyVoiceCallPrivateTTSEnd() {
   }
 }
 
-function enqueueTTSChunk(msgId, seq, url, createdAt, targetClientId, text = "", expressive = false, parentMsgId = "") {
+function enqueueTTSChunk(msgId, seq, url, createdAt, targetClientId, text = "", expressive = false, parentMsgId = "", sender = "") {
   const isChatroomTTS = msgId.startsWith('cm_');
   const voiceCallActive = !!(window.VoiceCall && window.VoiceCall.isActive && window.VoiceCall.isActive());
   if (!expressive && !isChatroomTTS && !ttsEnabled && !voiceCallActive && !(typeof videoCall !== 'undefined' && videoCall.active)) return;
@@ -1262,6 +1263,7 @@ function enqueueTTSChunk(msgId, seq, url, createdAt, targetClientId, text = "", 
     ttsChunkQueues[msgId] = { nextPlay: 0, chunks: {} };
     ttsPlayOrder.push(msgId);
   }
+  if (sender) ttsChunkQueues[msgId].sender = sender;
   ttsChunkQueues[msgId].chunks[seq] = { url, text: text || "" };
   ttsChunkQueues[msgId].expressive = expressive;
   ttsAudio.prefetchQueued?.(ttsChunkQueues, ttsPlayOrder);
@@ -1499,6 +1501,22 @@ async function playNextTTSChunk() {
     ttsManualStop = false;
     clearTTSResumeTimer();
     const token = ++ttsPlayToken;
+    let avatarNotified = false;
+    const notifyAvatarStart = () => {
+      if (token !== ttsPlayToken || avatarNotified) return;
+      avatarNotified = true;
+      const baseId = String(msgId || '').replace(/_expressive$/, '');
+      const speaker = q.sender || (baseId.endsWith('_c') ? 'connor' : 'aion');
+      const speakerName = speaker === 'connor'
+        ? 'Connor'
+        : (typeof privateVoiceCallSpeakerName === 'function' ? privateVoiceCallSpeakerName() : 'Aion');
+      window.AionHologramAvatar?.notifyTTSStart?.({
+        speaker,
+        speakerName,
+        text: (chunk && typeof chunk === 'object' ? chunk.text : '') || '',
+        audio: ttsAudio,
+      });
+    };
 	    try {
 	      ttsAudio.beginSpeech?.();
 	      ttsAudio.src = url;
@@ -1530,13 +1548,14 @@ async function playNextTTSChunk() {
       ttsAudio.onplaying = () => {
         clearTTSResumeTimer();
         clearTTSStartTimer();
+        notifyAvatarStart();
       };
       ttsAudio.onpause = () => {
         if (token !== ttsPlayToken || ttsAudio.ended) return;
         scheduleTTSResume();
       };
       scheduleTTSStartTimeout(token, msgId, q);
-      await ttsAudio.play().catch(() => {
+      await ttsAudio.play().then(notifyAvatarStart).catch(() => {
         // 外部 App 抢占音频焦点时，play() 可能会短暂失败；保留当前分片，等待焦点恢复。
         if (token === ttsPlayToken) scheduleTTSResume();
       });
@@ -1559,6 +1578,7 @@ async function playNextTTSChunk() {
 	    notifyVoiceAiSpeaking(false);
 	  }
 	  _notifyVoiceCallPrivateTTSEnd();
+	  window.AionHologramAvatar?.notifyTTSEnd?.();
 	}
 
 function finishTTSForMsg(msgId, createdAt, targetClientId) {
@@ -1630,6 +1650,7 @@ async function replayTTS(msgId) {
       btn.classList.remove('playing');
       replayToken++;
       replayDiscoverPromise = null;
+      window.AionHologramAvatar?.notifyTTSEnd?.({ immediate: true });
       return;
     }
     // 停止之前的播放
@@ -1673,6 +1694,7 @@ async function discoverLegacyReplayChunks(msgId) {
 function finishReplay(btn) {
   if (btn) btn.classList.remove('playing');
   replayDiscoverPromise = null;
+  window.AionHologramAvatar?.notifyTTSEnd?.();
 }
 
 function _playReplayChunk(btn, token = replayToken) {
@@ -1693,9 +1715,22 @@ function _playReplayChunk(btn, token = replayToken) {
   }
   replayAudio.src = replayChunks[replayIdx];
   replayAudio.prefetch?.(replayChunks.slice(replayIdx, replayIdx + 3));
+  let avatarReplayNotified = false;
+  const notifyReplayAvatarStart = () => {
+    if (token !== replayToken || avatarReplayNotified) return;
+    avatarReplayNotified = true;
+    const speakerName = typeof privateVoiceCallSpeakerName === 'function' ? privateVoiceCallSpeakerName() : 'Aion';
+    window.AionHologramAvatar?.notifyTTSStart?.({
+      speaker: 'aion',
+      speakerName,
+      text: '',
+      audio: replayAudio,
+    });
+  };
+  replayAudio.onplaying = notifyReplayAvatarStart;
   replayAudio.onended = () => { replayIdx++; _playReplayChunk(btn, token); };
   replayAudio.onerror = () => { replayIdx++; _playReplayChunk(btn, token); };
-  replayAudio.play().catch((err) => {
+  replayAudio.play().then(notifyReplayAvatarStart).catch((err) => {
     console.warn('[chat TTS] replay chunk play failed', {
       name: err?.name || '',
       message: err?.message || '',
@@ -2299,7 +2334,7 @@ function handleSync(msg) {
     }
   } else if (type === "tts_chunk") {
     // 服务端流式 TTS 分段音频到达
-    enqueueTTSChunk(data.msg_id, data.seq, data.url, data.created_at, data.target_client_id, data.text, data.expressive, data.parent_msg_id);
+    enqueueTTSChunk(data.msg_id, data.seq, data.url, data.created_at, data.target_client_id, data.text, data.expressive, data.parent_msg_id, data.sender);
   } else if (type === "tts_cancel") {
     cancelTTSMessage(data.msg_id);
   } else if (type === "tts_done") {
